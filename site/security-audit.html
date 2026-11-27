@@ -169,10 +169,10 @@
             <tr><th>Platform / Gate</th><th>Checks Executed</th><th>Result</th></tr>
           </thead>
           <tbody>
-            <tr><td><strong>Static Auditors</strong></td><td><code>abi_stack_audit --external-only</code>, <code>abi_callee_saved_audit</code>, <code>makefile_prereq_audit</code>, <code>makefile_runlist_audit</code>, <code>log_literal_len_check</code></td><td><span class="badge b-pass">ALL PASS</span></td></tr>
-            <tr><td><strong>Linux x86-64 Full Gate</strong></td><td><code>make -C asm test</code> + <code>gate-log-check</code> (483 gated tests, ASan+UBSan <code>san-check</code>, <code>link-check</code>, <code>script-flags-check</code> vs Core v31.1, <code>test_audit_2026_11_27</code>)</td><td><span class="badge b-pass">483/483 PASS</span></td></tr>
-            <tr><td><strong>macOS Apple Silicon Gate</strong></td><td>Hardened <code>-Wall -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2</code> daemon + 18 tools + 6 helpers + <code>port/osx/run_tests.sh</code></td><td><span class="badge b-pass">0 FAIL</span></td></tr>
-            <tr><td><strong>Live Mainnet Production Node</strong></td><td>Atomic deploy of hardened binary, synced at mainnet tip with active peers, BIP152 compact blocks, loaded mempool, and live <code>estimatesmartfee</code></td><td><span class="badge b-pass">VERIFIED LIVE</span></td></tr>
+            <tr><td><strong>Static Auditors</strong></td><td><code>abi_stack_audit --external-only</code> (482 fns), <code>abi_callee_saved_audit</code> (482 fns), <code>makefile_prereq_audit</code> (629 rules), <code>makefile_runlist_audit</code> (487 sources / 474 gated), <code>log_literal_len_check</code></td><td><span class="badge b-pass">ALL PASS</span></td></tr>
+            <tr><td><strong>Linux x86-64 Full Gate</strong></td><td><code>make -C asm test</code> + <code>gate-log-check</code> at commit <code>025a5e16</code> (483 gated tests, ASan+UBSan <code>san-check</code>, <code>link-check</code>, <code>script-flags-check</code> vs Core v31.1, 16-check <code>test_audit_2026_11_27</code>)</td><td><span class="badge b-pass">483/483 PASS</span></td></tr>
+            <tr><td><strong>macOS Apple Silicon Gate</strong></td><td>Hardened <code>-Wall -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2</code> daemon + 18 tools + 6 helpers + <code>port/osx/run_tests.sh</code></td><td><span class="badge b-pass">455 PASS / 0 FAIL</span></td></tr>
+            <tr><td><strong>Live Mainnet Production Node</strong></td><td>Atomic deploy (commit <code>025a5e16</code>, <code>bmc_build_dirty: false</code>), synced at mainnet tip <code>977,862</code> (<code>warnings: []</code>), mempool loaded (12,905 txs, <code>optimal: true</code>), live <code>estimatesmartfee 6 = 0.00002226</code></td><td><span class="badge b-pass">VERIFIED LIVE</span></td></tr>
           </tbody>
         </table>
       </div>

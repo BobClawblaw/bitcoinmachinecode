@@ -125,11 +125,16 @@ Added a dedicated 16-test regression harness wired into both `asm/Makefile` (`ma
 
 ## 4. Verification Results
 
-*(Updated upon completion of final Wave 2 macOS, Linux x86-64, and live production node verification runs.)*
+All static checks, native cross-platform test gates, sanitizer suites, and live mainnet production health checks passed on commit `025a5e16` (`bmc_build_dirty: false`):
 
-- **Static Audits:** `abi_stack_audit.py --external-only --check` PASS (482 functions, 0 external violations); `abi_callee_saved_audit.py --check` PASS (482 functions); `makefile_runlist_audit.py` PASS (487 test sources, 474 gated); `log_literal_len_check.py` PASS.
-- **macOS Apple Silicon (`arm64`):** Hardened `-Wall -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2` build of `bmcbitcoind`, 18 tools, 6 test helpers, `bmc_wallet_cli`, plus full `port/osx/run_tests.sh` gate.
-- **Linux x86-64 (`make -C asm test` + `gate-log-check`):** Full 483-test gate, ASan+UBSan `san-check`, `prereq-check`, `link-check`, `script-flags-check` against Bitcoin Core v31.1, plus live production mainnet node verification.
+| Gate / Environment | Scope & Command | Result |
+|---|---|---|
+| **Static Auditors** | `abi_stack_audit.py --external-only --check` (482 fns), `abi_callee_saved_audit.py --check` (482 fns), `makefile_prereq_audit.py` (629 rules), `makefile_runlist_audit.py` (487 test sources, 474 gated), `log_literal_len_check.py` | **ALL PASS (0 violations)** |
+| **macOS Apple Silicon (`arm64`) Build** | `port/osx/build_daemon.sh`, `build_tools.sh`, `build_tools.sh --test-helpers`, `build_wallet_cli.sh` with `-Wall -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2` | **PASS** (`bmcbitcoind` + 18 tools + 6 helpers + `bmc_wallet_cli`, 0 failures) |
+| **macOS Apple Silicon (`arm64`) Test Gate** | `port/osx/run_tests.sh` (483 gated commands including all 16 checks in `test_audit_2026_11_27`) | **455 PASS, 12 SKIP, 16 N/A, 0 FAIL** |
+| **Linux x86-64 Hardened Build** | `make -C asm runtime` (`nasm -f elf64 -Werror`, `gcc -no-pie -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wall -Werror -Wl,-z,relro,-z,now`) | **PASS** (`bmcbitcoind`, 32,617,072 bytes) |
+| **Linux x86-64 Full Gate + Audit** | `make -C asm test` + `make -C asm gate-log-check` (ASan+UBSan `san-check`, `link-check`, `script-flags-check` vs Bitcoin Core v31.1, all 483 gated tests, `test_audit_2026_11_27: ALL PASS`) | **`GATE LOG AUDIT OK: make exited 0; all 483 gated tests ran; no failure markers.`** |
+| **Live Mainnet Node Verification** | Atomic symlink deploy (`bmcbitcoind.deploy-20261127b`, commit `025a5e16`, `bmc_build_dirty: false`) | **VERIFIED LIVE:** `active`, mainnet tip `977,862 / 977,862` (`verificationprogress: 1`, `warnings: []`), mempool loaded (`12,905` txs, `optimal: true`, `fullrbf: true`), `estimatesmartfee 6 = 0.00002226` BTC/kvB |
 
 ---
 
