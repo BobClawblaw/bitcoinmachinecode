@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bitcoin Machine Code (bmc) — Full Validating Bitcoin Node in Assembly &amp; C</title>
+  <meta name="description" content="Extensive technical documentation for Bitcoin Machine Code (bmc): a full validating Bitcoin node in hand-authored x86-64/AArch64 assembly and C with Bitcoin Core v31.1 parity.">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div style="display:flex;align-items:center;gap:10px;">
+    <button id="menu-toggle" class="btn-icon menu-toggle" type="button">Menu</button>
+    <a class="brand" href="index.html">
+      <span class="brand-badge">bmc</span>
+      <span>Bitcoin Machine Code</span>
+      <span class="brand-tag">Core v31.1 Parity</span>
+    </a>
+  </div>
+  <div class="topbar-right">
+    <a class="btn-icon" href="https://github.com/BobClawblaw/bitcoinmachinecode" target="_blank" rel="noopener">GitHub</a>
+    <button id="theme-toggle" class="btn-icon" type="button">Light</button>
+  </div>
+</header>
+
+<div class="layout">
+  <nav id="sidebar" class="sidebar" aria-label="Documentation navigation">
+    <div class="nav-section">Documentation</div>
+    <a class="nav-link active" href="index.html">Overview &amp; Quick Start</a>
+    <a class="nav-link" href="architecture.html">Architecture &amp; Internals</a>
+    <a class="nav-link" href="consensus-parity.html">Consensus &amp; Core Parity</a>
+    <a class="nav-link" href="operations.html">Operations, P2P &amp; RPC</a>
+    <a class="nav-link" href="benchmarks.html">Benchmarks &amp; QA Gate</a>
+    <a class="nav-link" href="security-audit.html">Security &amp; 2026-11-27 Audit</a>
+
+    <div class="nav-section">On This Page</div>
+    <a class="nav-link nav-sub" href="#highlights">Key Capabilities</a>
+    <a class="nav-link nav-sub" href="#topology">System Topology</a>
+    <a class="nav-link nav-sub" href="#platforms">Multi-Platform Builds</a>
+    <a class="nav-link nav-sub" href="#quickstart">Quick Start &amp; systemd</a>
+    <a class="nav-link nav-sub" href="#datadir">Datadir Layout</a>
+    <a class="nav-link nav-sub" href="#docs-map">Repository Docs Map</a>
+  </nav>
+
+  <main class="content">
+    <div class="container">
+      <section class="hero">
+        <div class="hero-kicker">Hand-Authored Assembly (x86-64 NASM &amp; AArch64) + Shared C</div>
+        <h1>Bitcoin Machine Code (<code>bmc</code>)</h1>
+        <p class="lead">
+          A full validating Bitcoin node built from scratch in assembly and C for Linux x86-64, macOS Apple Silicon (ARM64),
+          and Windows x86-64. Verified differentially against Bitcoin Core v31.1 with byte-identical UTXO set MuHash3072 digests,
+          cluster mempool policy, BIP324 encrypted transport, native Esplora/REST/ZMQ, and a 483-command static &amp; dynamic test gate.
+        </p>
+        <div class="hero-actions">
+          <a class="btn-primary" href="#quickstart">Quick Start</a>
+          <a class="btn-secondary" href="security-audit.html">2026-11-27 Audit Report</a>
+          <a class="btn-secondary" href="benchmarks.html">Core v31.1 Benchmarks</a>
+          <a class="btn-secondary" href="architecture.html">Architecture Deep Dive</a>
+        </div>
+      </section>
+
+      <div class="callout warn">
+        <div class="callout-title">Experimental Software Notice</div>
+        <code>bmc</code> is 100% AI-authored software verified differentially against Bitcoin Core v31.1 and hardened across multiple security
+        audits and formal verification tracks, including the comprehensive <a href="security-audit.html">2026-11-27 audit remediation</a>.
+        It has not received an independent human audit of its consensus and cryptographic assembly. Run it for research, benchmarking,
+        and evaluation without holding production funds; use <a href="https://bitcoincore.org" target="_blank" rel="noopener">Bitcoin Core</a> for custody.
+      </div>
+
+      <section class="metrics">
+        <div class="metric">
+          <div class="metric-val accent">3h 17m 55s</div>
+          <div class="metric-label">Mainnet IBD + all indexes (vs Core v31.1 9h 50m 04s — 3.0&times; faster)</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val green">20.2 &micro;s / 22.3 &micro;s</div>
+          <div class="metric-label">Per-core ECDSA / BIP340 Schnorr verify (level with libsecp256k1)</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val">162 RPCs</div>
+          <div class="metric-label">Core v31.1 JSON-RPC + REST + in-process Esplora + native ZMTP 3.1</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val green">100% MuHash</div>
+          <div class="metric-label">UTXO set MuHash3072 identical to Core v31.1 from genesis to tip</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val">483 Tests</div>
+          <div class="metric-label">Gated verification suite + ABI, callee-saved, ASan/UBSan &amp; Core flag checks</div>
+        </div>
+      </section>
+
+      <h2 id="highlights">Key Capabilities</h2>
+      <div class="card-grid">
+        <div class="card">
+          <h3>Consensus &amp; Cryptography</h3>
+          <p>
+            Full validation from genesis: Legacy, P2SH, SegWit v0 (BIP141/143/144), Taproot key-path &amp; script-path (BIP340/341/342),
+            CSV/CLTV/NULLDUMMY, BIP30, BIP94 testnet4 timewarp, and BIP325 Signet. Script activation flags are auto-generated directly from Bitcoin Core v31.1 source.
+            Hand-written secp256k1 assembly uses constant-time complete formulas, safegcd inversion, and GLV wNAF.
+          </p>
+        </div>
+        <div class="card">
+          <h3>Custom LSM UTXO Engine &amp; Archive</h3>
+          <p>
+            Append-only framed block archive (<code>blk*.dat</code>, packed <code>rev*.dat</code> undo for full-chain reorgs, <code>index.dat</code>,
+            <code>headers.dat</code>, <code>chainwork.dat</code>) paired with a crash-consistent LSM UTXO store featuring bounded memtables,
+            async forked flushes, Bloom-filtered sorted runs, leveled compaction, and optional <code>pread</code> low-memory mode.
+          </p>
+        </div>
+        <div class="card">
+          <h3>Core v31.1 Cluster Mempool</h3>
+          <p>
+            Shared cross-process mempool with optimal cluster linearization (64 tx / 101 kvB), full RBF with feerate-diagram verification,
+            TRUC (BIP431 v3), ephemeral dust, atomic <code>submitpackage</code> &amp; 1p1c package relay, Core-format <code>mempool.dat</code>,
+            and a byte-identical port of Core's block-policy fee estimator (<code>estimatesmartfee</code>).
+          </p>
+        </div>
+        <div class="card">
+          <h3>P2P &amp; Privacy Networks</h3>
+          <p>
+            Native IPv4, IPv6, Tor v3 (ephemeral onion service + SAFECOOKIE + per-connection stream isolation), I2P (SAM 3.1), and CJDNS.
+            Full BIP324 v2 encrypted transport with v1 fallback, BIP152 compact blocks in both directions, BIP155 <code>addrv2</code>,
+            BIP157/158 compact block filters, BIP339 <code>wtxidrelay</code>, and ASMap bucketing.
+          </p>
+        </div>
+        <div class="card">
+          <h3>Wallet, Descriptors &amp; MuSig2</h3>
+          <p>
+            BIP32/BIP39 HD wallet with AES-256-CBC at-rest encryption, complete output descriptors, iterative stack-safe Miniscript
+            (97/97 Core test vectors, 44,921 checks), BIP327/373/390 MuSig2 signing (verified in 3-of-3 Core regtest sessions),
+            PSBT v0 &amp; v2 (BIP370/371), Branch-and-Bound coin selection, and bounded external signer (HWI) support.
+          </p>
+        </div>
+        <div class="card">
+          <h3>Zero-Delay Indexes &amp; Esplora</h3>
+          <p>
+            <code>txindex</code>, <code>txospenderindex</code>, <code>coinstatsindex</code> (incremental MuHash), <code>blockfilterindex</code>,
+            and native <code>addrindex</code> are built as sorted runs + bounded tails <em>during</em> IBD. An in-process Esplora facade
+            (<code>bmc.esploraport</code>) powers an unpatched <code>mempool.space</code> instance directly.
+          </p>
+        </div>
+      </div>
+
+      <h2 id="topology">System Process Topology</h2>
+      <p>
+        <code>bmcbitcoind</code> separates untrusted network I/O, RPC serving, block downloading, UTXO flushing, and index generation
+        across cooperating OS processes communicating through shared memory rings, atomic file renames, and bounded IPC pipes.
+      </p>
+      <div class="diagram-box">
+        <svg viewBox="0 0 920 310" width="100%" height="auto" role="img" aria-label="bmcbitcoind process architecture diagram" style="max-width:920px;display:block;margin:0 auto;">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#f7931a"/>
+            </marker>
+          </defs>
+          <!-- Serve parent -->
+          <rect x="20" y="24" width="250" height="120" rx="10" fill="rgba(247,147,26,0.12)" stroke="#f7931a" stroke-width="1.8"/>
+          <text x="36" y="48" fill="currentColor" font-weight="700" font-size="14">Serve Parent Process</text>
+          <text x="36" y="70" fill="#9aa7bd" font-size="12">&bull; JSON-RPC / REST (intake + exec pool)</text>
+          <text x="36" y="88" fill="#9aa7bd" font-size="12">&bull; Esplora Facade (fixed worker pool)</text>
+          <text x="36" y="106" fill="#9aa7bd" font-size="12">&bull; Inbound P2P Listener (IPv4/v6/Tor/I2P)</text>
+          <text x="36" y="124" fill="#9aa7bd" font-size="12">&bull; Forks isolated per-peer inbound children</text>
+
+          <!-- Shared Memory -->
+          <rect x="330" y="24" width="250" height="120" rx="10" fill="rgba(88,166,255,0.12)" stroke="#58a6ff" stroke-width="1.8"/>
+          <text x="346" y="48" fill="currentColor" font-weight="700" font-size="14">Shared Memory (IPC Plane)</text>
+          <text x="346" y="70" fill="#9aa7bd" font-size="12">&bull; node_status_t (peers, tips, submit/ctl)</text>
+          <text x="346" y="88" fill="#9aa7bd" font-size="12">&bull; Shared Mempool + Policy State (robust lock)</text>
+          <text x="346" y="106" fill="#9aa7bd" font-size="12">&bull; ZMQ Event Rings (hash/raw/sequence)</text>
+          <text x="346" y="124" fill="#9aa7bd" font-size="12">&bull; Read-only UTXO LSM snapshots</text>
+
+          <!-- Download Worker -->
+          <rect x="640" y="24" width="260" height="120" rx="10" fill="rgba(63,185,80,0.12)" stroke="#3fb950" stroke-width="1.8"/>
+          <text x="656" y="48" fill="currentColor" font-weight="700" font-size="14">Download &amp; Apply Worker</text>
+          <text x="656" y="70" fill="#9aa7bd" font-size="12">&bull; Outbound P2P Mux + BIP152/BIP324</text>
+          <text x="656" y="88" fill="#9aa7bd" font-size="12">&bull; Parallel Script Verify Pool (-par)</text>
+          <text x="656" y="106" fill="#9aa7bd" font-size="12">&bull; Single Writer: Archive + UTXO + Mempool</text>
+          <text x="656" y="124" fill="#9aa7bd" font-size="12">&bull; Native ZMTP 3.1 Publisher Thread</text>
+
+          <!-- Child Workers row -->
+          <rect x="40" y="196" width="200" height="90" rx="10" fill="rgba(188,140,255,0.10)" stroke="#bc8cff" stroke-width="1.5"/>
+          <text x="54" y="220" fill="currentColor" font-weight="700" font-size="13">Parallel IBD Workers</text>
+          <text x="54" y="240" fill="#9aa7bd" font-size="11.5">&bull; 10 chunk workers (16-blk)</text>
+          <text x="54" y="258" fill="#9aa7bd" font-size="11.5">&bull; Monotonic archive committer</text>
+          <text x="54" y="274" fill="#9aa7bd" font-size="11.5">&bull; Core 1,024-block window</text>
+
+          <rect x="265" y="196" width="200" height="90" rx="10" fill="rgba(188,140,255,0.10)" stroke="#bc8cff" stroke-width="1.5"/>
+          <text x="279" y="220" fill="currentColor" font-weight="700" font-size="13">Async UTXO Writers</text>
+          <text x="279" y="240" fill="#9aa7bd" font-size="11.5">&bull; Forked memtable flush (B3)</text>
+          <text x="279" y="258" fill="#9aa7bd" font-size="11.5">&bull; Background leveled compact</text>
+          <text x="279" y="274" fill="#9aa7bd" font-size="11.5">&bull; Atomic manifest swap</text>
+
+          <rect x="490" y="196" width="195" height="90" rx="10" fill="rgba(188,140,255,0.10)" stroke="#bc8cff" stroke-width="1.5"/>
+          <text x="504" y="220" fill="currentColor" font-weight="700" font-size="13">Coinstats Fold Worker</text>
+          <text x="504" y="240" fill="#9aa7bd" font-size="11.5">&bull; Incremental MuHash3072</text>
+          <text x="504" y="258" fill="#9aa7bd" font-size="11.5">&bull; AVX2 keystream + safegcd</text>
+          <text x="504" y="274" fill="#9aa7bd" font-size="11.5">&bull; Persists coinstats.dat</text>
+
+          <rect x="710" y="196" width="190" height="90" rx="10" fill="rgba(188,140,255,0.10)" stroke="#bc8cff" stroke-width="1.5"/>
+          <text x="724" y="220" fill="currentColor" font-weight="700" font-size="13">Trailing Index Builders</text>
+          <text x="724" y="240" fill="#9aa7bd" font-size="11.5">&bull; txindex &amp; txospender</text>
+          <text x="724" y="258" fill="#9aa7bd" font-size="11.5">&bull; BIP158 blockfilterindex</text>
+          <text x="724" y="274" fill="#9aa7bd" font-size="11.5">&bull; addr_hist (Esplora)</text>
+
+          <!-- Arrows -->
+          <line x1="270" y1="84" x2="326" y2="84" stroke="#f7931a" stroke-width="2" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+          <line x1="580" y1="84" x2="636" y2="84" stroke="#f7931a" stroke-width="2" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+          <line x1="770" y1="144" x2="770" y2="192" stroke="#f7931a" stroke-width="1.6" marker-end="url(#arrow)"/>
+          <line x1="710" y1="144" x2="590" y2="192" stroke="#f7931a" stroke-width="1.6" marker-end="url(#arrow)"/>
+          <line x1="680" y1="144" x2="370" y2="192" stroke="#f7931a" stroke-width="1.6" marker-end="url(#arrow)"/>
+          <line x1="655" y1="144" x2="155" y2="192" stroke="#f7931a" stroke-width="1.6" marker-end="url(#arrow)"/>
+        </svg>
+      </div>
+
+      <h2 id="platforms">Multi-Platform Builds (Single <code>main</code> Tree)</h2>
+      <p>
+        All three native targets share the exact same C orchestration, RPC, wallet, and mempool codebase and build directly from <code>main</code>.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Platform</th>
+              <th>Assembly Backend</th>
+              <th>Toolchain</th>
+              <th>Build &amp; Test Commands</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Linux x86-64</strong> (Primary)</td>
+              <td>NASM ELF64 (<code>asm/*.asm</code>, SysV ABI, optional SHA-NI / AVX2 / CUDA)</td>
+              <td><code>nasm</code>, <code>gcc</code>, GNU <code>ld</code>, GNU <code>make</code> &ge; 4.0, <code>python3</code></td>
+              <td><code>make -C asm runtime</code><br><code>make -C asm test</code></td>
+            </tr>
+            <tr>
+              <td><strong>macOS Apple Silicon</strong> (Darwin ARM64)</td>
+              <td>AArch64 Mach-O (<code>port/osx/*.S</code>, libc-linked, <code>F_FULLFSYNC</code>)</td>
+              <td>Apple <code>clang</code> (<code>cc -arch arm64</code>), <code>python3</code></td>
+              <td><code>port/osx/build_daemon.sh</code><br><code>port/osx/run_tests.sh</code></td>
+            </tr>
+            <tr>
+              <td><strong>Windows 10/11 x86-64</strong></td>
+              <td>Same <code>asm/*.asm</code> (<code>-f win64</code>) + <code>port/win/winsys/</code> Linux syscall layer</td>
+              <td>LLVM <code>clang</code> + <code>lld-link</code>, <code>nasm</code>, Windows SDK, <code>python3</code></td>
+              <td><code>python port\win\build.py daemon:bmcbitcoind</code><br><code>python port\win\run_tests.py</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="quickstart">Quick Start</h2>
+      <h3>1. Build &amp; Configure (Linux x86-64)</h3>
+      <pre><code>git clone https://github.com/BobClawblaw/bitcoinmachinecode.git
+cd bitcoinmachinecode
+make -C asm runtime
+cp config/bitcoin.sample.conf /path/to/datadir/bitcoin.conf</code></pre>
+
+      <h3>2. Run the Node</h3>
+      <pre><code># Production serve mode: P2P sync, UTXO validation, inbound serving, RPC
+asm/daemon/bmcbitcoind serve /path/to/datadir
+
+# Query over JSON-RPC using automatic 0600 cookie auth
+asm/daemon/bmc_cli -datadir=/path/to/datadir getblockchaininfo
+asm/daemon/bmc_cli -datadir=/path/to/datadir getnetworkinfo
+asm/daemon/bmc_cli -datadir=/path/to/datadir getmempoolinfo</code></pre>
+
+      <h3>3. Run under systemd</h3>
+      <pre><code>[Unit]
+Description=Bitcoin Machine Code daemon
+After=network-online.target
+
+[Service]
+User=bitcoin
+WorkingDirectory=/path/to/repo/asm
+ExecStart=/path/to/repo/asm/daemon/bmcbitcoind.live serve /path/to/datadir
+Restart=on-failure
+KillSignal=SIGTERM
+TimeoutStopSec=300
+
+[Install]
+WantedBy=multi-user.target</code></pre>
+
+      <h2 id="datadir">Datadir Layout</h2>
+      <p>Every chain runs in its own isolated subdirectory (including <code>main/</code>), never colliding with Bitcoin Core filenames:</p>
+      <pre><code>&lt;datadir&gt;/
+  bitcoin.conf                     Shared configuration (optional; supports [main]/[signet]/[testnet4]/[regtest])
+  main/                            Per-chain state directory
+    blk*.dat  rev*.dat             Framed block archive + packed full-chain undo data
+    index.dat headers.dat chainwork.dat
+    utxo.dat  utxo_run_*.dat       LSM UTXO WAL, Bloom-filtered sorted runs, atomic manifest
+    utxo_manifest.dat
+    txindex.* txospender.*         Sorted index runs + bounded live tails (built during IBD)
+    bfilters.* coinstats.* addr_hist.*
+    peers2.dat  banlist.json       BIP155 multi-network address book + persistent bans
+    mempool.dat fee_estimates.dat  Core-format mempool + block-policy fee estimator state
+    bmcwallet.enc / wallets/       Encrypted HD wallet store &amp; tx journal
+    .cookie                        0600 ephemeral RPC credential (deleted on clean shutdown)
+    debug.log                      Leveled daemon log</code></pre>
+
+      <h2 id="docs-map">Repository Documentation Map</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Document</th><th>Scope</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>docs/audits/REMEDIATION_REPORT_2026-11-27.md</code></td><td>Complete release-ready remediation report for the 2026-11-27 full code audit (Wave 1 + Wave 2)</td></tr>
+            <tr><td><code>docs/audits/CODE_AUDIT_2026-11-27.md</code></td><td>Original 8-track static code audit report and finding inventory</td></tr>
+            <tr><td><code>docs/ENGINEERING.md</code></td><td>Internal architecture, binary layouts, on-disk formats, and build/validation gates</td></tr>
+            <tr><td><code>docs/OPERATIONS.md</code></td><td>Running, monitoring, upgrading, pruning, backup, and disaster recovery runbooks</td></tr>
+            <tr><td><code>docs/RPC_LIVE_NODE.md</code></td><td>Embedded JSON-RPC server design, concurrency lanes, and per-method notes</td></tr>
+            <tr><td><code>docs/PARITY_ATTESTATION.md</code></td><td>Dated MuHash3072 UTXO parity attestations against Bitcoin Core v31.1</td></tr>
+            <tr><td><code>docs/reports/2026-10-06-core-vs-bmc-performance-release.md</code></td><td>Head-to-head IBD, serving latency, memory, and disk release benchmark report</td></tr>
+            <tr><td><code>port/OSX_STATE.md</code> &amp; <code>port/WIN_STATE.md</code></td><td>macOS Apple Silicon and Windows x86-64 port status, roadmaps, and test gates</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <footer class="footer">
+        <span>Bitcoin Machine Code (<code>bmc</code>) &mdash; Documentation</span>
+        <span><a href="architecture.html">Next: Architecture &amp; Internals &rarr;</a></span>
+      </footer>
+    </div>
+  </main>
+</div>
+<script src="assets/app.js"></script>
+</body>
+</html>
