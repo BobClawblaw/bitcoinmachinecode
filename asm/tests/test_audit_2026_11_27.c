@@ -389,12 +389,13 @@ static void test_med05_fee_estimator_nan_and_underflow(void) {
      * Read nbuckets, seek past buckets[nb] + decay(8)+scale(4)+periods(4) = 16 -> favg[0]. */
     unsigned nb = 0;
     fseek(f, 24, SEEK_SET);
-    (void)fread(&nb, 4, 1, f);
+    size_t rnb = fread(&nb, 4, 1, f);
     long favg_off = 28L + (long)nb * 8L + 16L;
     double nanv = NAN;
     fseek(f, favg_off, SEEK_SET);
-    (void)fwrite(&nanv, 8, 1, f);
+    size_t wnan = fwrite(&nanv, 8, 1, f);
     fclose(f);
+    CHECK(rnb == 1 && wnan == 1, "MED-05 injected NaN into fee_estimates.dat");
     void* st2 = malloc(fest_state_size(1024));
     fest_init(st2, 1024);
     int rr = fest_read_file(st2, "test_fest.dat", -1);
