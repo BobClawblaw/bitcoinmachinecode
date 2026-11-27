@@ -2003,8 +2003,43 @@ node_serve_loop:
     jmp  .gbtx_idxloop
 .gbtx_parsed:
     ; ---- vector is well-formed; NOW look the block up ----
-    ; load the requested block by hash into sb_buf
-    ; node_serve_block_by_hash(st, hash, out, cap) -> len
+    ; H-08: use O(1) ht_idx lookup when available instead of scanning the entire
+    ; chain via node_serve_block_by_hash (~1 TB disk DoS per unknown hash).
+    ; Verify the loaded block's header hash matches pl_buf (STO-10 reorg safety).
+    mov  rdi, [s_htidx]
+    test rdi, rdi
+    jz   .gbtx_fallback_scan
+    lea  rsi, [pl_buf]
+    lea  rdx, [s_fh]
+    call idx_get
+    test rax, rax
+    jz   .next                 ; unknown hash -> answer nothing in O(1)
+    mov  rdi, [s_st]
+    mov  rsi, [s_fh]
+    lea  rdx, [sb_buf]
+    mov  rcx, (8<<20)
+    call node_serve_block
+    mov  [s_blen_spill], rax   ; block length (preserved)
+    test rax, rax
+    jle  .next
+    lea  rdi, [s_gdbh]
+    lea  rsi, [sb_buf]
+    call block_hash
+    mov  rax, [s_gdbh+0]
+    cmp  rax, [pl_buf+0]
+    jne  .next
+    mov  rax, [s_gdbh+8]
+    cmp  rax, [pl_buf+8]
+    jne  .next
+    mov  rax, [s_gdbh+16]
+    cmp  rax, [pl_buf+16]
+    jne  .next
+    mov  rax, [s_gdbh+24]
+    cmp  rax, [pl_buf+24]
+    jne  .next
+    jmp  .gbkt_build
+.gbtx_fallback_scan:
+    ; Fallback only when ht_idx is NULL (standalone unit tests with tiny stores).
     mov  rdi, [s_st]
     lea  rsi, [pl_buf]
     lea  rdx, [sb_buf]

@@ -150,6 +150,37 @@ CMD_SEPS = {';', '&&', '||', '|', '(', ')', '{', '}', '&', '\n',
 OPT_TAKES_OUTPUT = {'-o', '-MF', '-MT', '-MQ'}
 
 
+import shutil
+
+_MAKE_BIN = None
+
+
+def _pick_make():
+    """MED-13: prefer GNU Make >= 4.0 (which supports --trace). On macOS,
+    Apple's /usr/bin/make is GNU Make 3.81 and silently fails --trace; check
+    gmake first and fail loudly if no >= 4.0 make is available."""
+    global _MAKE_BIN
+    if _MAKE_BIN is not None:
+        return _MAKE_BIN
+    for cand in ('make', 'gmake', '/opt/homebrew/bin/gmake', '/usr/local/bin/gmake'):
+        path = shutil.which(cand) if not os.path.isabs(cand) else (cand if os.access(cand, os.X_OK) else None)
+        if not path:
+            continue
+        try:
+            p = subprocess.run([path, '--version'], capture_output=True, text=True, timeout=10)
+            m = re.search(r'GNU Make\s+(\d+)\.(\d+)', p.stdout)
+            if m and int(m.group(1)) >= 4:
+                _MAKE_BIN = path
+                return _MAKE_BIN
+        except Exception:
+            continue
+    sys.stderr.write(
+        'ERROR: makefile_prereq_audit.py requires GNU Make >= 4.0 (--trace support); '
+        'found only older make (e.g. macOS GNU Make 3.81). Install gmake (brew install make).\n'
+    )
+    sys.exit(2)
+
+
 def run_make(asmdir, args, timeout=900):
     # This runs FROM a make recipe (`make prereq-check`), so the outer make has
     # exported MAKEFLAGS/MFLAGS -- including a -j jobserver file descriptor
@@ -158,7 +189,7 @@ def run_make(asmdir, args, timeout=900):
     env = dict(os.environ)
     for k in ('MAKEFLAGS', 'MFLAGS', 'MAKELEVEL', 'MAKEOVERRIDES'):
         env.pop(k, None)
-    cmd = ['make', '--no-print-directory'] + args
+    cmd = [_pick_make(), '--no-print-directory'] + args
     p = subprocess.run(cmd, cwd=asmdir, capture_output=True, text=True,
                        timeout=timeout, env=env)
     return p.stdout, p.stderr, p.returncode

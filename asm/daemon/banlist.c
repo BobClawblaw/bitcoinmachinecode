@@ -28,6 +28,8 @@
 #include <errno.h>
 #include <time.h>
 #include <sys/file.h>
+#include <sys/stat.h>
+#include "../bmc_fsync.h"
 #include "banlist.h"
 #include "../rpc_json.h"
 
@@ -88,11 +90,11 @@ int banlist_save(const ban_entry_t* e, int n)
             if (w <= 0) break;
             off += (size_t)w;
         }
-        if (off == len && fsync(fd) == 0){
+        if (off == len && bmc_fsync_durable(fd) == 0){
             close(fd); fd = -1;
             if (rename(BANLIST_TMP, BANLIST_NAME) == 0){
                 int dfd = open(".", O_RDONLY);
-                if (dfd >= 0){ fsync(dfd); close(dfd); }
+                if (dfd >= 0){ bmc_fsync_durable(dfd); close(dfd); }
                 rc = 0;
             }
         }
@@ -110,13 +112,28 @@ int banlist_load(long long now, int (*add)(const char* subnet, long long until, 
 {
     int fd = open(BANLIST_NAME, O_RDONLY);
     if (fd < 0) return 0;
-    static char buf[1 << 16];
-    ssize_t n = read(fd, buf, sizeof buf - 1);
+    /* MED-07: dynamic read up to 16 MiB instead of a 64 KiB static cap that
+     * truncated larger banlists and silently dropped entries. */
+    struct stat sb;
+    if (fstat(fd, &sb) != 0 || sb.st_size <= 0 || sb.st_size > (16L << 20)){
+        close(fd); return -1;
+    }
+    size_t want = (size_t)sb.st_size;
+    char* buf = malloc(want + 1);
+    if (!buf){ close(fd); return -1; }
+    size_t got = 0;
+    while (got < want){
+        ssize_t r = read(fd, buf + got, want - got);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
     close(fd);
-    if (n <= 0) return -1;
-    buf[n] = 0;
+    if (got == 0){ free(buf); return -1; }
+    buf[got] = 0;
 
-    rj_val* root = rj_parse(buf, (size_t)n);
+    rj_val* root = rj_parse(buf, got);
+    free(buf);
     if (!root || root->typ != RJ_OBJ){ if (root) rj_free(root); return -1; }
     rj_val* arr = rj_obj_get(root, "banned_nets");
     if (!arr || arr->typ != RJ_ARR){ rj_free(root); return -1; }

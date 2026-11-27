@@ -28,6 +28,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <poll.h>
+#include <pthread.h>
+#include <time.h>
+
+extern void rpc_exec_yield_begin(void) __attribute__((weak));
+extern void rpc_exec_yield_end(void)   __attribute__((weak));
+static pthread_mutex_t g_signer_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_signer_timeout_ms = 30000; /* H-17: bound external signer execution (30s default) */
+void rpc_signer_set_timeout_ms(int ms){ g_signer_timeout_ms = ms > 0 ? ms : 30000; }
 
 extern char** environ;
 
@@ -84,6 +93,7 @@ static pid_t signer_spawn(const char* cmd, int* rfd){
     pid_t r = fork();
     if (r < 0){ close(pfd[0]); close(pfd[1]); close(sfd[0]); close(sfd[1]); return -1; }
     if (r == 0){
+        setpgid(0, 0);                       /* H-17: own process group for clean timeout kill */
         sigaction(SIGCHLD, &dfl, NULL);
         sigaction(SIGPIPE, &dfl, NULL);
         sigprocmask(SIG_SETMASK, &none, NULL);
@@ -145,6 +155,7 @@ static pid_t signer_spawn(const char* cmd, int* rfd){
     if (r < 0){ close(pfd[0]); close(pfd[1]); return -1; }
     if (r == 0){
         /* the keeper: the daemon's SIGCHLD handler must not run here */
+        setpgid(0, 0);                       /* H-17: own process group for clean timeout kill */
         sigaction(SIGCHLD, &dfl, NULL);
         sigaction(SIGPIPE, &dfl, NULL);
         sigprocmask(SIG_SETMASK, &none, NULL);
@@ -220,8 +231,13 @@ static int sq(const char* in, char* out, unsigned long cap){
  * JSON. Returns the parsed value (caller rj_free), or NULL with *em set.
  * stderr is left attached to the daemon's own stderr so a signer's
  * diagnostics land in the log rather than vanishing. */
+static long long signer_now_ms(void){
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
 static rj_val* signer_run(const char* args, long* ec, const char** em){
-    static char errbuf[256];
+    static __thread char errbuf[256];
     if (!g_signer_cmd[0]){
         *ec = -1; *em = "Error: restart bitcoind with -signer=<cmd>";
         return NULL;
@@ -229,20 +245,57 @@ static rj_val* signer_run(const char* args, long* ec, const char** em){
     char cmd[2048];
     if (snprintf(cmd, sizeof cmd, "%s %s", g_signer_cmd, args) >= (int)sizeof cmd){
         *ec = -1; *em = "signer command too long"; return NULL; }
+    char* out = malloc(65536);
+    if (!out){ *ec = -1; *em = "out of memory"; return NULL; }
+    /* H-17: release g_exec_lock while waiting for the external signer process
+     * so a slow/hung hardware signer never freezes the entire RPC server, and
+     * enforce a bounded deadline via poll() + SIGTERM/SIGKILL cleanup. */
+    if (rpc_exec_yield_begin) rpc_exec_yield_begin();
+    pthread_mutex_lock(&g_signer_mu);
     int rfd = -1;
     pid_t pid = signer_spawn(cmd, &rfd);
-    if (pid < 0){ *ec = -1; *em = "could not run the configured signer"; return NULL; }
-    static char out[65536];
+    if (pid < 0){
+        pthread_mutex_unlock(&g_signer_mu);
+        if (rpc_exec_yield_end) rpc_exec_yield_end();
+        free(out);
+        *ec = -1; *em = "could not run the configured signer"; return NULL;
+    }
     size_t n = 0;
-    while (n < sizeof out - 1){
-        ssize_t k = read(rfd, out + n, sizeof out - 1 - n);
+    int timed_out = 0;
+    long long deadline = signer_now_ms() + (long long)g_signer_timeout_ms;
+    while (n < 65535){
+        long long rem = deadline - signer_now_ms();
+        if (rem <= 0){ timed_out = 1; break; }
+        struct pollfd pfd; pfd.fd = rfd; pfd.events = POLLIN; pfd.revents = 0;
+        int pr = poll(&pfd, 1, rem > 60000 ? 60000 : (int)rem);
+        if (pr == 0){ timed_out = 1; break; }
+        if (pr < 0){
+            if (errno == EINTR) continue;
+            break;
+        }
+        ssize_t k = read(rfd, out + n, 65535 - n);
         if (k > 0){ n += (size_t)k; continue; }
         if (k < 0 && errno == EINTR) continue;
         break;
     }
     out[n] = 0;
     close(rfd);                     /* a signer still writing past the cap gets SIGPIPE */
+    if (timed_out){
+        /* Terminate the entire signer process group (keeper + shell + tool) so
+         * signer_wait cannot hang waiting on a stuck grandchild. */
+        if (kill(-pid, SIGTERM) != 0) kill(pid, SIGTERM);
+        struct timespec ts = { 0, 50 * 1000 * 1000 }; nanosleep(&ts, NULL);
+        if (kill(-pid, SIGKILL) != 0) kill(pid, SIGKILL);
+    }
     int rc = signer_wait(pid);
+    pthread_mutex_unlock(&g_signer_mu);
+    if (rpc_exec_yield_end) rpc_exec_yield_end();
+    if (timed_out){
+        snprintf(errbuf, sizeof errbuf, "external signer timed out after %d ms", g_signer_timeout_ms);
+        free(out);
+        *ec = -1; *em = errbuf;
+        return NULL;
+    }
     if (rc != 0){
         /* RPC-17 (audit 2026-09-03): pclose (waitpid since HST-1) returns a WAIT STATUS, not an
          * exit code. Printing it raw told the operator "the signer exited
@@ -269,6 +322,7 @@ static rj_val* signer_run(const char* args, long* ec, const char** em){
                      "the signer ended abnormally (wait status 0x%x)%s%.120s", rc,
                      n ? "; output: " : "", n ? out : "");
         }
+        free(out);
         *ec = -1; *em = errbuf;
         return NULL;
     }
@@ -276,9 +330,11 @@ static rj_val* signer_run(const char* args, long* ec, const char** em){
     if (!v){
         snprintf(errbuf, sizeof errbuf,
                  "the signer's output is not JSON: %.180s", out);
+        free(out);
         *ec = -1; *em = errbuf;
         return NULL;
     }
+    free(out);
     return v;
 }
 

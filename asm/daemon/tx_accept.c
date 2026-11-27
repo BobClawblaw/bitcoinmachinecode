@@ -1472,6 +1472,17 @@ long tx_accept_block_connect(void* mp_area, const unsigned char* block,
     return tx_accept_block_connect_h(mp_area, block, blen, g_next_height);
 }
 
+/* CRIT-10: roll back a partially committed package member cleanly from both
+ * the policy graph and the structural mempool when a later member fails in
+ * Pass 2, preventing stranded 0-fee or ephemeral-dust parents. */
+void tx_accept_rollback_tx(void* mp_area, const unsigned char txid[32]){
+    extern long mpool_policy_remove_package(void* st, void* mp, const unsigned char txid[32]);
+    if (!g_pol_ready || !g_pol_state || !mp_area || !txid) return;
+    mp_lock_at(__func__);
+    mpool_policy_remove_package(g_pol_state, mp_area, txid);
+    mp_unlock();
+}
+
 /* serve_idx_topup: WEAK default. bitcoin_serve.asm calls this at the top of
  * getdata handling to fold in heights index.dat has gained since boot; the
  * real one lives in daemon/main.c, where ht_idx does. Several test targets

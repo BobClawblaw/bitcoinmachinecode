@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include "txosp_format.h"
+#include "../bmc_fsync.h"
 extern long store_read_at(void* st, unsigned long h, void* out, long cap);
 #define TSPT_BLOCKBUF (8u << 20)
 static int  g_fd = -1;
@@ -90,7 +91,7 @@ void tsp_runs_advanced(long to){
         if (write(nfd, buf, (size_t)n * TSP_REC) != n * TSP_REC) ok = 0;
     }
     free(buf);
-    if (!ok || fsync(nfd) != 0 || close(nfd) != 0 || rename(tmp, TSP_TAIL_FILE) != 0){ unlink(tmp); return; }
+    if (!ok || bmc_fsync_durable(nfd) != 0 || close(nfd) != 0 || rename(tmp, TSP_TAIL_FILE) != 0){ unlink(tmp); return; }
     int fd = open(TSP_TAIL_FILE, O_RDWR | O_APPEND);
     if (fd < 0) return;
     close(g_fd); g_fd = fd;
@@ -109,6 +110,42 @@ static long tspt_backfill(void* store_buf, long tip){
     }
     return done;
 }
+/* H-14: truncate txospender.tail on disk so stale post-reorg records do not
+ * survive a restart and cause tspt_scan_max() to skip replacement blocks. */
+static void tspt_truncate_on_disk(long tip){
+    if (g_fd < 0) return;
+    struct stat sb; if (fstat(g_fd, &sb) != 0) return;
+    long nrec = (long)(sb.st_size / TSP_REC);
+    if (nrec == 0) return;
+    enum { CHUNK = 4096 };
+    uint8_t* buf = malloc((size_t)CHUNK * TSP_REC); if (!buf) return;
+    const char* tmp = TSP_TAIL_FILE ".trunc";
+    int nfd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (nfd < 0){ free(buf); return; }
+    long ok = 1, kept = 0, dropped = 0;
+    for (long i = 0; i < nrec && ok; i += CHUNK){
+        long n = nrec - i < CHUNK ? nrec - i : CHUNK;
+        if (pread(g_fd, buf, (size_t)n * TSP_REC, (off_t)i * TSP_REC) != n * TSP_REC){ ok = 0; break; }
+        long wn = 0;
+        for (long k = 0; k < n; k++){
+            const uint8_t* r = buf + k * TSP_REC; uint32_t hh = 0;
+            for (int b = 0; b < 4; b++) hh |= (uint32_t)r[16+b] << (8*b);
+            if ((long)hh <= tip){
+                if (wn != k) memcpy(buf + wn * TSP_REC, r, TSP_REC);
+                wn++; kept++;
+            } else dropped++;
+        }
+        if (wn && write(nfd, buf, (size_t)wn * TSP_REC) != wn * TSP_REC) ok = 0;
+    }
+    free(buf);
+    if (!ok || bmc_fsync_durable(nfd) != 0 || close(nfd) != 0 || rename(tmp, TSP_TAIL_FILE) != 0){ unlink(tmp); return; }
+    int fd = open(TSP_TAIL_FILE, O_RDWR | O_APPEND);
+    if (fd < 0) return;
+    close(g_fd); g_fd = fd;
+    if (dropped)
+        fprintf(stderr, "[txospender] tail truncated on disk to tip=%ld (%ld kept, %ld dropped)\n", tip, kept, dropped);
+}
+
 void tsp_boot(void* store_buf){
     long base_to = tspt_base_to();
     if (base_to < 0) fprintf(stderr, "[txospender] no run yet -- the tail starts at genesis; the trailing builder folds it into runs\n");
@@ -117,8 +154,14 @@ void tsp_boot(void* store_buf){
     long tail_max = tspt_scan_max(fd);
     if (tail_max == -2){ fprintf(stderr, "[txospender] cannot truncate %s's torn record -- tail disabled\n", TSP_TAIL_FILE); close(fd); return; }
     if (tail_max >= 0 && base_to >= tail_max){ if (ftruncate(fd, 0) == 0) fprintf(stderr, "[txospender] tail folded into base (to=%ld) -- truncated\n", base_to); tail_max = -1; }
-    g_fd = fd; g_covered = tail_max > base_to ? tail_max : base_to;
+    g_fd = fd;
     long tip = *(int*)((uint8_t*)store_buf + 24);
+    if (tail_max > tip){
+        tspt_truncate_on_disk(tip);
+        tail_max = tspt_scan_max(g_fd);
+    }
+    g_covered = tail_max > base_to ? tail_max : base_to;
+    if (g_covered > tip) g_covered = tip;
     long n = tspt_backfill(store_buf, tip);
     fprintf(stderr, "[txospender] tail active: base to=%ld covered=%ld (backfilled %ld)\n", base_to, g_covered, n < 0 ? 0 : n);
 }
@@ -131,6 +174,7 @@ void tsp_close(void){ if (g_fd >= 0) close(g_fd); g_fd = -1; g_covered = -1; }
 void tsp_on_truncate(void* store_buf){
     if (g_fd < 0) return;
     long tip = *(int*)((uint8_t*)store_buf + 24);
+    tspt_truncate_on_disk(tip);
     if (tip < g_covered){ fprintf(stderr, "[txospender] tail watermark rolled back %ld -> %ld (store truncated)\n", g_covered, tip); g_covered = tip; }
 }
 void tsp_on_block(void* store_buf, long h, const unsigned char* blk, long blen){

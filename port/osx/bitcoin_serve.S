@@ -2065,7 +2065,49 @@ _node_serve_loop:
 	b    .LSV_gbtx_idxloop
 .gbtx_parsed:
 	/* ---- vector is well-formed; NOW look the block up ----
-	 * _node_serve_block_by_hash(st, pl_buf, sb_buf, cap) */
+	 * H-08: use O(1) ht_idx lookup when available instead of scanning the whole
+	 * archive via _node_serve_block_by_hash, and verify the block header hash
+	 * matches pl_buf (STO-10 reorg safety). Fall back to linear scan only when
+	 * ht_idx (x22) is NULL in standalone unit tests. */
+	cbz  x22, .gbtx_fallback_scan
+	mov  x0, x22
+	LOADADDR x1, pl_buf
+	LOADADDR x2, s_fh
+	bl   _idx_get
+	cbz  x0, .next                     /* unknown hash -> O(1) miss */
+	mov  x0, x21
+	LOADADDR x1, s_fh
+	ldr  x1, [x1]
+	LOADADDR x2, sb_buf
+	mov  x3, #(8<<20)
+	bl   _node_serve_block
+	LOADADDR x9, s_blen_spill
+	str  x0, [x9]
+	cmp  x0, #0
+	b.le .next
+	LOADADDR x0, s_gdbh
+	LOADADDR x1, sb_buf
+	bl   _block_hash
+	LOADADDR x10, s_gdbh
+	LOADADDR x9, pl_buf
+	ldr  x11, [x10, #0]
+	ldr  x12, [x9, #0]
+	cmp  x11, x12
+	b.ne .next
+	ldr  x11, [x10, #8]
+	ldr  x12, [x9, #8]
+	cmp  x11, x12
+	b.ne .next
+	ldr  x11, [x10, #16]
+	ldr  x12, [x9, #16]
+	cmp  x11, x12
+	b.ne .next
+	ldr  x11, [x10, #24]
+	ldr  x12, [x9, #24]
+	cmp  x11, x12
+	b.ne .next
+	b    .gbkt_build
+.gbtx_fallback_scan:
 	mov  x0, x21
 	LOADADDR x1, pl_buf
 	LOADADDR x2, sb_buf

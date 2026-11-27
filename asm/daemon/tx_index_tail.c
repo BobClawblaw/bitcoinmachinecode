@@ -43,6 +43,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include "txi_format.h"
+#include "../bmc_fsync.h"
 
 extern long store_read_at(void* st, unsigned long h, void* out, long cap);
 extern int  tx_txid(void* out, const void* tx, unsigned long txlen, void* buf, unsigned long buflen);
@@ -166,7 +167,7 @@ void txit_runs_advanced(long to){
         if (write(nfd, buf, (size_t)n * TXI_REC) != n * TXI_REC) ok = 0;
     }
     free(buf);
-    if (!ok || fsync(nfd) != 0 || close(nfd) != 0 || rename(tmp, "txindex.tail") != 0){ unlink(tmp); return; }
+    if (!ok || bmc_fsync_durable(nfd) != 0 || close(nfd) != 0 || rename(tmp, "txindex.tail") != 0){ unlink(tmp); return; }
     int fd = open("txindex.tail", O_RDWR | O_APPEND);
     if (fd < 0) return;                                     /* keep appending to the old inode */
     close(g_fd); g_fd = fd;
@@ -174,6 +175,7 @@ void txit_runs_advanced(long to){
 }
 
 static long txit_base_to(void){ return txit_runs_to(); }
+static void txit_truncate_on_disk(long tip);
 
 /* Bring the tail up to `tip`, reading missed blocks from the archive.
  * Returns the number of blocks appended, or -1 on a read failure (the
@@ -217,8 +219,14 @@ void txit_boot(void* store_buf){
         tail_max = -1;
     }
     g_fd = fd;
-    g_covered = tail_max > base_to ? tail_max : base_to;
     long tip = *(int*)((uint8_t*)store_buf + 24);
+    if (tail_max > tip){
+        /* H-14: leftover tail records above current store tip (post-reorg crash) */
+        txit_truncate_on_disk(tip);
+        tail_max = txit_scan_max(g_fd);
+    }
+    g_covered = tail_max > base_to ? tail_max : base_to;
+    if (g_covered > tip) g_covered = tip;
     long n = txit_backfill(store_buf, tip);
     fprintf(stderr, "[txindex] tail active: base to=%ld covered=%ld (backfilled %ld)\n",
             base_to, g_covered, n < 0 ? 0 : n);
@@ -243,9 +251,47 @@ long txit_covered(void){ return g_fd >= 0 ? g_covered : -1; }
  * must move is the watermark: with covered rolled back to the truncated
  * tip, the reconnected blocks are re-appended by the next tip advance (or
  * the next boot's backfill) instead of being skipped as already-covered. */
+/* H-14: rewrite txindex.tail on disk keeping only records with height <= tip.
+ * Without on-disk truncation, a crash/restart after a reorg sees the old higher
+ * height in txit_scan_max() and skips indexing the replacement blocks. */
+static void txit_truncate_on_disk(long tip){
+    if (g_fd < 0) return;
+    struct stat sb; if (fstat(g_fd, &sb) != 0) return;
+    long nrec = (long)(sb.st_size / TXI_REC);
+    if (nrec == 0) return;
+    enum { CHUNK = 4096 };
+    uint8_t* buf = malloc((size_t)CHUNK * TXI_REC); if (!buf) return;
+    const char* tmp = "txindex.tail.trunc";
+    int nfd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (nfd < 0){ free(buf); return; }
+    long ok = 1, kept = 0, dropped = 0;
+    for (long i = 0; i < nrec && ok; i += CHUNK){
+        long n = nrec - i < CHUNK ? nrec - i : CHUNK;
+        if (pread(g_fd, buf, (size_t)n * TXI_REC, (off_t)i * TXI_REC) != n * TXI_REC){ ok = 0; break; }
+        long wn = 0;
+        for (long k = 0; k < n; k++){
+            const uint8_t* r = buf + k * TXI_REC; uint32_t hh = 0;
+            for (int b = 0; b < 4; b++) hh |= (uint32_t)r[8+b] << (8*b);
+            if ((long)hh <= tip){
+                if (wn != k) memcpy(buf + wn * TXI_REC, r, TXI_REC);
+                wn++; kept++;
+            } else dropped++;
+        }
+        if (wn && write(nfd, buf, (size_t)wn * TXI_REC) != wn * TXI_REC) ok = 0;
+    }
+    free(buf);
+    if (!ok || bmc_fsync_durable(nfd) != 0 || close(nfd) != 0 || rename(tmp, TXI_TAIL_FILE) != 0){ unlink(tmp); return; }
+    int fd = open(TXI_TAIL_FILE, O_RDWR | O_APPEND);
+    if (fd < 0) return;
+    close(g_fd); g_fd = fd;
+    if (dropped)
+        fprintf(stderr, "[txindex] tail truncated on disk to tip=%ld (%ld kept, %ld dropped)\n", tip, kept, dropped);
+}
+
 void txit_on_truncate(void* store_buf){
     if (g_fd < 0) return;
     long tip = *(int*)((uint8_t*)store_buf + 24);
+    txit_truncate_on_disk(tip);
     if (tip < g_covered){
         fprintf(stderr, "[txindex] tail watermark rolled back %ld -> %ld (store truncated)\n",
                 g_covered, tip);

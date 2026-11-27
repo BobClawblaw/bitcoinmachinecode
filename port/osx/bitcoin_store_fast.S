@@ -286,6 +286,12 @@ _store_map_init:
     stp   x19, x20, [sp, #16]
     mov   x29, sp
     mov   x19, x0
+    /* H-15: only munmap slots if MAP_MAGIC is already stamped; an uninitialised
+     * store buffer contains garbage pointers that must never be passed to munmap. */
+    ldr   x9, [x19, #MAP_MAGIC_OFF]
+    MAPMAGIC x10
+    cmp   x9, x10
+    b.ne  3f
     add   x20, x19, #MAP_OFF
 1:  ldp   x0, x1, [x20, #8]               /* map, size */
     cbz   x0, 2f
@@ -296,7 +302,15 @@ _store_map_init:
     add   x9, x19, #MAP_OFF + 8 * 32
     cmp   x20, x9
     b.lo  1b
-    MAPMAGIC x10
+    b     5f
+3:  add   x20, x19, #MAP_OFF
+4:  str   wzr, [x20]
+    stp   xzr, xzr, [x20, #8]
+    add   x20, x20, #32
+    add   x9, x19, #MAP_OFF + 8 * 32
+    cmp   x20, x9
+    b.lo  4b
+5:  MAPMAGIC x10
     str   x10, [x19, #MAP_MAGIC_OFF]
     ldp   x19, x20, [sp, #16]
     ldp   x29, x30, [sp], #32

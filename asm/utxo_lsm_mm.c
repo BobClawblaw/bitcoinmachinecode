@@ -90,6 +90,7 @@
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <pthread.h>
 
 typedef uint8_t  u8;
 typedef uint32_t u32;
@@ -232,6 +233,25 @@ static void slot_release(lsm_run_t *s){
     s->valid = 0;
 }
 
+/* MED-11: release per-thread cached run mmaps and FDs when a worker thread
+ * exits so short-lived threads never leak up to LSM_MM_SLOTS descriptors/mmaps. */
+static pthread_key_t  g_mm_key;
+static pthread_once_t g_mm_key_once = PTHREAD_ONCE_INIT;
+static __thread int   g_mm_dtor_armed = 0;
+static void mm_thread_dtor(void *p){
+    lsm_run_t *cache = (lsm_run_t*)p;
+    if (!cache) return;
+    for (int i = 0; i < LSM_MM_SLOTS; i++)
+        if (cache[i].valid) slot_release(&cache[i]);
+}
+static void mm_key_init(void){ (void)pthread_key_create(&g_mm_key, mm_thread_dtor); }
+static void mm_arm_dtor(void){
+    if (g_mm_dtor_armed) return;
+    pthread_once(&g_mm_key_once, mm_key_init);
+    (void)pthread_setspecific(g_mm_key, g_cache);
+    g_mm_dtor_armed = 1;
+}
+
 static u32 rd32(const u8 *p){ u32 v; memcpy(&v, p, 4); return v; }
 static u64 rd64(const u8 *p){ u64 v; memcpy(&v, p, 8); return v; }
 
@@ -348,6 +368,7 @@ static lsm_run_t *slot_get(u64 run_no, u64 gen){
     s->run_no   = run_no;
     s->valid    = 1;
     s->last_use = g_tick;
+    mm_arm_dtor();
     g_stat_map++;
     return s;
 }

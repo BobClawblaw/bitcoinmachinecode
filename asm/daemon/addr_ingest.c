@@ -229,8 +229,19 @@ long addr_gather_from(void* ab, const char* ip_str, int wait_s){
      * addr-fetch connection follows -blocksonly */
     unsigned char v[512]; long vl = net_version_payload(v, -1);
     if(vl < 0) return 0;
-    dial_gate_wait();
-    int fd = tcp_connect_ip(ip, (unsigned short)htons(port));
+    /* H-10: route through dialer_connect when linked so -proxy, -onlynet, and
+     * stream isolation are enforced on -seednode / addr_gather_from dials. */
+    extern int dialer_connect(const bmc_addr_t* a, int timeout_ms, const char** why) __attribute__((weak));
+    int fd;
+    if (dialer_connect){
+        bmc_addr_t a; memset(&a, 0, sizeof a);
+        a.net = BMC_NET_IPV4; a.len = 4; memcpy(a.addr, &ip, 4); a.port = port;
+        const char* why = NULL;
+        fd = dialer_connect(&a, 6000, &why);
+    } else {
+        dial_gate_wait();
+        fd = tcp_connect_ip(ip, (unsigned short)htons(port));
+    }
     if(fd<0) return 0;
     struct timeval tv; tv.tv_sec=6; tv.tv_usec=0;
     setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof tv);

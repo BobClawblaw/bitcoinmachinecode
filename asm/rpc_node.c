@@ -2791,16 +2791,20 @@ static int cmd_submitblock(const rj_val* params, rj_val** res, long* ec, const c
  * simply waits -- in_mempool:false until it shows up). */
 #define PRI_MAX 256
 static struct { unsigned char txid[32]; long long delta; int used; } g_pri[PRI_MAX];
+static pthread_mutex_t g_pri_mu = PTHREAD_MUTEX_INITIALIZER; /* H-16: guards g_pri across NOLOCK mempool lane and EXCL writers */
 
 static long long pri_delta_of(const unsigned char txid[32]){
+    long long d = 0;
+    pthread_mutex_lock(&g_pri_mu);
     for (int i = 0; i < PRI_MAX; i++)
-        if (g_pri[i].used && !memcmp(g_pri[i].txid, txid, 32)) return g_pri[i].delta;
-    return 0;
+        if (g_pri[i].used && !memcmp(g_pri[i].txid, txid, 32)){ d = g_pri[i].delta; break; }
+    pthread_mutex_unlock(&g_pri_mu);
+    return d;
 }
 /* shared txid-arg validation; display -> internal. The caller has already
  * rejected a missing argument with -1, so a non-string here is Core's -3. */
 static int pri_parse_txid(const rj_val* v, unsigned char txid[32], long* ec, const char** em){
-    static char embuf[256];
+    static __thread char embuf[256];
     if (!v || v->typ != RJ_STR)
         return rpc_wrong_type(ec, em, embuf, sizeof embuf, 1, "txid", v, "string");
     size_t hl = strlen(v->str);
@@ -2836,41 +2840,53 @@ static int cmd_prioritisetransaction(const rj_val* params, rj_val** res, long* e
           *ec = -8; *em = "Priority is no longer supported, dummy argument to prioritisetransaction must be 0.";
           return 0; } }
     if (params->items[2]->typ != RJ_NUM){
-        static char dbuf[256];
+        static __thread char dbuf[256];
         return rpc_wrong_type(ec, em, dbuf, sizeof dbuf, 3, "fee_delta", params->items[2], "number"); }
     long long delta = atoll(params->items[2]->str);
+    pthread_mutex_lock(&g_pri_mu);
     int slot = -1;
     for (int i = 0; i < PRI_MAX; i++){
         if (g_pri[i].used && !memcmp(g_pri[i].txid, txid, 32)){ slot = i; break; }
         if (slot < 0 && !g_pri[i].used) slot = i;
     }
-    if (slot < 0){ *ec = -1; *em = "prioritisation table full"; return 0; }
+    if (slot < 0){ pthread_mutex_unlock(&g_pri_mu); *ec = -1; *em = "prioritisation table full"; return 0; }
     if (!g_pri[slot].used){ memcpy(g_pri[slot].txid, txid, 32); g_pri[slot].delta = 0; g_pri[slot].used = 1; }
     g_pri[slot].delta += delta;                       /* ACCUMULATES (Core) */
     if (g_pri[slot].delta == 0) g_pri[slot].used = 0; /* zero-sum erased (Core) */
+    pthread_mutex_unlock(&g_pri_mu);
     *res = rj_bool(1);
     return 1;
 }
 
 static int cmd_getprioritisedtransactions(rj_val** res){
-    rj_val* o = rj_obj();
+    /* H-16: snapshot under g_pri_mu so we never hold g_pri_mu across mpl(). */
+    struct { unsigned char txid[32]; long long delta; } snap[PRI_MAX];
+    int nsnap = 0;
+    pthread_mutex_lock(&g_pri_mu);
     for (int i = 0; i < PRI_MAX; i++){
         if (!g_pri[i].used) continue;
-        char hx[65]; mpe_hex(hx, g_pri[i].txid);
+        memcpy(snap[nsnap].txid, g_pri[i].txid, 32);
+        snap[nsnap].delta = g_pri[i].delta;
+        nsnap++;
+    }
+    pthread_mutex_unlock(&g_pri_mu);
+    rj_val* o = rj_obj();
+    for (int i = 0; i < nsnap; i++){
+        char hx[65]; mpe_hex(hx, snap[i].txid);
         rj_val* e = rj_obj();
-        rj_obj_set(e, "fee_delta", rj_numf("%lld", g_pri[i].delta));
+        rj_obj_set(e, "fee_delta", rj_numf("%lld", snap[i].delta));
         unsigned long len = 0; int inpool = 0;
         unsigned long long base = 0, fsz = 0;
         if (g_mph.mp && g_mph.get){
             mpl();
-            inpool = g_mph.get(g_mph.mp, g_pri[i].txid, &len) != NULL;
+            inpool = g_mph.get(g_mph.mp, snap[i].txid, &len) != NULL;
             if (inpool && g_mph.polstate && g_mph.pol_entry)
-                g_mph.pol_entry(g_mph.polstate, g_pri[i].txid, &base, &fsz);
+                g_mph.pol_entry(g_mph.polstate, snap[i].txid, &base, &fsz);
             mpu();
         }
         rj_obj_set(e, "in_mempool", rj_bool(inpool));
         if (inpool)
-            rj_obj_set(e, "modified_fee", rj_numf("%lld", (long long)base + g_pri[i].delta));
+            rj_obj_set(e, "modified_fee", rj_numf("%lld", (long long)base + snap[i].delta));
         rj_obj_set(o, hx, e);
     }
     *res = o;
@@ -4265,7 +4281,7 @@ static int cmd_abortprivatebroadcast(const rj_val* params, rj_val** res, long* e
         strlen(params->items[0]->str) != 64){
         *ec = -8; *em = "id must be a 64-character hex txid or wtxid"; return 0; }
     for (const char* c = params->items[0]->str; *c; c++) if (srt_hex1(*c) < 0){ *ec = -8; *em = "id must be hex"; return 0; }
-    int r = 0; static char out[4096];
+    int r = 0; char out[4096];
     if (!ctl_send(RPC_CTL_PB_ABORT, params->items[0]->str, 0, ec, em, &r, out, sizeof out)) return 0;
     rj_val* removed = rj_arr();
     char* save = NULL;

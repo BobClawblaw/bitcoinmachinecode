@@ -8,6 +8,7 @@
  * with none configured the methods answer Core's exact
  * "Error: restart bitcoind with -signer=<cmd>". */
 void rpc_signer_set_cmd(const char* cmd);
+void rpc_signer_set_timeout_ms(int ms);
 int  rpc_signer_configured(void);
 
 int rpc_signer_enumerate(rj_val** res, long* ec, const char** em);

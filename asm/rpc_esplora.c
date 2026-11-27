@@ -600,6 +600,7 @@ static long qparam(const char* path, size_t plen, const char* key){
 #include <time.h>
 static pthread_mutex_t g_mp_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_mp_refresher = 0;
+static int g_mp_refreshing = 0; /* MED-10: serialize refreshes across mp_call() lock releases */
 /* A refresh holds the cache lock only while it touches the cache: every RPC
  * call inside it releases the lock first (mp_call). Production's first
  * request after a boot waited 58 s behind one 400-transaction slice that
@@ -637,7 +638,12 @@ static int mp_has(const unsigned char txid[32]){
     return 0;
 }
 static void mp_push(const unsigned char key[33], const unsigned char txid[32], unsigned vout, unsigned long long value, int is_spend, const unsigned char* stx, unsigned svout){
-    if (g_mp_nev == g_mp_cap){ g_mp_cap = g_mp_cap ? g_mp_cap * 2 : 4096; g_mp_ev = realloc(g_mp_ev, (size_t)g_mp_cap * sizeof *g_mp_ev); }
+    if (g_mp_nev == g_mp_cap){
+        long ncap = g_mp_cap ? g_mp_cap * 2 : 4096;
+        mp_ev* ne = realloc(g_mp_ev, (size_t)ncap * sizeof *g_mp_ev);
+        if (!ne) return;
+        g_mp_ev = ne; g_mp_cap = ncap;
+    }
     mp_ev* e = &g_mp_ev[g_mp_nev++]; memcpy(e->key, key, 33); memcpy(e->txid, txid, 32); e->vout = vout; e->value = value; e->is_spend = is_spend;
     if (stx) memcpy(e->spent_txid, stx, 32); else memset(e->spent_txid, 0, 32); e->spent_vout = svout;
 }
@@ -657,10 +663,16 @@ static int mp_prevout(const rpc_wallet* w, const unsigned char ptxid[32], unsign
     rj_free(t); return ok;
 }
 static void mp_refresh_locked(const rpc_wallet* w, long budget){
+    /* MED-10: mp_call() releases g_mp_lock around RPC dispatches; prevent a
+     * second concurrent caller from interleaving and mutating g_mp_ev/g_mp_txids. */
+    if (g_mp_refreshing) return;
+    g_mp_refreshing = 1;
     g_mp_in_refresh = 1;
     rj_val* m = mp_call(w, "getrawmempool", (rj_val*)({ rj_val* a = rj_arr(); rj_arr_push(a, rj_bool(0)); a; }));
-    if (!m || m->typ != RJ_ARR){ if (m) rj_free(m); g_mp_in_refresh = 0; return; }
-    long n = (long)m->nitems; unsigned char (*now)[32] = malloc((size_t)(n + 1) * 32); long nn = 0;
+    if (!m || m->typ != RJ_ARR){ if (m) rj_free(m); g_mp_in_refresh = 0; g_mp_refreshing = 0; return; }
+    long n = (long)m->nitems; unsigned char (*now)[32] = malloc((size_t)(n + 1) * 32);
+    if (!now){ rj_free(m); g_mp_in_refresh = 0; g_mp_refreshing = 0; return; }
+    long nn = 0;
     for (long i = 0; i < n; i++) if (m->items[i]->str && unhex(m->items[i]->str, now[nn], 32) == 32){ for (int k = 0; k < 16; k++){ unsigned char x = now[nn][k]; now[nn][k] = now[nn][31-k]; now[nn][31-k] = x; } nn++; }
     rj_free(m);
     qsort(now, (size_t)nn, 32, cmp32);
@@ -685,7 +697,8 @@ static void mp_refresh_locked(const rpc_wallet* w, long budget){
                 mp_push(key, now[i], (unsigned)o, (unsigned long long)esplora_sats_of_amount(S(vo->items[o], "value")), 0, 0, 0);
             }
             /* the txid joins the known set now, so a child in this round finds its parent's outputs */
-            { unsigned char (*nk)[32] = realloc(g_mp_txids, (size_t)(g_mp_ntx + 1) * 32); g_mp_txids = nk; memcpy(g_mp_txids[g_mp_ntx++], now[i], 32); resort = 1; }
+            { unsigned char (*nk)[32] = realloc(g_mp_txids, (size_t)(g_mp_ntx + 1) * 32);
+              if (nk){ g_mp_txids = nk; memcpy(g_mp_txids[g_mp_ntx++], now[i], 32); resort = 1; } }
             for (size_t k = 0; vi && vi->typ == RJ_ARR && k < vi->nitems; k++){
                 const char* ptx = S(vi->items[k], "txid"); if (!ptx || S(vi->items[k], "coinbase")) continue;
                 unsigned char pt[32]; if (unhex(ptx, pt, 32) != 32) continue; for (int q = 0; q < 16; q++){ unsigned char x = pt[q]; pt[q] = pt[31-q]; pt[31-q] = x; }
@@ -700,7 +713,7 @@ static void mp_refresh_locked(const rpc_wallet* w, long budget){
     g_mp_ntx = kn;
     if (resort || kn) qsort(g_mp_txids, (size_t)g_mp_ntx, 32, cmp32);
     g_mp_sorted = g_mp_ntx;
-    free(now); g_mp_in_refresh = 0;
+    free(now); g_mp_in_refresh = 0; g_mp_refreshing = 0;
 }
 /* the address's mempool view: stats, its unconfirmed txids (newest last, as seen), its unconfirmed outputs, and the outpoints it had that the mempool spends */
 typedef struct { long funded_n, spent_n; long long funded_sum, spent_sum; unsigned char (*txids)[32]; long ntx; mp_ev* funds; long nfunds; mp_ev* spends; long nspends; } mp_view;

@@ -126,13 +126,20 @@ int dialer_may_announce_clearnet(void){
     return 1;
 }
 int dialer_connect_name(const char* host, int port, int timeout_ms, const char** why){
-    static char err[192];
+    static __thread char err[192];
     const char* dummy; if (!why) why = &dummy;
     if (!g_ready) dialer_init();
     if (!g_proxy_ip[0]){ *why = "no proxy configured for name resolution"; return -1; }
+    /* H-10: apply per-connection stream isolation credentials to proxied DNS
+     * connections too, matching BMC_NET_TORV3 and BMC_NET_IPV4. */
+    char u[40], p[40];
+    if (g_cfg.proxyrandomize && !dialer_isolation_creds(u, sizeof u, p, sizeof p)){
+        *why = "cannot read /dev/urandom for stream isolation"; return -1; }
     int rep = 0;
     dial_gate_wait();
-    int fd = socks5_connect(g_proxy_ip, g_proxy_port, host, port, NULL, NULL, timeout_ms, &rep);
+    int fd = socks5_connect(g_proxy_ip, g_proxy_port, host, port,
+                            g_cfg.proxyrandomize ? u : NULL, g_cfg.proxyrandomize ? p : NULL,
+                            timeout_ms, &rep);
     if (fd < 0){ snprintf(err, sizeof err, "socks5(name) rc=%d rep=%d", fd, rep); *why = err; }
     return fd;
 }
@@ -222,9 +229,15 @@ int dialer_connect(const bmc_addr_t* a, int timeout_ms, const char** why){
          * sets -proxy expecting all traffic to leave through it must not
          * have IPv6/CJDNS quietly go direct. */
         if (g_proxy_ip[0]){
+            /* H-10: stream-isolate proxied IPv6/CJDNS circuits just like IPv4/onion. */
+            char u[40], p[40];
+            if (g_cfg.proxyrandomize && !dialer_isolation_creds(u, sizeof u, p, sizeof p)){
+                *why = "cannot read /dev/urandom for stream isolation"; return -1; }
             int rep2 = 0;
             dial_gate_wait();
-            int pfd = socks5_connect(g_proxy_ip, g_proxy_port, host, a->port, NULL, NULL, timeout_ms, &rep2);
+            int pfd = socks5_connect(g_proxy_ip, g_proxy_port, host, a->port,
+                                     g_cfg.proxyrandomize ? u : NULL, g_cfg.proxyrandomize ? p : NULL,
+                                     timeout_ms, &rep2);
             if (pfd < 0){ snprintf(err, sizeof err, "socks5 rc=%d rep=%d", pfd, rep2); *why = err; }
             return pfd;
         }

@@ -7,8 +7,10 @@
 #include <string.h>
 #include <stdlib.h>
 #include <time.h>
+#include <math.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "../bmc_fsync.h"
 
 #define FEST_MAGIC        0x54534546u     /* "FEST" */
 #define FEST_MAXB         240             /* 100 .. 1e7 at x1.05 is 237 boundaries + INF */
@@ -190,8 +192,11 @@ static double st_estimate_median(const fest_stats_t* s, const fest_t* f, int con
         partialNum += s->txct[bucket];
         totalNum += s->txct[bucket];
         failNum += s->fail[periodTarget - 1][bucket];
-        for (unsigned confct = (unsigned)conf_target; confct < maxconf; confct++)
+        for (unsigned confct = (unsigned)conf_target; confct < maxconf; confct++){
+            /* MED-05: guard unsigned underflow when height < confct on early blocks. */
+            if (confct > height) break;
             extraNum += s->unconf[(height - confct) % bins][bucket];
+        }
         extraNum += s->old_unconf[bucket];
         if (partialNum < sufficient_tx_val / (1 - s->decay)){
             continue;
@@ -450,10 +455,15 @@ static int st_write(FILE* fp, const fest_stats_t* s, unsigned nb){
     for (unsigned i = 0; i < s->periods; i++) if (!wr(fp, s->fail[i], 8ul * nb)) return 0;
     return 1;
 }
+static int dbl_array_nonneg_finite(const double* a, unsigned n){
+    for (unsigned i = 0; i < n; i++)
+        if (!isfinite(a[i]) || a[i] < 0.0) return 0;
+    return 1;
+}
 static int st_read(FILE* fp, fest_stats_t* s, unsigned nb, unsigned want_periods, unsigned want_scale){
     double decay; unsigned scale, periods;
     if (!rd(fp, &decay, 8) || !rd(fp, &scale, 4) || !rd(fp, &periods, 4)) return 0;
-    if (decay <= 0 || decay >= 1 || scale == 0 || periods == 0 || periods > FEST_MAX_PERIODS) return 0;
+    if (!isfinite(decay) || decay <= 0 || decay >= 1 || scale == 0 || periods == 0 || periods > FEST_MAX_PERIODS) return 0;
     if (scale != want_scale || periods != want_periods) return 0;
     unsigned maxconf = scale * periods;
     if (maxconf > 6 * 24 * 7) return 0;
@@ -461,8 +471,14 @@ static int st_read(FILE* fp, fest_stats_t* s, unsigned nb, unsigned want_periods
     if (!t) return 0;
     stats_init(t, periods, decay, scale);
     int ok = rd(fp, t->favg, 8ul * nb) && rd(fp, t->txct, 8ul * nb);
-    for (unsigned i = 0; ok && i < periods; i++) ok = rd(fp, t->conf[i], 8ul * nb);
-    for (unsigned i = 0; ok && i < periods; i++) ok = rd(fp, t->fail[i], 8ul * nb);
+    /* MED-05: reject NaN/Inf/negative persisted counters that would poison estimates. */
+    if (ok && (!dbl_array_nonneg_finite(t->favg, nb) || !dbl_array_nonneg_finite(t->txct, nb))) ok = 0;
+    for (unsigned i = 0; ok && i < periods; i++){
+        ok = rd(fp, t->conf[i], 8ul * nb) && dbl_array_nonneg_finite(t->conf[i], nb);
+    }
+    for (unsigned i = 0; ok && i < periods; i++){
+        ok = rd(fp, t->fail[i], 8ul * nb) && dbl_array_nonneg_finite(t->fail[i], nb);
+    }
     if (ok) memcpy(s, t, sizeof *s);
     free(t);
     return ok;
@@ -479,7 +495,7 @@ int fest_write_file(const void* stv, const char* path){
     int ok = wr(fp, "BMCFEST\1", 8) && wr(fp, &ver, 4) && wr(fp, &f->best_seen, 4) && wr(fp, &first, 4) && wr(fp, &best, 4)
           && wr(fp, &f->nbuckets, 4) && wr(fp, f->buckets, 8ul * f->nbuckets)
           && st_write(fp, &f->s[FEST_MED], f->nbuckets) && st_write(fp, &f->s[FEST_SHORT], f->nbuckets) && st_write(fp, &f->s[FEST_LONG], f->nbuckets);
-    if (ok) ok = fflush(fp) == 0 && fsync(fileno(fp)) == 0;
+    if (ok) ok = fflush(fp) == 0 && bmc_fsync_durable(fileno(fp)) == 0;
     if (fclose(fp) != 0) ok = 0;
     if (ok && rename(tmp, path) != 0) ok = 0;
     if (!ok) unlink(tmp);

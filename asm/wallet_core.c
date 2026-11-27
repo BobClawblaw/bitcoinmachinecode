@@ -1298,12 +1298,22 @@ long wallet_signrawtx_withkeys(unsigned char* out_tx, long cap,
 
 /* Generate a fresh 128-bit (12-word) BIP39 mnemonic from /dev/urandom.
  * Returns 1 on success (out receives the mnemonic string), 0 on error. */
+static void wallet_core_wipe(void* p, size_t n){
+    volatile unsigned char* vp = (volatile unsigned char*)p;
+    while (n--) *vp++ = 0;
+}
 int  wallet_mnemonic_generate(char out[256]) {
     unsigned char ent[16];
     FILE* f = fopen("/dev/urandom", "rb");
-    if (!f || fread(ent, 1, 16, f) != 16) { if (f) fclose(f); return 0; }
+    if (!f || fread(ent, 1, 16, f) != 16) {
+        if (f) fclose(f);
+        wallet_core_wipe(ent, sizeof ent);
+        return 0;
+    }
     fclose(f);
-    return bip39_generate(out, ent, 128);
+    int r = bip39_generate(out, ent, 128);
+    wallet_core_wipe(ent, sizeof ent);
+    return r;
 }
 
 /* Derive the 64-byte BIP39 seed from a mnemonic + optional passphrase. */

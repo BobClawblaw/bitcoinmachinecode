@@ -420,6 +420,12 @@ void mp_lock_at(const char* site){
             "[mempool]          may hold a partially-applied entry. It is rebuilt from\n"
             "[mempool]          the chain on the next reorg reconcile; restart if you\n"
             "[mempool]          want it rebuilt now.\n");
+    } else if (r != 0){
+        /* MED-04: never silently proceed without holding the lock on ENOTRECOVERABLE /
+         * EINVAL / EDEADLK -- fail loudly rather than corrupting shared mempool state. */
+        fprintf(stderr, "[mempool] FATAL: mempool lock failed at %s: rc=%d (%s)\n",
+                site, r, strerror(r));
+        abort();
     }
     long thr = ml_log_ms();
     if (thr > 0 && g_ml_waited_ms >= thr){

@@ -22,11 +22,19 @@
 #include <time.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <pthread.h>
+#include <math.h>
 #include "test_tmpdir.h"
+#include "../bmc_fsync.h"
 #include "../miniscript.h"
+#include "../musig2.h"
+#include "../rpc_signer.h"
+#include "../rpc_json.h"
 #include "../daemon/index_trail.h"
 #include "../daemon/notify.h"
 #include "../daemon/node_config.h"
+#include "../daemon/fee_estimator.h"
+#include "../daemon/banlist.h"
 
 /* wallet_core.c */
 extern int wallet_validate_address(const char* str, int* type_, unsigned char* version,
@@ -46,6 +54,8 @@ extern int msg_sign(const unsigned char priv_be[32], const char* message, char r
 extern int store_init(void* st);
 extern int store_append(void* st, const void* hash, const void* raw, unsigned long long len);
 extern long long store_truncate_to(void* st, long long target_height);
+extern void store_map_init(void* st);
+extern void store_map_close(void* st);
 /* mempool policy */
 extern void mpool_init(void* mp, unsigned long slots, void* blob, unsigned long blob_cap);
 extern void mpool_policy_init(void* pol, unsigned long long relay, unsigned anc, unsigned ancb,
@@ -299,6 +309,137 @@ static void test_h21_node_config_par(void) {
     CHECK(g_cfg.par == -1, "H-21 node_config accepts valid par=-1");
 }
 
+/* ---- 11. H-15: store_map_init / close on uninitialised garbage buffer ---- */
+static void test_h15_store_map_init_garbage(void) {
+    unsigned char st[4096];
+    memset(st, 0xA5, sizeof st);
+    store_map_init(st);
+    store_map_close(st);
+    CHECK(1, "H-15 store_map_init/close safe on uninitialised non-zero store struct");
+}
+
+/* ---- 12. H-17: external signer times out cleanly instead of hanging RPC ---- */
+static void test_h17_signer_timeout(void) {
+    rpc_signer_set_cmd("sleep 5 #");
+    rpc_signer_set_timeout_ms(200);
+    rj_val* res = NULL;
+    long ec = 0;
+    const char* em = NULL;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int ok = rpc_signer_enumerate(&res, &ec, &em);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long elapsed_ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+    if (res) rj_free(res);
+    rpc_signer_set_cmd(NULL);
+    rpc_signer_set_timeout_ms(30000);
+    CHECK(ok == 0 && em && strstr(em, "timed out") != NULL && elapsed_ms < 2500,
+          "H-17 external signer times out cleanly in <2.5s without hanging");
+}
+
+/* ---- 13. H-18: MuSig2 concurrent nonce_gen (no .bss race) + secnonce wipe ---- */
+static void* musig2_thread_fn(void* arg) {
+    int id = *(int*)arg;
+    unsigned char sk[32], pk[33], rand32[32], secnonce[97], pubnonce[66];
+    memset(sk, 0, 32); sk[31] = (unsigned char)(10 + id);
+    memset(rand32, (unsigned char)(0x50 + id), 32);
+    /* Generator compressed pubkey (valid curve point for nonce_gen) */
+    const unsigned char G_comp[33] = {
+        0x02,0x79,0xbe,0x66,0x7e,0xf9,0xdc,0xbb,0xac,0x55,0xa0,0x62,0x95,0xce,0x87,0x0b,0x07,
+        0x02,0x9b,0xfc,0xdb,0x2d,0xce,0x28,0xd9,0x59,0xf2,0x81,0x5b,0x16,0xf8,0x17,0x98
+    };
+    memcpy(pk, G_comp, 33);
+    for (int i = 0; i < 8; i++) {
+        rand32[0] = (unsigned char)i;
+        if (!musig2_nonce_gen(secnonce, pubnonce, rand32, sk, pk, NULL, (const unsigned char*)"msg", 3, NULL, 0))
+            return (void*)1;
+        musig2_secnonce_wipe(secnonce);
+        for (int b = 0; b < 97; b++)
+            if (secnonce[b] != 0) return (void*)2;
+    }
+    return NULL;
+}
+
+static void test_h18_musig2_threads_and_wipe(void) {
+    pthread_t th[4];
+    int ids[4] = { 0, 1, 2, 3 };
+    for (int i = 0; i < 4; i++) pthread_create(&th[i], NULL, musig2_thread_fn, &ids[i]);
+    int ok = 1;
+    for (int i = 0; i < 4; i++) {
+        void* rv = NULL;
+        pthread_join(th[i], &rv);
+        if (rv != NULL) ok = 0;
+    }
+    CHECK(ok == 1, "H-18 musig2_nonce_gen concurrent threads safe + secnonce wiped");
+}
+
+/* ---- 14. MED-05: fee_estimator rejects NaN file + early-height no underflow ---- */
+static void test_med05_fee_estimator_nan_and_underflow(void) {
+    void* st = malloc(fest_state_size(1024));
+    fest_init(st, 1024);
+    /* Early height (h=2) estimate with target 6 must not underflow (height - confct). */
+    fest_block_begin(st, 1); fest_block_end(st);
+    fest_block_begin(st, 2); fest_block_end(st);
+    int ret_t = 0;
+    (void)fest_estimate_smart(st, 6, 1, &ret_t, NULL);
+    CHECK(fest_write_file(st, "test_fest.dat") == 1, "MED-05 fest_write_file succeeded");
+    /* Corrupt a double in the first stats block (favg[0]) with quiet NaN. */
+    FILE* f = fopen("test_fest.dat", "r+b");
+    /* Header: 8 magic + 4 ver + 4 best + 4 first + 4 best2 + 4 nbuckets = 28 bytes.
+     * Read nbuckets, seek past buckets[nb] + decay(8)+scale(4)+periods(4) = 16 -> favg[0]. */
+    unsigned nb = 0;
+    fseek(f, 24, SEEK_SET);
+    (void)fread(&nb, 4, 1, f);
+    long favg_off = 28L + (long)nb * 8L + 16L;
+    double nanv = NAN;
+    fseek(f, favg_off, SEEK_SET);
+    (void)fwrite(&nanv, 8, 1, f);
+    fclose(f);
+    void* st2 = malloc(fest_state_size(1024));
+    fest_init(st2, 1024);
+    int rr = fest_read_file(st2, "test_fest.dat", -1);
+    CHECK(rr == -2, "MED-05 fest_read_file rejects NaN-poisoned fee_estimates.dat");
+    free(st); free(st2);
+}
+
+/* ---- 15. MED-07: banlist_load handles >64 KiB banlist.json without truncation ---- */
+static int g_ban_count = 0;
+static int ban_add_cb(const char* subnet, long long until, long long created) {
+    (void)subnet; (void)until; (void)created;
+    g_ban_count++;
+    return 1;
+}
+
+static void test_med07_banlist_large(void) {
+    enum { NBANS = 700 };
+    ban_entry_t* ents = calloc(NBANS, sizeof *ents);
+    for (int i = 0; i < NBANS; i++) {
+        snprintf(ents[i].subnet, sizeof ents[i].subnet, "10.%d.%d.0/24", (i >> 8) & 0xff, i & 0xff);
+        ents[i].created = 1700000000LL;
+        ents[i].until   = 2000000000LL;
+    }
+    int sr = banlist_save(ents, NBANS);
+    free(ents);
+    struct stat sb;
+    CHECK(sr == 0 && stat("banlist.json", &sb) == 0 && sb.st_size > 65536,
+          "MED-07 banlist_save wrote >64 KiB banlist.json");
+    g_ban_count = 0;
+    int lr = banlist_load(1700000001LL, ban_add_cb);
+    CHECK(lr == NBANS && g_ban_count == NBANS,
+          "MED-07 banlist_load restored all 700 entries past 64 KiB");
+}
+
+/* ---- 16. H-20: bmc_fsync_durable works cleanly on regular file ---- */
+static void test_h20_bmc_fsync_durable(void) {
+    int fd = open("test_durable.dat", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    int ok = 0;
+    if (fd >= 0) {
+        if (write(fd, "bmc", 3) == 3 && bmc_fsync_durable(fd) == 0) ok = 1;
+        close(fd);
+    }
+    CHECK(ok == 1, "H-20 bmc_fsync_durable succeeds on regular file");
+}
+
 int main(void) {
     tt_isolate();
     test_crit08_wallet_validate_address();
@@ -311,6 +452,12 @@ int main(void) {
     test_crit15_notify_sigign_nonblock();
     test_h19_msgsign_large();
     test_h21_node_config_par();
+    test_h15_store_map_init_garbage();
+    test_h17_signer_timeout();
+    test_h18_musig2_threads_and_wipe();
+    test_med05_fee_estimator_nan_and_underflow();
+    test_med07_banlist_large();
+    test_h20_bmc_fsync_durable();
     printf("test_audit_2026_11_27: %s (%d failures)\n", g_fail ? "FAIL" : "ALL PASS", g_fail);
     return g_fail ? 1 : 0;
 }

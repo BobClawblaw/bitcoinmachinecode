@@ -95,6 +95,7 @@ int musig2_session(musig2_session_t* s, const musig2_keyagg_t* ka,
 int musig2_partial_sign(unsigned char psig[32], const unsigned char secnonce[97],
                         const unsigned char sk[32], const musig2_keyagg_t* ka,
                         const musig2_session_t* s);
+void musig2_secnonce_wipe(unsigned char secnonce[97]);
 /* PartialSigVerify(psig, pubnonce, pk) -> 1 valid / 0 invalid or malformed. */
 int musig2_partial_sig_verify(const unsigned char psig[32], const unsigned char pubnonce[66],
                               const unsigned char pk[33], const musig2_keyagg_t* ka,

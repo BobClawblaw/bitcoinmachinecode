@@ -3329,20 +3329,23 @@ tests/test_miniscript: tests/test_miniscript.c tests/miniscript_vectors.h minisc
 	    daemon/wallet_pass.c $(WALLETPRIMS) bitcoin_interp.o bitcoin_scriptcodec.o sha1.o bitcoin_script.o bitcoin_tx.o -lpthread
 
 # Regression suite for the 2026-11-27 full code audit (CRIT-06..15, H-19, H-21).
-tests/test_audit_2026_11_27: tests/test_audit_2026_11_27.c $(TEST_TMPDIR_H) miniscript.c miniscript.h \
+tests/test_audit_2026_11_27: tests/test_audit_2026_11_27.c $(TEST_TMPDIR_H) bmc_fsync.h miniscript.c miniscript.h \
+    musig2.c musig2.h rpc_signer.c rpc_signer.h rpc_json.c rpc_json.h daemon/fee_estimator.c daemon/fee_estimator.h \
+    daemon/banlist.c daemon/banlist.h \
     bip32_ckdpub.c wallet_core.c wallet_msgsign.c wallet_store.c daemon/wallet_crypter.c bitcoin_aes.c \
     wallet_bnb.c wallet_coinsel.c daemon/wallet_pass.c bitcoin_mempool_policy.c mempool_cluster.a \
     daemon/mempool_compact.c daemon/index_trail.c daemon/index_runs.c daemon/notify.c \
     daemon/node_config.c daemon/netperm.c daemon/subnet.c \
-    $(WALLETPRIMS) bitcoin_mempool.o bitcoin_interp.o bitcoin_scriptcodec.o sha1.o bitcoin_script.o \
-    bitcoin_tx.o bitcoin_store.o
+    $(WALLETPRIMS) secp256k1_schnorr.o bitcoin_mempool.o bitcoin_interp.o bitcoin_scriptcodec.o sha1.o bitcoin_script.o \
+    bitcoin_tx.o bitcoin_store.o bitcoin_store_fast.o
 	$(CC) -no-pie -O2 $(HARDEN_CC) $(WARNFLAGS) -I. -Idaemon -o $@ tests/test_audit_2026_11_27.c \
-	    miniscript.c bip32_ckdpub.c wallet_core.c wallet_msgsign.c wallet_store.c daemon/wallet_crypter.c \
+	    miniscript.c musig2.c rpc_signer.c rpc_json.c daemon/fee_estimator.c daemon/banlist.c \
+	    bip32_ckdpub.c wallet_core.c wallet_msgsign.c wallet_store.c daemon/wallet_crypter.c \
 	    bitcoin_aes.c wallet_bnb.c wallet_coinsel.c daemon/wallet_pass.c bitcoin_mempool_policy.c \
 	    mempool_cluster.a daemon/mempool_compact.c daemon/index_trail.c daemon/index_runs.c \
 	    daemon/notify.c daemon/node_config.c daemon/netperm.c daemon/subnet.c \
-	    $(WALLETPRIMS) bitcoin_mempool.o bitcoin_interp.o bitcoin_scriptcodec.o sha1.o bitcoin_script.o \
-	    bitcoin_tx.o bitcoin_store.o -lpthread
+	    $(WALLETPRIMS) secp256k1_schnorr.o bitcoin_mempool.o bitcoin_interp.o bitcoin_scriptcodec.o sha1.o bitcoin_script.o \
+	    bitcoin_tx.o bitcoin_store.o bitcoin_store_fast.o -lpthread -lm
 
 tests/test_bip340_sign: tests/test_bip340_sign.c tests/bip340_vectors.h bip340_sign.c bip32_ckdpub.c \
     wallet_core.c wallet_msgsign.c wallet_store.c daemon/wallet_crypter.c bitcoin_aes.c wallet_bnb.c wallet_coinsel.c daemon/wallet_pass.c $(WALLETPRIMS) secp256k1_schnorr.o bitcoin_script.o bitcoin_tx.o

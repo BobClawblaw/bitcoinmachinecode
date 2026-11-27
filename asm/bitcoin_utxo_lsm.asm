@@ -3725,25 +3725,35 @@ mac_lsm_reload_impl:
     test rax, rax
     jnz  .rl_wal_close
     add  qword [rbp-0x90], 36
-    mov  rax, [r12+80]
-    cmp  rax, [r12+72]
-    jae  .rl_wal_close
-    mov  rdi, [r12+64]
-    mov  rcx, rax
-    imul rcx, rcx, 36
-    add  rdi, rcx
+    ; H-13: probe first to deduplicate repeated WAL DELs, and fail closed (-1)
+    ; if unique tombstones exceed tomb_cap instead of silently dropping DELs
+    ; and resurrecting spent UTXOs.
+    mov  rdi, r12
     lea  rsi, [rbp-0x100]
-    push rdi
+    call mac_tomb_hash_probe
+    cmp  qword [rax], -1
+    jne  .rl_wal_loop                ; already tombstoned -> deduplicate
+    mov  rcx, [r12+80]               ; old_index (tomb_n)
+    cmp  rcx, [r12+72]               ; tomb_cap
+    jae  .rl_wal_fail                ; overflow -> fail reload cleanly
+    push rax                         ; save &slot (2 pushes = 16-byte aligned)
+    push rcx                         ; save old_index
+    mov  rdi, [r12+64]
+    imul rdx, rcx, 36
+    add  rdi, rdx
+    lea  rsi, [rbp-0x100]
     mov  rdx, 36
     call mac_memcpy
-    pop  rdi
-    mov  rsi, rdi                 ; key = &tomb_buf[old_index] (just-written)
-    mov  rdi, r12                  ; lst
-    call mac_tomb_hash_probe
-    mov  rdx, [r12+80]              ; old_index (tomb_n, still pre-increment)
-    mov  [rax], rdx
+    pop  rcx
+    pop  rax
+    mov  [rax], rcx
     inc  qword [r12+80]
     jmp  .rl_wal_loop
+.rl_wal_fail:
+    mov  rdi, rbx
+    mov  eax, 3
+    syscall
+    jmp  .rl_fail
 .rl_wal_close:
     mov  rdi, rbx
     mov  eax, 3

@@ -282,6 +282,47 @@ static const char* find_header(const char* headers, size_t hlen,
     return NULL;
 }
 
+/* MED-09: strict HTTP framing parser for Content-Length / Transfer-Encoding.
+ * Returns:
+ *   1  if a single valid Content-Length in [0, RPC_REQ_MAX] was found (*out_cl set)
+ *   0  if no Content-Length header is present (and no Transfer-Encoding)
+ *  -1  if framing is invalid/ambiguous (Transfer-Encoding present, duplicate
+ *      Content-Length, negative/non-numeric/overflowing Content-Length, or > RPC_REQ_MAX). */
+static int parse_content_length(const char* headers, size_t hlen, size_t max_len, long* out_cl) {
+    const char* p = headers;
+    const char* end = headers + hlen;
+    int seen_cl = 0;
+    long cl_val = 0;
+    while (p < end) {
+        const char* le = memchr(p, '\r', (size_t)(end - p));
+        if (!le) le = end;
+        size_t linelen = (size_t)(le - p);
+        if (linelen >= 18 && strncasecmp(p, "Transfer-Encoding:", 18) == 0) {
+            return -1; /* reject chunked/TE to prevent HTTP request smuggling */
+        }
+        if (linelen >= 15 && strncasecmp(p, "Content-Length:", 15) == 0) {
+            if (seen_cl) return -1; /* reject duplicate Content-Length headers */
+            const char* v = p + 15;
+            while (v < le && (*v == ' ' || *v == '\t')) v++;
+            const char* vend = le;
+            while (vend > v && (vend[-1] == ' ' || vend[-1] == '\t')) vend--;
+            if (v >= vend) return -1;
+            unsigned long long acc = 0;
+            for (const char* q = v; q < vend; q++) {
+                if (*q < '0' || *q > '9') return -1;
+                acc = acc * 10ULL + (unsigned long long)(*q - '0');
+                if (acc > (unsigned long long)max_len) return -1;
+            }
+            seen_cl = 1;
+            cl_val = (long)acc;
+        }
+        if (le == end) break;
+        p = le + 2;
+    }
+    if (seen_cl && out_cl) *out_cl = cl_val;
+    return seen_cl;
+}
+
 /* ---- RPC cookie authentication (Core's default) --------------------------
  * A password in the config file is a long-lived shared secret that every
  * client needs a copy of. Core's default instead writes a fresh random
@@ -1454,11 +1495,15 @@ static void service_conn(int cfd) {
         }
         if (hdrend) {
             size_t hdrlen = (size_t)(hdrend - buf);
-            const char* clv = find_header(buf, hdrlen, "Content-Length", 14);
             long nv = -1;
-            if (clv) nv = strtol(clv, NULL, 10);
-            if (nv >= 0 && (long)(got - (hdrlen + 4)) >= nv) break;
-            if (nv < 0) break;
+            int clr = parse_content_length(buf, hdrlen, RPC_REQ_MAX, &nv);
+            if (clr < 0) {
+                const char* e = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+                (void)write_all(cfd, e, strlen(e));
+                free(buf); close(cfd); return;
+            }
+            if (clr == 1 && (long)(got - (hdrlen + 4)) >= nv) break;
+            if (clr == 0) break;
         }
     }
     if (got == 0) { free(buf); close(cfd); return; }
@@ -1636,9 +1681,16 @@ static void esp_serve(int cfd){
             scanned = got;
         }
         if (hdrend){
-            const char* cl = find_header(buf, (size_t)(hdrend - buf), "Content-Length", 14);
-            long nv = cl ? strtol(cl, NULL, 10) : 0;
-            if ((long)(got - ((size_t)(hdrend - buf) + 4)) >= nv) break;
+            size_t hdrlen = (size_t)(hdrend - buf);
+            long nv = 0;
+            int clr = parse_content_length(buf, hdrlen, RPC_REQ_MAX, &nv);
+            if (clr < 0){
+                struct timespec tw0; clock_gettime(CLOCK_MONOTONIC, &tw0);
+                const char* e = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+                (void)esp_write_by(cfd, e, strlen(e), &tw0);
+                free(buf); close(cfd); return;
+            }
+            if ((long)(got - (hdrlen + 4)) >= nv) break;
         }
     }
     struct timespec tw; clock_gettime(CLOCK_MONOTONIC, &tw);      /* the write deadline starts with the response */
