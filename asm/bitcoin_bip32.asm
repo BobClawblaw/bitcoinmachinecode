@@ -505,7 +505,11 @@ bip32_extkey_serialize:
     mov  ecx, [rbp+24]          ; keylen
     test r12d, r12d
     jz   .k_pub
-    ; priv: ser[45]=0x00, then 32-byte key at 46..77
+    ; priv: ser[45]=0x00, then at most 32-byte key at 46..77 (CRIT-06 clamp)
+    cmp  rcx, 32
+    jbe  .kpriv_len_ok
+    mov  ecx, 32
+.kpriv_len_ok:
     mov  byte [rbx+45], 0
     lea  rdi, [rbx+46]
     mov  rsi, rax
@@ -518,7 +522,11 @@ bip32_extkey_serialize:
     inc  r8
     jmp  .kpriv
 .k_pub:
-    ; pub: 33-byte compressed pubkey at 45..77
+    ; pub: at most 33-byte compressed pubkey at 45..77 (CRIT-06 clamp)
+    cmp  rcx, 33
+    jbe  .kpub_len_ok
+    mov  ecx, 33
+.kpub_len_ok:
     lea  rdi, [rbx+45]
     mov  rsi, rax
     xor  r8d, r8d

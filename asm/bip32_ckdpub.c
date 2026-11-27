@@ -73,9 +73,12 @@ static void fe_neg(uint64_t r[4], const uint64_t a[4]){
     unsigned long long bb = 0;
     for (int i = 0; i < 4; i++){
         unsigned long long ai = a[i], pi = P_FE[i];
-        unsigned long long d = (pi - ai) - bb;
-        r[i] = (uint64_t)d;
-        bb = (pi < ai + bb) ? 1 : 0;
+        unsigned long long d1 = pi - ai;
+        unsigned long long b1 = (pi < ai) ? 1ULL : 0ULL;
+        unsigned long long d2 = d1 - bb;
+        unsigned long long b2 = (d1 < bb) ? 1ULL : 0ULL;
+        r[i] = (uint64_t)d2;
+        bb = b1 | b2;
     }
     if (bb) fe_set0(r);
 }
@@ -113,8 +116,8 @@ static void comp_from_aff(unsigned char out[33], const uint64_t Xk[4], const uin
 static int decompress(const unsigned char pub[33], uint64_t Xk[4], uint64_t Yk[4]){
     if (pub[0] != 0x02 && pub[0] != 0x03) return -1;
     be32_to_limbs(Xk, pub + 1);
-    /* Xk must be < p */
-    { int ge = 0; for (int i = 3; i >= 0; i--) if (Xk[i] != P_FE[i]){ ge = Xk[i] > P_FE[i]; break; } if (ge) return -1; }
+    /* Xk must be strictly < p (H-19: reject Xk == p as well as Xk > p) */
+    { int ge = 1; for (int i = 3; i >= 0; i--) if (Xk[i] != P_FE[i]){ ge = Xk[i] > P_FE[i]; break; } if (ge) return -1; }
     /* alpha = X^3 + 7 (mod p) */
     uint64_t x2[4], x3[4], alpha[4], seven[4] = {7,0,0,0};
     fe_sqr(x2, Xk); fe_mul(x3, x2, Xk);
@@ -135,8 +138,8 @@ static int decompress(const unsigned char pub[33], uint64_t Xk[4], uint64_t Yk[4
             c3 = d1 | d2; alpha[i] = s2; k = 0;
         }
     }
-    { int ge = 0; for (int i = 3; i >= 0; i--) if (alpha[i] != P_FE[i]){ ge = alpha[i] > P_FE[i]; break; }
-      if (ge){ uint64_t bw = 0; for (int i = 0; i < 4; i++){ uint64_t cur = alpha[i], sub = P_FE[i] + bw; alpha[i] = cur - sub; bw = (cur < sub); } } }
+    { int ge = 1; for (int i = 3; i >= 0; i--) if (alpha[i] != P_FE[i]){ ge = alpha[i] > P_FE[i]; break; }
+      if (ge){ uint64_t bw = 0; for (int i = 0; i < 4; i++){ uint64_t cur = alpha[i], d1 = cur - P_FE[i], b1 = (cur < P_FE[i]); uint64_t d2 = d1 - bw, b2 = (d1 < bw); alpha[i] = d2; bw = b1 | b2; } } }
     uint64_t y[4];
     if (fe_sqrt(y, alpha) != 0) return -1;
     unsigned yodd = (unsigned)(y[0] & 1);

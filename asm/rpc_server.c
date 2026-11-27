@@ -45,20 +45,13 @@ static volatile int g_rest_on = 0;
 
 /* ---- server state (single instance) ---- */
 static int  g_listen_fd = -1;
+static int  g_esp_fd = -1;
 
-/* DMN-6 (audit 2026-09-03): let a forked child drop the RPC listener.
- *
- * Every inbound serve child inherits it across fork(). After the parent exits
- * -- `bitcoin-cli stop` outside systemd, or a crash -- the socket stays bound
- * by those children, so the NEXT instance's rpc_server_start fails with
- * "bind() failed". That failure is deliberately non-fatal, so the new node
- * comes up with no RPC and no cookie: unstoppable by `stop`, and invisible to
- * monitoring, until the last old child happens to die.
- *
- * The child has no business serving RPC, so it closes the descriptor
- * outright. Called immediately after fork, beside the other listener closes. */
+/* DMN-6 (audit 2026-09-03) / H-11: let a forked child drop BOTH the JSON-RPC
+ * listener and the Esplora listener. */
 void rpc_server_close_listener_in_child(void){
     if (g_listen_fd >= 0){ close(g_listen_fd); g_listen_fd = -1; }
+    if (g_esp_fd >= 0){ close(g_esp_fd); g_esp_fd = -1; }
 }
 static volatile int g_run = 0;
 static pthread_t    g_thread;
@@ -413,7 +406,9 @@ void rpc_cookie_remove(void) {
 static __thread char* g_last_auth_user;   /* bmc_osx: heap TLS scratch (BMC_TLS_BUF: freed at thread exit), not a Mach-O TLV array */
 static int auth_ok(const char* headers, size_t hlen,
                    const char* user, const char* pass) {
-    BMC_TLS_BUF(g_last_auth_user, 64);
+    /* H-04: match node_config.h rpcuser[256] so >=64-char usernames are never
+     * truncated before rpc_whitelist_check(). */
+    BMC_TLS_BUF(g_last_auth_user, 256);
     g_last_auth_user[0] = 0;
     const char* auth = find_header(headers, hlen, "Authorization", 13);
     if (!auth) return 0;
@@ -454,7 +449,7 @@ static int auth_ok(const char* headers, size_t hlen,
                        ct_eq((const unsigned char*)hex, 64, g_rpcauth[i].hash, 64);
         }
         ok = (by_pass | by_cookie | by_auth);
-        if (ok){ size_t n = ulen < 63 ? ulen : 63;
+        if (ok){ size_t n = ulen < 255 ? ulen : 255;
                  memcpy(g_last_auth_user, decoded, n); g_last_auth_user[n] = 0; }
     }
     free(decoded);
@@ -1564,7 +1559,8 @@ static void service_conn(int cfd) {
  * g_exec_lock the JSON-RPC path holds, so the handlers never run twice at
  * once. A fixed pool of threads serves the connections (RPC-21, below). */
 #include "rpc_esplora.h"
-static int g_esp_fd = -1;
+/* g_esp_fd declared near top of file beside g_listen_fd so
+ * rpc_server_close_listener_in_child() closes both across fork(). */
 /* RPC-21 (audit 2026-10-23): a FIXED pool of ESP_MAX_CONN threads, not a
  * detached thread per connection. Handlers keep per-thread heap scratch
  * (static __thread buffers malloc'd on first use: rpc_chain's undo tables,
@@ -1718,6 +1714,7 @@ int rpc_esplora_start(const char* bind_addr, int port, char* errmsg, size_t errc
     if (!bind_addr || !*bind_addr) bind_addr = "127.0.0.1";
     if (inet_pton(AF_INET, bind_addr, &a.sin_addr) != 1){ snprintf(errmsg, errcap, "bmc.esplorabind=%s is not an IPv4 address", bind_addr); return -1; }
     int fd = socket(AF_INET, SOCK_STREAM, 0); if (fd < 0){ snprintf(errmsg, errcap, "socket: %s", strerror(errno)); return -1; }
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
     int one = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     if (bind(fd, (struct sockaddr*)&a, sizeof a) < 0){ snprintf(errmsg, errcap, "bind %s:%d: %s", bind_addr, port, strerror(errno)); close(fd); return -1; }
     if (listen(fd, 64) < 0){ snprintf(errmsg, errcap, "listen: %s", strerror(errno)); close(fd); return -1; }

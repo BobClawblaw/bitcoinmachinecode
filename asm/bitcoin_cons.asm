@@ -32,11 +32,11 @@ cons_verify:
     push rbp
     mov  rbp, rsp
     push rbx
-    ; frame 0x1000f8 (== 8 mod16) keeps RSP at the System V call convention
-    ; (rsp==8 mod16 right before each internal call), and allocates 1MB of
-    ; reconstruction scratch at rbp-0x100000 below the existing locals for
-    ; tx_txid's unwitnessed-txid rebuild.
-    sub  rsp, 0x1000f8
+    ; CRIT-02: frame 0x1001d8 (== 8 mod16) keeps RSP 0 mod 16 before every call
+    ; (push rbp + push rbx + 0x1001d8 = 0x1001e0) and places the 1 MiB tx_txid
+    ; scratch buffer at [rbp-0x1001e0 .. rbp-0x1e0), strictly below all locals
+    ; [rbp-0xd8 .. rbp-0x10] and saved rbx [rbp-0x08].
+    sub  rsp, 0x1001d8
     mov  [rbp-0x10], rdi     ; block
     mov  [rbp-0x18], rsi     ; len
     mov  [rbp-0x20], rdx     ; scratch
@@ -145,7 +145,7 @@ cons_verify:
     mov  eax, [rbp-0x34]
     cmp  eax, [rbp-0x28]
     jae  .fail
-    ; txid = tx_txid(txid_tmp, block+idx, tx_len, rbp-0x100000, 0x100000)
+    ; txid = tx_txid(txid_tmp, block+idx, tx_len, rbp-0x1001e0, 0x100000)
     ; (BIP141 unwitnessed txid -- handles legacy AND SegWit)
     mov  rax, [rbp-0x98]
     lea  rdi, [rbp-0xb8]
@@ -153,7 +153,7 @@ cons_verify:
     mov  rcx, [rbp-0x30]
     add  rsi, rcx
     mov  rdx, rax
-    lea  rcx, [rbp-0x100000]
+    lea  rcx, [rbp-0x1001e0]
     mov  r8d, 0x100000
     call tx_txid
     test eax, eax
@@ -207,7 +207,7 @@ cons_verify:
 .fail:
     mov  eax, 0
 .ret:
-    add  rsp, 0x1000f8
+    add  rsp, 0x1001d8
     pop  rbx
     pop  rbp
     ret

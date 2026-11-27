@@ -4715,7 +4715,9 @@ static int dh_install_leg(const char* host, int fd, const dh_result_t* r){
         rpc_note_peer_socket(s, fd);
         return 1;
     }
-    if(mux_n_out >= MUX_MAX_OUT){ close(fd); return 0; }
+    /* H-11: tear down imported BIP324 v2 state before closing fd so a future
+     * socket reusing this fd never inherits a dead peer's cipher state. */
+    if(mux_n_out >= MUX_MAX_OUT){ bmc_v2_close(fd); close(fd); return 0; }
     snprintf(mux_out_host[mux_n_out], sizeof mux_out_host[mux_n_out], "%s", host);
     mux_out_fd[mux_n_out] = fd; leg_note_installed(mux_n_out);
     mux_out_kind[mux_n_out] = host_is_block_only(host) ? LEG_BLOCK_ONLY : LEG_FULL;   /* CC-4 */ mux_out_cmpct[mux_n_out] = 0;

@@ -799,7 +799,11 @@ typedef struct {
                             one, because nothing consumed it -- the audit's
                             note that "the 4-byte nLockTime is never decoded
                             on the admission path at all". */
+    int      dup_in;     /* CRIT-09: duplicate prevout within same tx */
+    int      bad_money;  /* CRIT-09: output value > MAX_MONEY or sum_out overflow */
 } mpol_txmeta;
+
+#define MPOL_MAX_MONEY 2100000000000000ULL
 
 static int parse_tx(const unsigned char* tx, unsigned long txlen,
                     unsigned char prev[][32], uint32_t* idx, uint32_t* seq,
@@ -807,6 +811,8 @@ static int parse_tx(const unsigned char* tx, unsigned long txlen,
     const unsigned char* p = tx; const unsigned char* end = tx + txlen;
     int ok;
     if (txlen < 10) return -1;
+    m->dup_in = 0;
+    m->bad_money = 0;
     m->version = (uint32_t)(p[0]|(p[1]<<8)|(p[2]<<16)|((uint32_t)p[3]<<24));
     p += 4;
     m->is_segwit = 0;
@@ -818,6 +824,11 @@ static int parse_tx(const unsigned char* tx, unsigned long txlen,
         if (p+36 > end) return -1;
         memcpy(prev[i], p, 32);
         idx[i] = (uint32_t)(p[32]|(p[33]<<8)|(p[34]<<16)|((uint32_t)p[35]<<24));
+        if (!m->dup_in){
+            for (uint64_t k = 0; k < i; k++){
+                if (idx[k] == idx[i] && !memcmp(prev[k], prev[i], 32)){ m->dup_in = 1; break; }
+            }
+        }
         p += 36;
         uint64_t sl = rd_varint(&p, end, &ok); if (!ok) return -1;
         if (sl + 4 > (uint64_t)(end - p)) return -1;
@@ -832,7 +843,8 @@ static int parse_tx(const unsigned char* tx, unsigned long txlen,
     for (uint64_t i = 0; i < n_out; i++){
         if (p+8 > end) return -1;
         uint64_t v = 0; for (int k=0;k<8;k++) v |= ((uint64_t)p[k])<<(8*k);
-        m->sum_out += v;
+        if (v > MPOL_MAX_MONEY || m->sum_out > MPOL_MAX_MONEY - v) m->bad_money = 1;
+        else m->sum_out += v;
         p += 8;
         uint64_t sl = rd_varint(&p, end, &ok); if (!ok) return -1;
         if (sl > (uint64_t)(end - p)) return -1;
@@ -2757,6 +2769,10 @@ static long mpol_add_core(mpol_cfg* pol, void* st, void* mp,
      * the UTXO view. */
     if (vsize_out) *vsize_out = (unsigned long long)vsize;
 
+    /* CRIT-09: context-free CheckTransaction invariants (CVE-2018-17144 & MAX_MONEY) */
+    if (meta.dup_in){ _mpol_last_reason = "bad-txns-inputs-duplicate"; return 0; }
+    if (meta.bad_money){ _mpol_last_reason = "bad-txns-vout-toolarge"; return 0; }
+
     mpol_phase("add/standard");
     /* --- standardness (Core IsStandardTx order: before fees) --------------- */
     int n_dust = 0;
@@ -2773,10 +2789,16 @@ static long mpol_add_core(mpol_cfg* pol, void* st, void* mp,
     unsigned long long sum_in = 0;
     for (int i=0;i<n_in;i++){
         uint64_t v = 0;
-        if (find_outreg(st, prev[i], idx[i], &v)) { sum_in += v; continue; }
+        if (find_outreg(st, prev[i], idx[i], &v)){
+            if (v > MPOL_MAX_MONEY || sum_in > MPOL_MAX_MONEY - v){
+                _mpol_last_reason = "bad-txns-inputvalues-outofrange"; return 0; }
+            sum_in += v; continue;
+        }
         unsigned long long val; const unsigned char* sp; unsigned long sl;
         if (!utxo || mempool_resolve_confirmed_utxo(utxo, prev[i], idx[i], &val, &sp, &sl)!=1){
             _mpol_last_reason = "bad-txns-inputs-missingorspent"; return 0; }
+        if (val > MPOL_MAX_MONEY || sum_in > MPOL_MAX_MONEY - val){
+            _mpol_last_reason = "bad-txns-inputvalues-outofrange"; return 0; }
         sum_in += val;
     }
     if (sum_in < meta.sum_out){
@@ -2818,6 +2840,12 @@ static long mpol_add_core(mpol_cfg* pol, void* st, void* mp,
             if (dup) continue;                      /* parent already handled */
             unsigned long plen = 0;
             const unsigned char* ptx = mpool_get(mp, prev[i], &plen);
+            /* CRIT-10: during package dry-run validation, an unconfirmed parent
+             * may exist only in g_pkg_tx and not yet in mp. */
+            if (!ptx || !plen){
+                int pmi = mpol_pkg_find(prev[i]);
+                if (pmi >= 0){ ptx = g_pkg_tx[pmi]; plen = g_pkg_len[pmi]; }
+            }
             if (!ptx || !plen) continue;            /* not an unconfirmed parent */
             mpol_txmeta pm;
             static unsigned char pprev[MPOL_MAX_IN][32];

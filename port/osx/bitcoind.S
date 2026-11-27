@@ -694,7 +694,8 @@ _node_sync_multi:
 	bl   _p2p_headers_count
 	str  w0, [sp, #24]               /* hcount */
 	str  w0, [sp, #28]               /* hcount_real */
-	cbz  w0, .LNS_done
+	cmp  w0, #0
+	b.le .LNS_done                   /* H-09: reject -1 (malformed) as well as 0 */
 	/* varint = plen - hcount_real*81 */
 	ldr  w1, [sp, #28]
 	mov  w9, w1
@@ -1342,12 +1343,15 @@ _node_fetch_headers:
 	stp  x19, x20, [sp, #-16]!
 	stp  x21, x22, [sp, #-16]!
 	stp  x23, x24, [sp, #-16]!
-	sub  sp, sp, #192
-	/* locator@0, count@8(dw), stop@16, out_buf@24, out_count@32,
-	   budget@40(qw), cmd@48(12), plen@64(4), getheaders@80(1061) */
+	sub  sp, sp, #1200
+	/* CRIT-04: locator@0, count@8(dw), stop@16, out_buf@24, out_count@32,
+	   budget@40(qw), cmd@48(12), plen@64(4), getheaders@80(1061, up to 32 hashes) */
 	mov  x19, x0                     /* fd */
 	str  x1, [sp, #0]                /* locator32 */
-	str  w2, [sp, #8]                /* count */
+	cmp  w2, #32
+	b.ls 1f
+	mov  w2, #32
+1:	str  w2, [sp, #8]                /* count (clamped <= 32) */
 	str  x3, [sp, #16]               /* stop32 */
 	mov  x22, x4                     /* out_buf */
 	mov  x23, x5                     /* out_count */
@@ -1417,7 +1421,7 @@ _node_fetch_headers:
 .NFHfail:
 	mov  w0, #0
 .NFHret:
-	add  sp, sp, #192
+	add  sp, sp, #1200
 	ldp  x23, x24, [sp], #16
 	ldp  x21, x22, [sp], #16
 	ldp  x19, x20, [sp], #16
@@ -1733,8 +1737,8 @@ _node_ibd_blocks_x:
 	/* i = start_h */
 	ldr  x9, [sp, #8]
 	str  x9, [sp, #24]
-	/* buflen was x6; store it */
-	str  x6, [sp, #60]
+	/* H-20: store 64-bit buflen in non-overlapping free slot sp+480 */
+	str  x6, [sp, #480]
 .LNIBX_block_loop:
 	ldr  x0, [sp, #24]
 	ldr  x1, [sp, #16]
@@ -1763,7 +1767,7 @@ _node_ibd_blocks_x:
 	mov  x0, x19
 	add  x1, sp, #64                 /* cmd */
 	mov  x2, x22
-	ldr  w3, [sp, #60]               /* buflen */
+	ldr  x3, [sp, #480]              /* buflen */
 	add  x4, sp, #52                 /* plen */
 	bl   _p2p_read
 	cmp  x0, #0
@@ -1880,7 +1884,7 @@ _node_ibd_blocks_s:
 	str  x3, [sp, #8]                /* lo_real */
 	str  x4, [sp, #16]               /* nloc */
 	mov  x22, x5                     /* buf */
-	str  x6, [sp, #60]               /* buflen */
+	str  x6, [sp, #480]              /* H-20: non-overlapping buflen slot */
 	str  x7, [sp, #40]               /* scratch */
 	ldr  w0, [sp, #912]              /* scratch_cap (entry stack arg; =sp+912) */
 	str  w0, [sp, #48]               /* scratch_cap */
@@ -1937,7 +1941,7 @@ _node_ibd_blocks_s:
 	mov  x0, x19
 	add  x1, sp, #64
 	mov  x2, x22
-	ldr  w3, =0x4000000             /* receive cap = 64MB (>= max 4MB block) */
+	ldr  x3, [sp, #480]              /* H-20: caller buflen, not hardcoded 64MB */
 	add  x4, sp, #52
 	bl   _p2p_read
 	cmp  x0, #0

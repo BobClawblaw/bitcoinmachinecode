@@ -10,7 +10,7 @@ OUT=../port/osx/daemon_out
 mkdir -p "$OUT"
 # -Wall -Werror (2026-11-05): the same bar as the x86 Makefile; a warning
 # fails the build instead of scrolling past in compile_errors.log
-CC="cc -O2 -Wall -Werror -arch arm64 -I. -Idaemon -Itests -I../port/osx/compat -D_DARWIN_C_SOURCE -Dst_mtim=st_mtimespec -Dst_atim=st_atimespec -Dst_ctim=st_ctimespec"
+CC="cc -O2 -Wall -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 -arch arm64 -I. -Idaemon -Itests -I../port/osx/compat -D_DARWIN_C_SOURCE -Dst_mtim=st_mtimespec -Dst_atim=st_atimespec -Dst_ctim=st_ctimespec"
 ERRLOG="$OUT/compile_errors.log"
 : > "$ERRLOG"
 
@@ -54,8 +54,7 @@ CSRC=(
   daemon/index_repair.c daemon/hdr_tree.c daemon/hdr_tree_read.c
   daemon/socks5.c daemon/torcontrol.c daemon/serve_hdrctx.c bitcoin_sha3.c daemon/i2psam.c daemon/net6.c
 
-  daemon/ctl_dial.c
-  rpc_server.c rpc_esplora.c rest.c daemon/rpc_acl.c crypto_hkdf.c rpc_commands.c rpc_chain.c
+  rpc_server.c rpc_esplora.c rest.c crypto_hkdf.c rpc_commands.c rpc_chain.c
   bitcoin_pow_rules.c block_filter.c utxo_snapshot.c rpc_signer.c bip32_ckdpub.c descriptor.c
   psbt_update.c miniscript.c miniscript_sign.c bip340_sign.c musig2.c rpc_json.c rpc_net.c
   rpc_node.c daemon/mempool_persist.c rpc_wallet_ops.c wallet_labels.c wallet_scan.c

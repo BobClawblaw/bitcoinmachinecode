@@ -834,27 +834,61 @@ static const char* sighash_name(u8 t){
 }
 static int script_unspendable(const u8* s, size_t n){ return (n > 0 && s[0] == 0x6a) || n > 10000; }
 
+static int sa_grow(char** out, size_t* cap, size_t len, size_t need){
+    if (need > SIZE_MAX - len - 1) return 0;
+    size_t req = len + need + 1;
+    if (req <= *cap) return 1;
+    size_t ncap = *cap ? *cap : 64;
+    while (ncap < req){
+        if (ncap > SIZE_MAX / 2){ ncap = req; break; }
+        ncap *= 2;
+    }
+    char* n2 = realloc(*out, ncap);
+    if (!n2) return 0;
+    *out = n2; *cap = ncap;
+    return 1;
+}
+static int sa_append(char** out, size_t* cap, size_t* len, const char* s, size_t slen){
+    if (!sa_grow(out, cap, *len, slen)) return 0;
+    memcpy(*out + *len, s, slen);
+    *len += slen;
+    (*out)[*len] = 0;
+    return 1;
+}
 static char* script_asm(const u8* s, size_t n, int sighash_decode){
+    /* CRIT-03: grow dynamically before EVERY append; never add unchecked
+     * snprintf truncation returns to len (which overflowed heap & underflowed cap-len). */
     size_t cap = n * 3 + 64;
     char* out = malloc(cap); if (!out) return NULL;
     size_t len = 0; out[0] = 0;
     const u8* pc = s; const u8* end = s + n;
     int unspendable = script_unspendable(s, n);
     while (pc < end){
-        if (len){ out[len++] = ' '; out[len] = 0; }
+        if (len && !sa_append(&out, &cap, &len, " ", 1)){ free(out); return NULL; }
         u8 op; const u8* d; size_t dl;
-        if (!script_getop(&pc, end, &op, &d, &dl)){ len += (size_t)snprintf(out+len, cap-len, "[error]"); return out; }
+        if (!script_getop(&pc, end, &op, &d, &dl)){
+            if (!sa_append(&out, &cap, &len, "[error]", 7)){ free(out); return NULL; }
+            return out;
+        }
         if (op <= 0x4e){
-            if (dl <= 4){ len += (size_t)snprintf(out+len, cap-len, "%ld", scriptnum_int(d, dl)); }
-            else {
+            if (dl <= 4){
+                char num[32];
+                int nn = snprintf(num, sizeof num, "%ld", scriptnum_int(d, dl));
+                if (nn < 0 || !sa_append(&out, &cap, &len, num, (size_t)nn)){ free(out); return NULL; }
+            } else {
                 size_t hl = dl; const char* tag = NULL;
                 if (sighash_decode && !unspendable && der_sig_ok(d, dl) && (tag = sighash_name(d[dl-1])) != NULL) hl = dl - 1;
-                if (len + hl*2 + 32 >= cap){ cap = len + hl*2 + 64; char* n2 = realloc(out, cap); if (!n2){ free(out); return NULL; } out = n2; }
-                hex_of(out+len, d, hl); len += hl*2;
-                if (tag){ len += (size_t)snprintf(out+len, cap-len, "[%s]", tag); }
+                if (hl > SIZE_MAX / 2 || !sa_grow(&out, &cap, len, hl * 2 + 32)){ free(out); return NULL; }
+                hex_of(out + len, d, hl); len += hl * 2; out[len] = 0;
+                if (tag){
+                    char tbuf[40];
+                    int tn = snprintf(tbuf, sizeof tbuf, "[%s]", tag);
+                    if (tn < 0 || !sa_append(&out, &cap, &len, tbuf, (size_t)tn)){ free(out); return NULL; }
+                }
             }
         } else {
-            len += (size_t)snprintf(out+len, cap-len, "%s", opname(op));
+            const char* on = opname(op);
+            if (!sa_append(&out, &cap, &len, on, strlen(on))){ free(out); return NULL; }
         }
     }
     return out;

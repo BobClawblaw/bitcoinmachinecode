@@ -112,7 +112,8 @@ __device__ void sha256_full(uint8_t out[32], const uint8_t *msg, uint64_t len) {
     rem += 1;
     if (rem > 56) {
         // length spillover: zeros fill this block; bit-length goes in a new block.
-        kmemcpy(block + rem, (const uint8_t*)"\0", 64 - rem);
+        // H-20: memset instead of kmemcpy from 2-byte "\0" literal (OOB read for rem in 57..61).
+        memset(block + rem, 0, 64 - rem);
         sha256_compress(H, block);
         memset(block, 0, 64);
         uint64_t bits = len << 3;

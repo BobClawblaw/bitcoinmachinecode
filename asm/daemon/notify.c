@@ -23,6 +23,8 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <sys/syscall.h>
@@ -75,26 +77,31 @@ void notify_run(const char* cmd_template, const char* value, const char* what){
                 what ? what : "hook");
         return;
     }
+    /* CRIT-15: use a CLOEXEC pipe to wait for the intermediate child to fork the
+     * grandchild and exit, instead of blocking waitpid(p, &st, 0) -- under
+     * POSIX SIGCHLD=SIG_IGN (download worker), waitpid blocks until ALL worker
+     * children exit, deadlocking the worker. */
+    int spipe[2] = {-1, -1};
+    if (pipe(spipe) == 0){
+        fcntl(spipe[0], F_SETFD, FD_CLOEXEC);
+        fcntl(spipe[1], F_SETFD, FD_CLOEXEC);
+    }
     pid_t p = fork();
-    if (p < 0){ fprintf(stderr, "[notify] %s fork failed\n", what ? what : "hook"); return; }
+    if (p < 0){
+        if (spipe[0] >= 0) close(spipe[0]);
+        if (spipe[1] >= 0) close(spipe[1]);
+        fprintf(stderr, "[notify] %s fork failed\n", what ? what : "hook");
+        return;
+    }
     if (p == 0){
+        if (spipe[0] >= 0) close(spipe[0]);
         /* intermediate child: fork again so the grandchild is init's problem,
-         * not ours, and this one exits before the parent's waitpid returns */
+         * not ours, and this one exits immediately closing spipe[1]. */
         pid_t q = fork();
         if (q == 0){
-            /* the daemon ignores SIGPIPE and counts SIGCHLD; a hook must
-             * start from a clean slate or it inherits both */
+            if (spipe[1] >= 0) close(spipe[1]);
             signal(SIGPIPE, SIG_DFL);
             signal(SIGCHLD, SIG_DFL);
-            /* ...and without the daemon's descriptors. Every fd above stderr
-             * was inherited, the datadir .lock among them: a hook is
-             * double-forked away from us, so nothing waits for it, yet it
-             * held the datadir lock for as long as it ran, so a slow
-             * shutdownnotify could keep the NEXT instance from starting after
-             * this one had gone (none is configured in production today). Core's lock is fcntl (per process, never
-             * inherited), so its hooks never hold it; closing is the same
-             * rule. Peer sockets and the RPC listener go too (DMN-6's leak,
-             * by another door). */
             { long maxfd = sysconf(_SC_OPEN_MAX); if (maxfd < 0 || maxfd > 65536) maxfd = 65536;
 #ifdef SYS_close_range
               if (syscall(SYS_close_range, 3U, ~0U, 0U) != 0)
@@ -103,10 +110,17 @@ void notify_run(const char* cmd_template, const char* value, const char* what){
             execl("/bin/sh", "sh", "-c", cmd, (char*)NULL);
             _exit(127);
         }
+        if (spipe[1] >= 0) close(spipe[1]);
         _exit(0);
     }
-    /* reap the intermediate immediately: it exits at once, so this does not
-     * block, and it keeps the hook out of the inbound-child accounting */
+    if (spipe[1] >= 0) close(spipe[1]);
+    if (spipe[0] >= 0){
+        char b;
+        while (read(spipe[0], &b, 1) < 0 && errno == EINTR){}
+        close(spipe[0]);
+    }
+    /* Non-blocking reap attempt: cleans up p when SIGCHLD is not SIG_IGN without
+     * ever blocking on unrelated children when SIGCHLD == SIG_IGN. */
     int st = 0;
-    waitpid(p, &st, 0);
+    (void)waitpid(p, &st, WNOHANG);
 }

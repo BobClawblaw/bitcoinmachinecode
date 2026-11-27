@@ -559,7 +559,9 @@ int wallet_validate_address_ex(const char* str, int* type_, unsigned char* versi
                 unsigned char bytes[64];
                 long long bl = bech32_convert_bits(bytes, d5 + 1, n5 - 7, 5, 8, 0);
                 if (bl == 32) {
-                    if (prog) memcpy(prog, bytes, 32);
+                    /* CRIT-08: set *proglen = 32 so wallet_validate_address copies prog32. */
+                    if (prog && progcap >= 32) memcpy(prog, bytes, 32);
+                    if (proglen) *proglen = 32;
                     *type_ = WAL_ADDR_P2TR;
                     return 1;
                 }
@@ -575,7 +577,9 @@ int wallet_validate_address_ex(const char* str, int* type_, unsigned char* versi
                     return 1;
                 }
                 if (bl == 32) {                         /* P2WSH */
-                    if (prog) memcpy(prog, bytes, 32);
+                    /* CRIT-08: set *proglen = 32 so wallet_validate_address copies prog32. */
+                    if (prog && progcap >= 32) memcpy(prog, bytes, 32);
+                    if (proglen) *proglen = 32;
                     *type_ = WAL_ADDR_P2WSH;
                     return 1;
                 }

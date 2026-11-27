@@ -54,6 +54,7 @@
 #include "seqlocks.h"
 #include "log_ts.h"
 #include "benchlog.h"      /* benchlog_mem_name_region (M1, 2026-10-06) */
+#include "hdrrules.h"      /* H-06: bad-version & BIP94 timewarp on apply_block_inner */
 
 extern long store_reload(void* st);
 extern long store_read_at(void* st, u64 height, void* buf, u64 cap);
@@ -2452,8 +2453,9 @@ static int val_read_tx(const u8* tx, u64 txlen, val_txinfo_t* vi){
         u64 sl = utxo_walk_read_varint(p + 36, end, &used);
         if (!used){ vi->bad_shape=1; return 0; }
         const u8* sp = p + 36 + used;
+        /* H-05: subtract before comparing so sl > (end-sp) cannot wrap (u64)(end-p). */
+        if (sl > (u64)(end - sp) || (u64)(end - sp) - sl < 4){ vi->bad_shape=1; return 0; }
         p = sp + sl;
-        if ((u64)(end - p) < 4){ vi->bad_shape=1; return 0; }
         if (i == 0){ vi->in0_script = sp; vi->in0_slen = sl; }
         { u32 sq; memcpy(&sq, p, 4); if (sq != 0xFFFFFFFFu) vi->any_nonfinal_seq = 1; }
         memcpy(&g_val_seqs[vi->nseqs], p, 4); vi->nseqs++;
@@ -2623,6 +2625,20 @@ static int apply_block_inner(const u8* blockbuf, u64 blocklen){
                                 g_powr_no_rt, g_powr_mindiff,
                                 g_powr_bip94, g_powr_lim);
         if (pr != 1){ g_last_reject = "bad-diffbits"; return 0; }
+        /* H-06: enforce BIP34/66/65 nVersion floors (signed int32_t) and BIP94
+         * timewarp rule on every connected/submitted block (including submitblock). */
+        const char* hr = 0;
+        unsigned long long hflags = script_flags_for_block((unsigned long long)g_apply_height, blk_hash);
+        if (!hdr_contextual_ok((long)g_apply_height, blockbuf, 0, 0, hflags, val_bip34_height(), &hr)){
+            g_last_reject = hr ? hr : "bad-version"; return 0;
+        }
+        if (g_powr_bip94 && (g_apply_height % HDR_DIFF_ADJ_INTERVAL) == 0){
+            u8 phdr[80];
+            if (!powr_hdr_from_store(g_bip30_store, (long)g_apply_height - 1, phdr) ||
+                !hdr_timewarp_ok((long)g_apply_height, blockbuf, phdr, 1, &hr)){
+                g_last_reject = hr ? hr : "time-timewarp-attack"; return 0;
+            }
+        }
     }
 
     u64 tm_t = tm_now();   /* step-0 timing: phase laps from here (see the enum) */

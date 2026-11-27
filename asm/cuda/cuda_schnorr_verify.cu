@@ -109,10 +109,24 @@ SHA_FN int sqrt_p(u64 y[4],const u64 x[4]){
     static const u64 E[4]={0xffffffffbfffff0cULL,0xffffffffffffffffULL,0xffffffffffffffffULL,0x3fffffffffffffffULL};
     static const u64 P[4]={0xFFFFFFFEFFFFFC2FULL,(u64)-1,(u64)-1,(u64)-1};
     u64 c[4]; mulmod_p(c,x,x); mulmod_p(c,c,x);              /* c = x^3 */
-    /* C = x^3 + 7 mod p  (x^3 < p, 7 < p  =>  sum < 2p, one subtract at most) */
-    u64 C[4]; { u64 s=(u64)(c[0]+7); u64 cy=(c[0]>(u64)(-8))?1:0; C[0]=s; C[1]=c[1];C[2]=c[2];C[3]=c[3];
-        if(cy){ u64 s2=(u64)(C[1]+1); C[1]=s2; if(C[1]==0&&c[2]==(u64)-1){ C[2]=0; C[3]=(u64)(C[3]+1);} }
-        if(sgeq(C,P)) { u64 br=0; for(int i=0;i<4;i++){u64 t=C[i]-br,u1=(C[i]<br)?1:0;u64 u2=(t<P[i])?1:0;C[i]=(u64)(t-P[i]);br=u1|u2;} } }
+    /* C = x^3 + 7 mod p  (H-20: full 4-limb carry propagation before reduction) */
+    u64 C[4]; {
+        u64 cy = 7;
+        for (int i = 0; i < 4; i++) {
+            u64 s = c[i] + cy;
+            cy = (s < c[i]) ? 1 : 0;
+            C[i] = s;
+        }
+        if (cy || sgeq(C, P)) {
+            u64 br = 0;
+            for (int i = 0; i < 4; i++) {
+                u64 t = C[i] - br, u1 = (C[i] < br) ? 1 : 0;
+                u64 u2 = (t < P[i]) ? 1 : 0;
+                C[i] = (u64)(t - P[i]);
+                br = u1 | u2;
+            }
+        }
+    }
     u64 Y[4]; pow_p(Y,C,E);
     u64 chk[4]; mulmod_p(chk,Y,Y);
     int ok = (chk[0]==C[0]&&chk[1]==C[1]&&chk[2]==C[2]&&chk[3]==C[3]);
@@ -144,6 +158,9 @@ BIP_FN int schnorr_verify_one(const u8 sig[64], const u8 pk[32], const u8* msg, 
         for(int k=0;k<8;k++){ rw=(rw<<8)|sig[j*8+k]; sw=(sw<<8)|sig[32+j*8+k]; pw=(pw<<8)|pk[j*8+k]; }
         rL[3-j]=rw; sL[3-j]=sw; pxL[3-j]=pw;
     }
+    /* H-20: BIP340 requires pk < p, r < p, s < n, and bounded msglen */
+    if(sgeq(pxL,P)) return 0;  /* pk >= p -> reject */
+    if(msglen<0 || msglen>128) return 0;
     /* lift_x(pk) -> P = (px, py even) */
     u64 py[4]; if(!sqrt_p(py,pxL)) return 0;
     /* r < p  and  s < n */
@@ -162,11 +179,17 @@ BIP_FN int schnorr_verify_one(const u8 sig[64], const u8 pk[32], const u8* msg, 
     jpoint Rp; scalar_mul(&Rp,sL,Gx,Gy);       /* s*G */
     u64 eL[4]; for(int i=0;i<4;i++) eL[i]=e[i];
     jpoint Rq; scalar_mul(&Rq,eL,pxL,npy);     /* e*(-P) */
-    /* add Rp + Rq : affine-ize Rq then mixed-add */
-    u64 Zi[4]; pow_p(Zi,Rq.Z,pMINUS2);         /* Zi = Z^(p-2) = Z^-1 */
-    u64 Z2[4],Z3[4]; mulmod_p(Z2,Zi,Zi); mulmod_p(Z3,Z2,Zi);
-    u64 ax[4],ay[4]; mulmod_p(ax,Rq.X,Z2); mulmod_p(ay,Rq.Y,Z3);
-    jpoint R; jadd_mixed(&R,&Rp,ax,ay);
+    /* H-20: if e == 0 then Rq is infinity; R = Rp directly (avoid Z^-1 of 0) */
+    u64 Zi[4], Z2[4], Z3[4];
+    jpoint R;
+    if(is_inf(&Rq)){
+        R = Rp;
+    } else {
+        pow_p(Zi,Rq.Z,pMINUS2);         /* Zi = Z^(p-2) = Z^-1 */
+        mulmod_p(Z2,Zi,Zi); mulmod_p(Z3,Z2,Zi);
+        u64 ax[4],ay[4]; mulmod_p(ax,Rq.X,Z2); mulmod_p(ay,Rq.Y,Z3);
+        jadd_mixed(&R,&Rp,ax,ay);
+    }
     if(is_inf(&R)) return 0;
     u64 rx[4];
     pow_p(Zi,R.Z,pMINUS2); mulmod_p(Z2,Zi,Zi); mulmod_p(Z3,Z2,Zi);

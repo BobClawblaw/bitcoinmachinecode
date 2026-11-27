@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 #include <sys/resource.h>
 
 pid_t (*it_spawn_hook)(const itrail_t* t, int kind, long from, long to) = 0;
@@ -28,11 +29,16 @@ void it_configure(itrail_t* t, const char* name, const char* builder, const char
     t->enabled = enabled; t->configured = 1; t->pid = -1; t->state = IT_IDLE;
 }
 
-/* 1 gone (status filled), 0 still running */
+/* 1 gone with real waitpid status, 2 gone via auto-reap (SIGCHLD=SIG_IGN,
+ * status unknown -- caller MUST verify on-disk output before treating as ok),
+ * 0 still running. */
 static int reap(pid_t pid, int* status){
     int st = 0; pid_t w = waitpid(pid, &st, WNOHANG);
     if (w == pid){ *status = st; return 1; }
-    if (w < 0 && errno == ECHILD){ *status = 0; return kill(pid, 0) != 0 && errno == ESRCH; }
+    if (w < 0 && errno == ECHILD){
+        *status = -1;
+        return (kill(pid, 0) != 0 && errno == ESRCH) ? 2 : 0;
+    }
     return 0;
 }
 
@@ -73,9 +79,27 @@ int it_tick(itrail_t* t, long covered, int nruns, long applied, long long now,
     if (!t->enabled){ t->state = IT_DISABLED; snprintf(t->why, sizeof t->why, "the %s index is off in the config", t->name); return t->state; }
     if (t->pid > 0){
         int st = 0;
-        if (!reap(t->pid, &st)) return t->state;
+        int rr = reap(t->pid, &st);
+        if (!rr) return t->state;
         long long secs = now - t->started; pid_t was = t->pid; t->pid = -1;
-        int ok = WIFEXITED(st) && WEXITSTATUS(st) == 0;
+        int ok = 0;
+        if (rr == 1){
+            ok = WIFEXITED(st) && WEXITSTATUS(st) == 0;
+        } else if (rr == 2){
+            /* CRIT-14: kernel auto-reaped under SIGCHLD=SIG_IGN, so exit status
+             * is unavailable. Never blindly assume success and delete live tail
+             * records: for a run builder, verify the target run file actually
+             * exists and is non-empty on disk (builders rename atomically on ok). */
+            if (t->kind == 1){
+                char rname[320], rpath[900];
+                struct stat rsb;
+                irs_run_name(t->name, t->from, t->to, rname, sizeof rname);
+                snprintf(rpath, sizeof rpath, "%s/%s", t->chaindir, rname);
+                ok = (stat(rpath, &rsb) == 0 && rsb.st_size > 0);
+            } else {
+                ok = 1; /* merger does not delete tail; next tick re-checks nruns */
+            }
+        }
         if (ok){
             t->failures = 0;
             if (t->kind == 1){

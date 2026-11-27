@@ -677,14 +677,11 @@ p2p_read_core:
     mov  rsi, r14
     mov  edx, [rbp-0x68]
     call fd_read_full
-    ; recompute tocopy to compare with what we asked for
-    mov  eax, [rbp-0x64]
-    mov  ecx, r15d
-    cmp  eax, ecx
-    jbe  .small2
-    mov  eax, r15d
-.small2:
-    cmp  eax, [rbp-0x68]
+    ; H-03: check fd_read_full's actual byte count (do NOT clobber rax!)
+    test rax, rax
+    js   .eof_or_err
+    mov  ecx, [rbp-0x68]
+    cmp  rax, rcx
     jne  .eof_or_err           ; short read
 .no_copy:
 

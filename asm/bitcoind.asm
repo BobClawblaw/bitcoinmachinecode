@@ -761,7 +761,7 @@ node_sync_multi:
     mov  [rbp-0x50], eax    ; hcount (processing cap)
     mov  [rbp-0x4c], eax    ; hcount_real (raw; for varint offset calc below)
     test eax, eax
-    jz   .done
+    jle  .done              ; H-09: reject -1 (malformed) as well as 0
     ; varint bytes = plen - hcount_real*81  (real count, NOT the 64-cap -- the
     ; page may hold up to 2000 headers in the buffer even though we only
     ; process/store the first 64 this pass; offset must point at header 0)
@@ -1501,32 +1501,30 @@ node_fetch_headers:
     push r13
     push r14
     push r15
-    sub  rsp, 0x188          ; 6 pushes (0x30) + 0x188 = 0x1b8 == 8 mod16 -> aligned
-                             ; Locals cover down to -0x180 (getheaders-msg).
-                             ; GOLDEN-RULE AUDIT (2026-08-11 fix): the len_out
-                             ; local was at rbp-0x20, INSIDE the 5-push callee-
-                             ; saved save area (rbx-8/r12-16/r13-24/r14-32/r15-40),
-                             ; so p2p_read wrote the message length over the saved
-                             ; r14 slot and the epilogue pop r14 restored garbage
-                             ; into the caller's r14 (broke node_ibd_headers, which
-                             ; keeps page_buf in r14). Moved to rbp-0x98 (below).
+    sub  rsp, 0x508          ; 6 pushes (0x30) + 0x508 = 0x538; CRIT-04: room for
+                             ; 32-hash getheaders payload (1061 B) at rbp-0x500
+                             ; below all locals (down to rbp-0x98).
     mov  rbx, rdi            ; fd
     mov  [rbp-0x50], rsi     ; locator32 (qword, NON-overlapping)
-    mov  r15d, edx           ; count (locator hashes; usually 1)
+    mov  r15d, edx           ; count (locator hashes; clamped <= 32 below)
+    cmp  r15d, 32
+    jbe  .nfh_cnt_ok
+    mov  r15d, 32
+.nfh_cnt_ok:
     mov  [rbp-0x60], rcx     ; stop32 (qword pointer)
     mov  r12, r8             ; out_buf
     mov  r13, r9             ; out_count ptr
     ; ---- build + send getheaders ----
-    lea  rdi, [rbp-0x180]
+    lea  rdi, [rbp-0x500]
     mov  rsi, [rbp-0x50]
     mov  edx, r15d
     mov  rcx, [rbp-0x60]
-    call p2p_getheaders      ; -> eax = payload len (69)
+    call p2p_getheaders      ; -> eax = payload len (37 + 32*count)
     mov  r8d, eax
     mov  rdi, rbx
     lea  rsi, [rel _getheaders]
     mov  edx, 10
-    lea  rcx, [rbp-0x180]
+    lea  rcx, [rbp-0x500]
     call p2p_write
     cmp  rax, 24
     jl   .fail
@@ -1579,7 +1577,7 @@ node_fetch_headers:
 .fail:
     mov  eax, 0
 .ret:
-    add  rsp, 0x188
+    add  rsp, 0x508
     pop  r15
     pop  r14
     pop  r13

@@ -1961,7 +1961,7 @@ _node_serve_loop:
 	LOADADDR x9, s_cmd
 	ldr  w9, [x9, #4]
 	mov  w10, #0x6c69
-	movk w10, #0x0074, lsl #16        /* "ilt\0" at cmd[4] (0x00746c69 LE) */
+	movk w10, #0x6574, lsl #16        /* "ilte" at cmd[4] (0x65746c69 LE) */
 	cmp  w9, w10
 	b.ne .next
 	LOADADDR x9, s_plen
@@ -2045,10 +2045,12 @@ _node_serve_loop:
 .gbtx_d1:
 	add  x10, x10, #1
 .gbtx_dhave:
-	/* index = diffshift + diff */
+	/* index = diffshift + diff (reject >= 65536 to prevent 16-bit wrap) */
 	LOADADDR x15, s_diffshift
 	ldr  x9, [x15]
 	add  x9, x9, x13
+	cmp  x9, #0x10000
+	b.hs .gbkt_viol
 	LOADADDR x14, s_idxn
 	ldr  x14, [x14]
 	LOADADDR x13, s_idxbuf

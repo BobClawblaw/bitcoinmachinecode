@@ -19,7 +19,7 @@ set -u
 cd "$(dirname "$0")/../../asm"
 OUT=../port/osx/daemon_out
 [ -f "$OUT/bmcbitcoind" ] || { echo "run port/osx/build_daemon.sh first"; exit 2; }
-CC="cc -O2 -arch arm64 -I. -Idaemon -Itests -I../port/osx/compat -D_DARWIN_C_SOURCE -Dst_mtim=st_mtimespec -Dst_atim=st_atimespec -Dst_ctim=st_ctimespec -w"
+CC="cc -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -arch arm64 -I. -Idaemon -Itests -I../port/osx/compat -D_DARWIN_C_SOURCE -Dst_mtim=st_mtimespec -Dst_atim=st_atimespec -Dst_ctim=st_ctimespec -w"
 W=$(mktemp -d "${TMPDIR:-/tmp}/bmc_tools.XXXX")
 trap 'rm -rf "$W"' EXIT
 

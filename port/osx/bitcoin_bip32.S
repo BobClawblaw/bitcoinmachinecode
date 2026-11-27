@@ -386,8 +386,11 @@ _bip32_extkey_serialize:
 .es_cc_done:
     // ---- key data ----
     cbz     w20, .es_kpub
-    // priv: ser[45] = 0x00, key at 46..77
-    strb    wzr, [x19, #45]
+    // priv: ser[45] = 0x00, at most 32-byte key at 46..77 (CRIT-06 clamp)
+    cmp     x7, #32
+    b.ls    1f
+    mov     x7, #32
+1:  strb    wzr, [x19, #45]
     mov     x9, #0
 .es_kp:
     cmp     x9, x7
@@ -398,8 +401,11 @@ _bip32_extkey_serialize:
     add     x9, x9, #1
     b       .es_kp
 .es_kpub:
-    // pub: 33-byte compressed pubkey at 45..77
-    mov     x9, #0
+    // pub: at most 33-byte compressed pubkey at 45..77 (CRIT-06 clamp)
+    cmp     x7, #33
+    b.ls    2f
+    mov     x7, #33
+2:  mov     x9, #0
 .es_kq:
     cmp     x9, x7
     b.hs    .es_done

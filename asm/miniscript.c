@@ -259,8 +259,9 @@ static int32_t mk_node(ms_tree_t* t, int frag, uint32_t k, const int32_t* subs, 
     int32_t soff = 0, koff = 0;
     if (nsubs){ soff = subs_push(t, subs, nsubs); if (soff < 0) return -1; }
     if (nkeys){ koff = keys_push(t, keys, nkeys); if (koff < 0) return -1; }
+    if (nsubs < 0 || nkeys < 0) return -1;
     ms_node_t* n = &t->nodes[t->nn]; memset(n, 0, sizeof *n);
-    n->frag = (u8)frag; n->nsubs = (u8)nsubs; n->subs_off = soff; n->nkeys = nkeys; n->keys_off = koff; n->k = k;
+    n->frag = (u8)frag; n->nsubs = (uint32_t)nsubs; n->subs_off = soff; n->nkeys = nkeys; n->keys_off = koff; n->k = k;
     if (data && datalen){ memcpy(n->data, data, (size_t)datalen); n->datalen = (u8)datalen; }
     int tap = t->tapscript;
     const ms_node_t* s0 = nsubs > 0 ? NODE(t, subs[0]) : NULL;
