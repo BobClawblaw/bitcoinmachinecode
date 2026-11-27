@@ -3334,14 +3334,14 @@ tests/test_audit_2026_11_27: tests/test_audit_2026_11_27.c $(TEST_TMPDIR_H) mini
     wallet_bnb.c wallet_coinsel.c daemon/wallet_pass.c bitcoin_mempool_policy.c mempool_cluster.a \
     daemon/mempool_compact.c daemon/index_trail.c daemon/index_runs.c daemon/notify.c \
     daemon/node_config.c daemon/netperm.c daemon/subnet.c \
-    $(WALLETPRIMS) $(POLICYOBJS) bitcoin_interp.o bitcoin_scriptcodec.o sha1.o bitcoin_script.o \
+    $(WALLETPRIMS) bitcoin_mempool.o bitcoin_interp.o bitcoin_scriptcodec.o sha1.o bitcoin_script.o \
     bitcoin_tx.o bitcoin_store.o
 	$(CC) -no-pie -O2 $(HARDEN_CC) $(WARNFLAGS) -I. -Idaemon -o $@ tests/test_audit_2026_11_27.c \
 	    miniscript.c bip32_ckdpub.c wallet_core.c wallet_msgsign.c wallet_store.c daemon/wallet_crypter.c \
 	    bitcoin_aes.c wallet_bnb.c wallet_coinsel.c daemon/wallet_pass.c bitcoin_mempool_policy.c \
 	    mempool_cluster.a daemon/mempool_compact.c daemon/index_trail.c daemon/index_runs.c \
 	    daemon/notify.c daemon/node_config.c daemon/netperm.c daemon/subnet.c \
-	    $(WALLETPRIMS) $(POLICYOBJS) bitcoin_interp.o bitcoin_scriptcodec.o sha1.o bitcoin_script.o \
+	    $(WALLETPRIMS) bitcoin_mempool.o bitcoin_interp.o bitcoin_scriptcodec.o sha1.o bitcoin_script.o \
 	    bitcoin_tx.o bitcoin_store.o -lpthread
 
 tests/test_bip340_sign: tests/test_bip340_sign.c tests/bip340_vectors.h bip340_sign.c bip32_ckdpub.c \
