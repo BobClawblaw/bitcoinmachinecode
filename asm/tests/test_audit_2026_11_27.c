@@ -57,6 +57,14 @@ extern long mpool_policy_test(void* pol, void* st, void* mp, const unsigned char
                               unsigned long long* fee_out, unsigned long long* vsize_out);
 extern const char* mpool_policy_reason(void* pol);
 
+/* Defined for link-check (bitcoin_mempool_policy.c's confirmed-UTXO resolver hook). */
+long mempool_resolve_confirmed_utxo(void* u, const unsigned char txid[32], unsigned long index,
+                                    unsigned long long* value, const unsigned char** script,
+                                    unsigned long* slen) {
+    (void)u; (void)txid; (void)index; (void)value; (void)script; (void)slen;
+    return 0;
+}
+
 static int g_fail = 0;
 #define CHECK(cond, msg) do { \
     if (cond) { printf("PASS %s\n", msg); } \
