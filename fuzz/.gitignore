@@ -9,6 +9,7 @@ fuzz_script_diff_inproc
 lf_*
 cov_*
 ctgrind_secp256k1
+.cov_objs/
 *.o
 *.profraw
 *.profdata

@@ -164,14 +164,18 @@ gauntlet: prep abi_poison.o libfuzzer libfuzzer-diff coverage-bins ctgrind_secp2
 	  -o lf_tx_diff_core fuzz_tx_diff_core.cpp abi_poison.o $(OBJ_DIR)/bitcoin_tx.o $(OBJ_DIR)/bitcoin_cmpct.o $(OBJ_DIR)/bitcoin_hash.o $(OBJ_DIR)/sha256.o $(CORE_LIBS) $(LDFLAGS_EXTRA)
 	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer -I. -I$(CORE_SRC)/src -I$(CORE_BUILD)/src \
 	  -o lf_muhash_diff fuzz_muhash_diff.cpp abi_poison.o $(OBJ_DIR)/bitcoin_muhash.o $(OBJ_DIR)/chacha20_avx2.o $(OBJ_DIR)/sha256.o $(CORE_LIBS) $(LDFLAGS_EXTRA)
+	mkdir -p .cov_objs
+	for s in $(BIP324_SRCS) $(OBJ_DIR)/block_filter.c; do \
+	  clang $(NOPIE) -O2 -g -fsanitize=fuzzer-no-link -I../asm -c "$$s" -o ".cov_objs/$$(basename "$$s" .c).o"; \
+	done
 	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer -I. -I../asm -I$(CORE_SRC)/src/secp256k1/include \
-	  -o lf_secp256k1_diff fuzz_secp256k1_diff.cpp abi_poison.o $(ELL_SRCS) $(SECP_OBJS) $(OBJ_DIR)/sha256.o $(CORE_BUILD)/src/secp256k1/lib/libsecp256k1.a $(LDFLAGS_EXTRA)
-	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer,address,undefined -I. -I../asm -I$(CORE_SRC)/src -I$(CORE_BUILD)/src -I$(CORE_SRC)/src/secp256k1/include \
-	  -o lf_bip324_diff fuzz_bip324_diff.cpp $(BIP324_SRCS) $(SECP_OBJS) $(OBJ_DIR)/sha256.o $(OBJ_DIR)/chacha20_avx2.o $(CORE_LIBS) $(LDFLAGS_EXTRA)
+	  -o lf_secp256k1_diff fuzz_secp256k1_diff.cpp abi_poison.o .cov_objs/crypto_ellswift_ecdh.o .cov_objs/crypto_ellswift.o .cov_objs/crypto_ellswift_enc.o .cov_objs/crypto_fe_sqrt.o $(SECP_OBJS) $(OBJ_DIR)/sha256.o $(CORE_BUILD)/src/secp256k1/lib/libsecp256k1.a $(LDFLAGS_EXTRA)
+	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer -I. -I../asm -I$(CORE_SRC)/src -I$(CORE_BUILD)/src -I$(CORE_SRC)/src/secp256k1/include \
+	  -o lf_bip324_diff fuzz_bip324_diff.cpp .cov_objs/crypto_bip324.o .cov_objs/crypto_bip324_fs.o .cov_objs/crypto_chacha20.o .cov_objs/crypto_poly1305.o .cov_objs/crypto_hkdf.o .cov_objs/crypto_ellswift_ecdh.o .cov_objs/crypto_ellswift.o .cov_objs/crypto_ellswift_enc.o .cov_objs/crypto_fe_sqrt.o $(SECP_OBJS) $(OBJ_DIR)/sha256.o $(OBJ_DIR)/chacha20_avx2.o $(CORE_LIBS) $(LDFLAGS_EXTRA)
 	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer -I. -I$(CORE_SRC)/src -I$(CORE_BUILD)/src \
 	  -o lf_bech32_diff fuzz_bech32_diff.cpp abi_poison.o $(OBJ_DIR)/bech32.o $(OBJ_DIR)/sha256.o $(CORE_LIBS) $(LDFLAGS_EXTRA)
-	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer,address,undefined -I. -I../asm -I$(CORE_SRC)/src -I$(CORE_BUILD)/src \
-	  -o lf_blockfilter_diff fuzz_blockfilter_diff.cpp $(OBJ_DIR)/block_filter.c $(OBJ_DIR)/bitcoin_hash.o $(OBJ_DIR)/sha256.o $(CORE_LIBS) $(LDFLAGS_EXTRA)
+	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer -I. -I../asm -I$(CORE_SRC)/src -I$(CORE_BUILD)/src \
+	  -o lf_blockfilter_diff fuzz_blockfilter_diff.cpp .cov_objs/block_filter.o $(OBJ_DIR)/bitcoin_hash.o $(OBJ_DIR)/sha256.o $(CORE_LIBS) $(LDFLAGS_EXTRA)
 	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer -o lf_p2p_cmpct_asm fuzz_p2p_cmpct_asm.c abi_poison.o $(P2P_OBJS) $(LDFLAGS_EXTRA)
 	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer,address,undefined -o lf_cluster_mempool fuzz_cluster_mempool.c $(OBJ_DIR)/mempool_cluster.c $(LDFLAGS_EXTRA)
 	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer,address,undefined -I../asm/daemon -o lf_psbt_descriptor fuzz_psbt_descriptor.c $(DESCR_SRCS) $(WALLET_OBJS) $(OBJ_DIR)/secp256k1_schnorr.o $(LDFLAGS_EXTRA)
