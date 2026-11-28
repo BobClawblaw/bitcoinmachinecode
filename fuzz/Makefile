@@ -85,7 +85,7 @@ ifeq ($(UNAME_S),Darwin)
 	  bash ../port/osx/build_daemon.sh >/dev/null; \
 	fi
 else
-  $(MAKE) -C ../asm --no-print-directory \
+	@$(MAKE) -C ../asm --no-print-directory \
 	  bitcoin_tx.o bitcoin_hash.o sha256.o sha1.o ripemd160.o sha512.o \
 	  bitcoin_cons.o bitcoin_interp.o bitcoin_scriptcodec.o bitcoin_sighash.o \
 	  bitcoin_muhash.o chacha20_avx2.o bitcoin_cmpct.o bitcoin_p2p.o bitcoin_net.o \
