@@ -24,28 +24,12 @@ extern void sha256_full(u8 out[32], const void* msg, unsigned long len);
 typedef struct { const u8* k; unsigned long kl; const u8* v; unsigned long vl; } kv_t;
 #define PU_MAXIO 1000
 #define PU_MAXKV 160
-static unsigned long rd_varint(const u8* p, unsigned long* cc){
-    if (p[0] < 0xfd){ *cc = 1; return p[0]; }
-    if (p[0] == 0xfd){ *cc = 3; return (unsigned long)p[1] | ((unsigned long)p[2] << 8); }
-    if (p[0] == 0xfe){ *cc = 5; return (unsigned long)p[1] | ((unsigned long)p[2] << 8) | ((unsigned long)p[3] << 16) | ((unsigned long)p[4] << 24); }
-    *cc = 9; unsigned long v = 0; for (int i = 0; i < 8; i++) v |= (unsigned long)p[1+i] << (8*i); return v;
-}
-/* ---------------------------------------------------------------- WAL-14
- * (audit 2026-09-03) A CompactSize read that cannot leave the buffer.
- *
- * rd_varint above takes a bare pointer and reads up to NINE bytes from it,
- * so it runs off the end whenever it is called near the buffer's tail -- and
- * parse_map called it exactly there, then advanced by the length it returned
- * without comparing that length to what remained. A PSBT with a 0xff-varint
- * key length walked `p` far past `blen`, and ser_map/has_key then read from
- * wherever it landed. The audit rated this PLAUSIBLE because reachability
- * depends on how completely psbt_v2_normalize validates first; a parser that
- * is only safe because of what runs before it is one refactor away from not
- * being safe, so it is bounded here regardless.
- *
+/* WAL-14 + BMC-GAUNTLET (2026-11-28): bounded CompactSize reader.
+ * Unbounded rd_varint() was removed after lf_psbt_descriptor (ASan) caught a
+ * heap-buffer-overflow read + uint64 length wrap in input_spk() on a 74-byte
+ * PSBT with a 0xff witness_utxo script length at the buffer tail.
  * Returns 1 and fills the value and consumed-count, or 0 if the encoding
- * would read past `avail`.
- */
+ * would read past `avail`. */
 static int rd_varint_b(const u8* p, unsigned long avail, unsigned long* out, unsigned long* cc){
     if (avail < 1) return 0;
     if (p[0] < 0xfd){ *cc = 1; *out = p[0]; return 1; }
@@ -161,7 +145,12 @@ static int walk_tx(const u8* tx, unsigned long len, tin_t* ins, int icap, int* n
 static int input_spk(const kv_t* kv, int n, const u8* op, const u8** spk, unsigned long* spklen, const u8** value){
     *value = NULL;
     const kv_t* wu = find_kv(kv, n, 0x01);
-    if (wu && wu->vl >= 9){ unsigned long cc; unsigned long sl = rd_varint(wu->v + 8, &cc); if (8 + cc + sl <= wu->vl){ *spk = wu->v + 8 + cc; *spklen = sl; return 1; } }
+    if (wu && wu->vl >= 9){
+        unsigned long cc = 0, sl = 0;
+        if (rd_varint_b(wu->v + 8, wu->vl - 8, &sl, &cc) && sl <= wu->vl - 8 - cc){
+            *spk = wu->v + 8 + cc; *spklen = sl; return 1;
+        }
+    }
     const kv_t* nw = find_kv(kv, n, 0x00);
     if (!nw) return 0;
     unsigned long vout = (unsigned long)op[32] | ((unsigned long)op[33] << 8) | ((unsigned long)op[34] << 16) | ((unsigned long)op[35] << 24);

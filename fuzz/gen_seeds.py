@@ -76,6 +76,16 @@ def main():
     write_seed("rpc_json", "02_arena_nested.bin", b'\x01' + b'[' * 64 + b'1' + b']' * 64)
     write_seed("rpc_json", "03_escapes.bin", b'\x03{"a":"\\u0000\\n\\t\\"\\\\","b":-1e309,"c":[true,false,null]}')
 
+    # 7. PSBT Updater regression seed (BMC-GAUNTLET ASan heap-OOB in psbt_update.c:input_spk)
+    import base64
+    write_seed(
+        "psbt_descriptor",
+        "01_witness_utxo_ff_oob.bin",
+        base64.b64decode(
+            "cHNidP8BADPuYgIAAQAAAAAAAAAAAAAAAACAAACFAAAAAAAAAAD//////////eYLAAAAAAALAIYCigAAAQEK/t+/7////wH/iwA="
+        ),
+    )
+
     print(f"SEED CORPUS READY under {ROOT}")
 
 
