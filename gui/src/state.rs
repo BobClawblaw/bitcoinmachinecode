@@ -984,7 +984,7 @@ mod tests {
     #[test]
     fn bmc_node_filter_rejects_bitcoin_core() {
         assert!(is_bmc_node(
-            "/Satoshi:31.1.0(BitcoinMachineCode:0.2.0)/",
+            "/Satoshi:32.1.0(BitcoinMachineCode:0.2.1)/",
             &json!({"bmc_build_commit": "b923b7fa"})
         ));
         assert!(is_bmc_node(
@@ -993,6 +993,7 @@ mod tests {
         ));
         assert!(is_bmc_node("", &json!({"bmc_build_commit": "ce4198f4"})));
 
+        assert!(!is_bmc_node("/Satoshi:32.1.0/", &json!({})));
         assert!(!is_bmc_node("/Satoshi:31.1.0/", &json!({})));
         assert!(!is_bmc_node("/Satoshi:28.1.0/", &json!({})));
         assert!(!is_bmc_node("/Satoshi:27.1.0/Knots:20240801/", &json!({})));

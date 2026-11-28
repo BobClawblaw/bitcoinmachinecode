@@ -104,7 +104,7 @@ int main(void){
     /* HST-5 (audit 2026-10-23): Core's SAFECOOKIE, never the plain cookie */
     ck("HST-5: AUTHCHALLENGE SAFECOOKIE <client nonce>, as Core does", strstr(wire, "\nAUTHCHALLENGE SAFECOOKIE ") != NULL);
     ck("HST-5: the raw cookie never goes on the wire", strstr(wire, "AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899") == NULL);
-    ck("ADD_ONION NEW:ED25519-V3 Port=8333,127.0.0.1:18444 (virtual port = chain default, Core's rule)", strstr(wire, "ADD_ONION NEW:ED25519-V3 Port=8333,127.0.0.1:18444\n") != NULL);
+    ck("ADD_ONION NEW:ED25519-V3 PoWDefensesEnabled=1 Port=8333,127.0.0.1:18444 (Core v32.1 #33414)", strstr(wire, "ADD_ONION NEW:ED25519-V3 PoWDefensesEnabled=1 Port=8333,127.0.0.1:18444\n") != NULL);
     { char want[80]; snprintf(want, sizeof want, "%s.onion", SID); ck("onion address = ServiceID + .onion, validated as v3", !strcmp(t.onion, want)); }
     { struct stat st; ck("private key persisted in onion_v3_private_key, mode 0600", stat("onion_v3_private_key", &st) == 0 && (st.st_mode & 0777) == 0600);
       char k[256] = {0}; int f = open("onion_v3_private_key", O_RDONLY); (void)!read(f, k, 255); close(f);
@@ -112,7 +112,7 @@ int main(void){
     printf("\n== second run: the persisted key is REUSED (same address across restarts) ==\n");
     r = run(0, &t, wire);
     ck("succeeded", r == 1);
-    ck("ADD_ONION ED25519-V3:<persisted key> Port=...", strstr(wire, "ADD_ONION ED25519-V3:FAKEKEYBASE64== Port=8333,127.0.0.1:18444\n") != NULL);
+    ck("ADD_ONION ED25519-V3:<persisted key> PoWDefensesEnabled=1 Port=...", strstr(wire, "ADD_ONION ED25519-V3:FAKEKEYBASE64== PoWDefensesEnabled=1 Port=8333,127.0.0.1:18444\n") != NULL);
     printf("\n== failures are reported, never announced ==\n");
     unlink("onion_v3_private_key");
     r = run(1, &t, wire); ck("auth rejected -> 0 with a reason", r == 0 && strstr(t.err, "AUTHENTICATE") != NULL && t.onion[0] == 0);

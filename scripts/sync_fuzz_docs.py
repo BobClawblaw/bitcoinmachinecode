@@ -25,14 +25,14 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET_TABLE_META = [
     ("fuzz_tx_asm", "x86-64 NASM (<code>bitcoin_tx.asm</code>) &mdash; <code>PROT_NONE</code> + ABI poison", False),
     ("fuzz_cons_asm", "x86-64 NASM (<code>bitcoin_cons.asm</code>) &mdash; <code>PROT_NONE</code> + ABI poison", False),
-    ("fuzz_script_diff_inproc", "x86-64 NASM vs <strong>Core v31.1</strong> (<code>EvalScript</code> diff + ABI poison)", True),
+    ("fuzz_script_diff_inproc", "x86-64 NASM vs <strong>Core v32.1</strong> (<code>EvalScript</code> diff + ABI poison)", True),
     ("fuzz_script_asm", "x86-64 NASM (<code>bitcoin_interp.asm</code>) &mdash; <code>BASE</code> / <code>V0</code> / <code>TAPSCRIPT</code>", False),
-    ("fuzz_tx_diff_core", "x86-64 NASM vs <strong>Core v31.1</strong> (<code>CTransaction</code> txid/wtxid diff)", True),
-    ("fuzz_muhash_diff", "x86-64 NASM vs <strong>Core v31.1</strong> (<code>MuHash3072</code> ADX/IFMA/shard diff)", True),
+    ("fuzz_tx_diff_core", "x86-64 NASM vs <strong>Core v32.1</strong> (<code>CTransaction</code> txid/wtxid diff)", True),
+    ("fuzz_muhash_diff", "x86-64 NASM vs <strong>Core v32.1</strong> (<code>MuHash3072</code> ADX/IFMA/shard diff)", True),
     ("fuzz_secp256k1_diff", "x86-64 NASM vs <strong>libsecp256k1</strong> (<code>ecdsa_verify</code> + <code>ellswift_ecdh</code>)", True),
-    ("fuzz_bip324_diff", "C + asm vs <strong>Core v31.1</strong> (<code>BIP324Cipher</code> v2 handshake &amp; AEAD)", True),
-    ("fuzz_bech32_diff", "x86-64 NASM vs <strong>Core v31.1</strong> (<code>bech32</code>/<code>bech32m</code> + <code>CSHA256</code>)", True),
-    ("fuzz_blockfilter_diff", "C (<code>block_filter.c</code>) vs <strong>Core v31.1</strong> (BIP158 <code>GCSFilter</code>)", True),
+    ("fuzz_bip324_diff", "C + asm vs <strong>Core v32.1</strong> (<code>BIP324Cipher</code> v2 handshake &amp; AEAD)", True),
+    ("fuzz_bech32_diff", "x86-64 NASM vs <strong>Core v32.1</strong> (<code>bech32</code>/<code>bech32m</code> + <code>CSHA256</code>)", True),
+    ("fuzz_blockfilter_diff", "C (<code>block_filter.c</code>) vs <strong>Core v32.1</strong> (BIP158 <code>GCSFilter</code>)", True),
     ("fuzz_p2p_cmpct_asm", "x86-64 NASM (<code>bitcoin_p2p</code>/<code>cmpct.asm</code>) &mdash; <code>PROT_NONE</code> + ABI poison", False),
     ("fuzz_cluster_mempool", "C (<code>mempool_cluster.c</code>) + ASan/UBSan &mdash; DAG &amp; chunk monotonicity", False),
     ("fuzz_psbt_descriptor", "C (<code>descriptor.c</code>, <code>psbt_update.c</code>) + ASan/UBSan &mdash; PSBT v0/v2", False),
@@ -110,13 +110,13 @@ def update_fuzzing_html(path: str, stats: dict, totals: dict) -> None:
     txt = sub_once(
         txt,
         r'(<meta property="og:description" content=")[^"]*(">)',
-        rf'\g<1>{tot_short}+ mutated executions across {n_targets} BMC-GAUNTLET targets, {diff_short}+ in-process Bitcoin Core v31.1 differential checks ({crashes} mismatches), Valgrind ctgrind constant-time proof, PROT_NONE guard pages, and real assembly bugs caught &amp; pinned.\g<2>',
+        rf'\g<1>{tot_short}+ mutated executions across {n_targets} BMC-GAUNTLET targets, {diff_short}+ in-process Bitcoin Core v32.1 differential checks ({crashes} mismatches), Valgrind ctgrind constant-time proof, PROT_NONE guard pages, and real assembly bugs caught &amp; pinned.\g<2>',
         "fuzzing.html og:description",
     )
     txt = sub_once(
         txt,
         r'(<meta name="twitter:description" content=")[^"]*(">)',
-        rf'\g<1>18-target BMC-GAUNTLET coverage-guided fuzzing, 7 Core v31.1 differential oracles, Valgrind ctgrind constant-time verification, and {tot_short}+ cumulative executions.\g<2>',
+        rf'\g<1>18-target BMC-GAUNTLET coverage-guided fuzzing, 7 Core v32.1 differential oracles, Valgrind ctgrind constant-time verification, and {tot_short}+ cumulative executions.\g<2>',
         "fuzzing.html twitter:description",
     )
 
@@ -153,8 +153,8 @@ def update_fuzzing_html(path: str, stats: dict, totals: dict) -> None:
     callout_html = (
         f'<div class="callout ok" id="verified-snapshot">\n'
         f'        <div class="callout-title">Verified Attestation Snapshot &mdash; <code>{updated_utc}</code></div>\n'
-        f'        Latest cumulative totals recorded at commit <code>{commit}</code> (<code>v0.2.0</code>) on <code>Linux x86_64</code>\n'
-        f'        across <strong>{n_targets} BMC-GAUNTLET targets</strong> (7 in-process <code>Bitcoin Core v31.1</code> / <code>libsecp256k1</code> differential oracles):\n'
+        f'        Latest cumulative totals recorded at commit <code>{commit}</code> (<code>v0.2.1</code>) on <code>Linux x86_64</code>\n'
+        f'        across <strong>{n_targets} BMC-GAUNTLET targets</strong> (7 in-process <code>Bitcoin Core v32.1</code> / <code>libsecp256k1</code> differential oracles):\n'
         f'        <strong>{tot_comma}</strong> mutated executions over <strong>{hours:.2f} fuzz-hours</strong> ({slices} completed slices),\n'
         f'        including <strong>{diff_comma}</strong> direct Core differential checks, <strong>{tot_corpus:,}</strong> unique corpus seeds,\n'
         f'        and <strong>{tot_edges:,}</strong> tracked edges with <strong>{crashes} crashes</strong> and <strong>{crashes} mismatches</strong>.{ct_note} Full Markdown ledger:\n'
@@ -235,13 +235,13 @@ def update_index_html(path: str, totals: dict) -> None:
     )
     txt = sub_once(
         txt,
-        r'(<div class="metric-val green">)[0-9.]+[BMT]\+( Fuzz</div>\s*<div class="metric-label">)[0-9.]+[BMT]\+( Core v31\.1 <code>EvalScript</code> diff checks)',
+        r'(<div class="metric-val green">)[0-9.]+[BMT]\+( Fuzz</div>\s*<div class="metric-label">)[0-9.]+[BMT]\+( Core v3[12]\.1 <code>EvalScript</code> diff checks)',
         rf'\g<1>{tot_short}+\g<2>{diff_short}+\g<3>',
         "index.html 6th metric card",
     )
     txt = sub_once(
         txt,
-        r'(Dated cumulative fuzzing ledger \()[0-9.]+[BMT]\+( executions, )[0-9.]+[BMT]\+( in-process Core v31\.1 differential script checks)',
+        r'(Dated cumulative fuzzing ledger \()[0-9.]+[BMT]\+( executions, )[0-9.]+[BMT]\+( in-process Core v3[12]\.1 differential)',
         rf'\g<1>{tot_short}+\g<2>{diff_short}+\g<3>',
         "index.html docs-map fuzzing row",
     )
@@ -254,13 +254,13 @@ def update_assessment_html(path: str, totals: dict) -> None:
     diff_short = fmt_short(totals["diff_execs"])
     txt = sub_once(
         txt,
-        r'(7-target guard-paged/Core-diff fuzzing</a> \()[0-9.]+[BMT]\+( execs, )[0-9.]+[BMT]\+( Core diff\))',
+        r'(guard-paged/Core-diff fuzzing</a> \()[0-9.]+[BMT]\+( execs, )[0-9.]+[BMT]\+( Core diff\))',
         rf'\g<1>{tot_short}+\g<2>{diff_short}+\g<3>',
         "assessment.html table fuzzing row",
     )
     txt = sub_once(
         txt,
-        r'(7-target guard-paged &amp; Core v31\.1 differential fuzzing suite</a> \()[0-9.]+[BMT]\+( havoc mutations, )[0-9.]+[BMT]\+( Core diff checks logged\))',
+        r'(guard-paged &amp; Core v3[12]\.1 differential fuzzing suite</a> \()[0-9.]+[BMT]\+( havoc mutations, )[0-9.]+[BMT]\+( Core diff checks logged\))',
         rf'\g<1>{tot_short}+\g<2>{diff_short}+\g<3>',
         "assessment.html barrier fuzzing text",
     )
@@ -274,7 +274,7 @@ def update_security_audit_html(path: str, totals: dict) -> None:
     tot_comma = f"{totals['total_execs']:,}"
     txt = sub_once(
         txt,
-        r'(<strong>)[0-9.]+ (?:million|billion|trillion) \([0-9,]+\)(</strong> mutated executions across 7 targets.*?and <strong>)[0-9.]+ (?:million|billion|trillion)(</strong> in-process Bitcoin Core v31\.1)',
+        r'(<strong>)[0-9.]+ (?:million|billion|trillion) \([0-9,]+\)(</strong> mutated executions across (?:7|18) targets.*?and <strong>)[0-9.]+ (?:million|billion|trillion)(</strong> in-process Bitcoin Core v3[12]\.1)',
         rf'\g<1>{tot_words} ({tot_comma})\g<2>{diff_words}\g<3>',
         "security-audit.html fuzzing paragraph",
     )
@@ -302,7 +302,7 @@ def write_public_json(path: str, stats: dict, totals: dict) -> None:
         "arch": stats.get("arch", "x86_64"),
         "os": stats.get("os", "Linux"),
         "engine": stats.get("engine", "Clang libFuzzer (coverage-guided) + Core qa-assets + PROT_NONE + ABI Poison"),
-        "core_oracle": stats.get("core_oracle", "Bitcoin Core v31.1 (in-process libbitcoin_consensus.a)"),
+        "core_oracle": stats.get("core_oracle", "Bitcoin Core v32.1 (in-process static oracle libs)"),
         "totals": {
             "total_execs": totals["total_execs"],
             "total_short": fmt_short(totals["total_execs"]),

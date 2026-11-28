@@ -2149,7 +2149,7 @@ _wtxidrelay:	.ascii "wtxidrelay\0"
 _sendcmpct:	.ascii "sendcmpct\0"
 _cmpctblock:	.ascii "cmpctblock\0"   /* CC-2 */
 _blocktxn:	.ascii "blocktxn\0"
-ua_str:		.ascii "/BitcoinMachineCode:0.2.0/"
+ua_str:		.ascii "/BitcoinMachineCode:0.2.1/"
 
 /* ---- runtime UA + relay byte + accept hook (x86 2026-09-01 parity) ----
  * main.c _memcpy's a -uacomment into _node_ua_buf and sets _node_relay_flag /
@@ -2161,7 +2161,7 @@ ua_str:		.ascii "/BitcoinMachineCode:0.2.0/"
 	.globl _g_accept_version_hook
         .section __DATA,__data
 	.align 3
-_node_ua_buf:		.ascii "/BitcoinMachineCode:0.2.0/"
+_node_ua_buf:		.ascii "/BitcoinMachineCode:0.2.1/"
 			.zero 256-26
 	.align 3
 _node_ua_len:		.quad 26

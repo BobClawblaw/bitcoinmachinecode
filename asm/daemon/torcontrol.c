@@ -160,13 +160,20 @@ int torctl_add_onion(torctl_t* t, const char* ctrl_ip, int ctrl_port,
     } else { snprintf(t->err, sizeof t->err, "no supported tor auth method (%s)", methods); close(fd); return 0; }
     if (!send_cmd(fd, cmd, timeout_ms) || read_reply(fd, reply, sizeof reply, timeout_ms) != 250){
         snprintf(t->err, sizeof t->err, "tor AUTHENTICATE rejected: %.100s", reply); close(fd); return 0; }
-    /* 3. ADD_ONION with the persisted key, or NEW:ED25519-V3 the first time */
+    /* 3. ADD_ONION with the persisted key, or NEW:ED25519-V3 the first time.
+     * Core v32.1 (#33414): request Tor PoW DoS defenses when the local Tor
+     * daemon supports PoWDefensesEnabled=1, falling back cleanly if rejected. */
     char key[1024] = {0};
     { int n = read_file(keyfile, (unsigned char*)key, sizeof key - 1);
       if (n > 0){ key[n] = 0; char* nl = strchr(key, '\n'); if (nl) *nl = 0; } else key[0] = 0; }
-    snprintf(cmd, sizeof cmd, "ADD_ONION %s Port=%d,%s\r\n", key[0] ? key : "NEW:ED25519-V3", virtual_port, target);
+    snprintf(cmd, sizeof cmd, "ADD_ONION %s PoWDefensesEnabled=1 Port=%d,%s\r\n",
+             key[0] ? key : "NEW:ED25519-V3", virtual_port, target);
     if (!send_cmd(fd, cmd, timeout_ms) || read_reply(fd, reply, sizeof reply, timeout_ms) != 250){
-        snprintf(t->err, sizeof t->err, "ADD_ONION failed: %.100s", reply); close(fd); return 0; }
+        snprintf(cmd, sizeof cmd, "ADD_ONION %s Port=%d,%s\r\n",
+                 key[0] ? key : "NEW:ED25519-V3", virtual_port, target);
+        if (!send_cmd(fd, cmd, timeout_ms) || read_reply(fd, reply, sizeof reply, timeout_ms) != 250){
+            snprintf(t->err, sizeof t->err, "ADD_ONION failed: %.100s", reply); close(fd); return 0; }
+    }
     char sid[80] = {0}, priv[1024] = {0};
     reply_value(reply, "ServiceID=", sid, sizeof sid);
     reply_value(reply, "PrivateKey=", priv, sizeof priv);

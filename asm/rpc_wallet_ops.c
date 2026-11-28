@@ -109,7 +109,7 @@ int rpc_wops_watchonly(void){ return g_aw_watchonly; }
  * no path separators, no leading dot. */
 static int wop_name_ok(const char* n){
     if (!n || !*n || strlen(n) >= sizeof g_aw_name) return 0;
-    if (n[0] == '.') return 0;
+    if (n[0] == '.' || strstr(n, "..") != NULL) return 0;
     for (const char* p = n; *p; p++)
         if (!((*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')||(*p>='0'&&*p<='9')||
               *p=='-'||*p=='_'||*p=='.')) return 0;
@@ -3759,6 +3759,10 @@ static int cmd_fundrawtransaction(const rj_val* params, const rpc_wallet* w,
                                   long* ec, const char** em, rj_val** res){
     const char* hex = wop_str_arg(params, 0);
     if (!hex) return wop_err(ec, em, -8, "fundrawtransaction requires a raw transaction");
+    /* Core v32.1 (#35836): reject deprecated boolean 2nd positional argument. */
+    if (params && params->typ == RJ_ARR && params->nitems >= 2 &&
+        params->items[1] && params->items[1]->typ == RJ_BOOL)
+        return wop_err(ec, em, -3, "JSON value of type bool is not of expected type object");
     size_t hl = strlen(hex);
     static unsigned char tx[200000];
     if ((hl & 1) || hl/2 < 10 || hl/2 > sizeof tx) return wop_err(ec, em, -22, "TX decode failed");

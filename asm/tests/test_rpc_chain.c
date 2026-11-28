@@ -1860,28 +1860,10 @@ int main(void){
     ck_str("getdeploymentinfo hash is the tip", S(r,"hash"), g_hash[3]);
     ck_str("getdeploymentinfo height is the tip", S(r,"height"), "3");
     { rj_val* dep = r ? rj_obj_get(r,"deployments") : NULL;
-      /* 2026-09-18: this asserted FIVE, "Core's five buried deployments, no
-       * more" -- which was the v31.99 development oracle's list, where taproot
-       * has been buried and dropped. v31.1 lists six on mainnet: the five
-       * buried ones and taproot as bip9. The count pinned the defect. */
-      ck("v31.1's six mainnet deployments: five buried + taproot, no more",
-         dep && dep->nmembers == 6);
-      ck("taproot is listed LAST, after the buried five (DeploymentInfo's order)",
-         dep && dep->nmembers == 6 && !strcmp(dep->members[5].key, "taproot"));
-      rj_val* tr = dep ? rj_obj_get(dep,"taproot") : NULL;
-      rj_val* tb = tr ? rj_obj_get(tr,"bip9") : NULL;
-      ck_str("taproot type is bip9", tr ? S(tr,"type") : NULL, "bip9");
-      ck("taproot at height 3 carries no activation height (not active, not next)",
-         tr && rj_obj_get(tr,"height") == NULL);
-      ck_str("taproot is not active at height 3", tr ? S(tr,"active") : NULL, "0");
-      ck_str("taproot start_time is v31.1's mainnet 1619222400", tb ? S(tb,"start_time") : NULL, "1619222400");
-      ck_str("taproot timeout is v31.1's mainnet 1628640000", tb ? S(tb,"timeout") : NULL, "1628640000");
-      ck_str("taproot min_activation_height 709632", tb ? S(tb,"min_activation_height") : NULL, "709632");
-      ck_str("taproot is DEFINED before its first period boundary", tb ? S(tb,"status") : NULL, "defined");
-      ck_str("...since 0 (DEFINED is the genesis state)", tb ? S(tb,"since") : NULL, "0");
-      ck_str("...and stays defined for the next block", tb ? S(tb,"status_next") : NULL, "defined");
-      ck("no bit/statistics/signalling outside STARTED and LOCKED_IN",
-         tb && !rj_obj_get(tb,"bit") && !rj_obj_get(tb,"statistics") && !rj_obj_get(tb,"signalling"));
+      /* Core v32.1 (#26201): taproot removed from deployments (unconditional in script_flags);
+       * mainnet lists exactly the five buried deployments. */
+      ck("v32.1's five buried mainnet deployments (taproot removed #26201)",
+         dep && dep->nmembers == 5 && rj_obj_get(dep,"taproot") == NULL);
       ck("testdummy is NEVER_ACTIVE on mainnet, so it is not listed",
          dep && rj_obj_get(dep,"testdummy") == NULL);
       rj_val* seg = dep ? rj_obj_get(dep,"segwit") : NULL;
@@ -1908,35 +1890,21 @@ int main(void){
       r = call("getdeploymentinfo", pj, &ec, &em);
       ck_str("getdeploymentinfo(blockhash) reports that block", S(r,"height"), "1");
       rj_free(r); }
-    /* The other chains list taproot as ALWAYS_ACTIVE (v31.1 chainparams), and
-     * regtest lists testdummy before it. ALWAYS_ACTIVE has a fixed shape in
-     * Core: active since 0, height 0, start_time -1, NO_TIMEOUT. Run on this
-     * archive under each chain's name -- only the parameters matter here, and
-     * testdummy's first regtest boundary (144) is past the fixture's tip. */
+    /* Core v32.1 (#26201): taproot removed from deployments on all chains;
+     * regtest lists 6 (five buried + testdummy), testnet4/signet list 5. */
     { static const char* CH[3] = { "regtest", "testnet4", "signet" };
       for (int c = 0; c < 3; c++){
           rpc_chain_set_chainparams(CH[c], 210000, 0, 0, 0x1d00ffffu, 0);
           r = call("getdeploymentinfo", "[]", &ec, &em);
           rj_val* dep = r ? rj_obj_get(r,"deployments") : NULL;
-          rj_val* tr = dep ? rj_obj_get(dep,"taproot") : NULL;
-          rj_val* tb = tr ? rj_obj_get(tr,"bip9") : NULL;
           char what[160];
-          snprintf(what, sizeof what, "%s: taproot is ALWAYS_ACTIVE -- bip9, height 0, active", CH[c]);
-          ck(what, tr && S(tr,"type") && !strcmp(S(tr,"type"),"bip9") && S(tr,"height") && !strcmp(S(tr,"height"),"0")
-                   && S(tr,"active") && !strcmp(S(tr,"active"),"1"));
-          snprintf(what, sizeof what, "%s: taproot start_time -1, timeout NO_TIMEOUT, min_activation_height 0", CH[c]);
-          ck(what, tb && S(tb,"start_time") && !strcmp(S(tb,"start_time"),"-1")
-                   && S(tb,"timeout") && !strcmp(S(tb,"timeout"),"9223372036854775807")
-                   && S(tb,"min_activation_height") && !strcmp(S(tb,"min_activation_height"),"0"));
-          snprintf(what, sizeof what, "%s: taproot status active since 0, status_next active, no statistics", CH[c]);
-          ck(what, tb && S(tb,"status") && !strcmp(S(tb,"status"),"active") && S(tb,"since") && !strcmp(S(tb,"since"),"0")
-                   && S(tb,"status_next") && !strcmp(S(tb,"status_next"),"active") && !rj_obj_get(tb,"statistics"));
+          snprintf(what, sizeof what, "%s: taproot omitted from deployments (v32.1 #26201)", CH[c]);
+          ck(what, dep && rj_obj_get(dep,"taproot") == NULL);
           if (c == 0){
               rj_val* td = dep ? rj_obj_get(dep,"testdummy") : NULL;
               rj_val* db = td ? rj_obj_get(td,"bip9") : NULL;
-              ck("regtest: seven deployments, testdummy then taproot LAST",
-                 dep && dep->nmembers == 7 && !strcmp(dep->members[5].key, "testdummy")
-                     && !strcmp(dep->members[6].key, "taproot"));
+              ck("regtest: six deployments, testdummy LAST",
+                 dep && dep->nmembers == 6 && !strcmp(dep->members[5].key, "testdummy"));
               ck("regtest: testdummy is defined before its first 144-block boundary, not active",
                  db && S(db,"status") && !strcmp(S(db,"status"),"defined") && S(db,"start_time") && !strcmp(S(db,"start_time"),"0")
                     && td && S(td,"active") && !strcmp(S(td,"active"),"0") && !rj_obj_get(td,"height"));
@@ -1952,8 +1920,8 @@ int main(void){
                     && !strcmp(sf->items[3]->str, "WITNESS"));
               rj_free(r0);
           } else {
-              snprintf(what, sizeof what, "%s: six deployments, no testdummy (NEVER_ACTIVE there)", CH[c]);
-              ck(what, dep && dep->nmembers == 6 && !rj_obj_get(dep,"testdummy"));
+              snprintf(what, sizeof what, "%s: five buried deployments, no testdummy (NEVER_ACTIVE there)", CH[c]);
+              ck(what, dep && dep->nmembers == 5 && !rj_obj_get(dep,"testdummy"));
           }
           rj_free(r);
       }

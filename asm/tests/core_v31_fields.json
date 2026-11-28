@@ -1,5 +1,5 @@
 {
- "_core_version": "Bitcoin Core RPC client version v31.1",
+ "_core_version": "Bitcoin Core RPC client version v32.1",
  "_note": "field sets captured from Core on regtest; regenerate with validation/capture_core_fields.sh",
  "_skipped_empty": [
   "getindexinfo"
@@ -153,13 +153,11 @@
   "bip65",
   "csv",
   "segwit",
-  "testdummy",
-  "taproot"
+  "testdummy"
  ],
  "getmempoolentry": [
   "ancestorcount",
   "ancestorsize",
-  "bip125-replaceable",
   "chunkweight",
   "depends",
   "descendantcount",
@@ -170,6 +168,8 @@
   "time",
   "unbroadcast",
   "vsize",
+  "vsize_adjusted",
+  "vsize_bip141",
   "weight",
   "wtxid"
  ],
@@ -182,7 +182,6 @@
  ],
  "getmempoolinfo": [
   "bytes",
-  "fullrbf",
   "incrementalrelayfee",
   "limitclustercount",
   "limitclustersize",

@@ -137,7 +137,7 @@ static int srt_hex1(char c){
  * required"). Which software answered is still told by "subversion"
  * (/BitcoinMachineCode:x.y.z/) and bmc_build_commit. Raise this only when the
  * parity oracle moves to a newer Core. */
-#define NODE_RPC_COMPAT_VERSION 310100L
+#define NODE_RPC_COMPAT_VERSION 320100L
 
 /* getnetworkinfo "subversion" (2026-11-04): Core's shape for the same
  * release, with this node's own user agent as the first comment:
@@ -1279,11 +1279,9 @@ render:;
       double eff = dyn_btc > MEMPOOL_MINFEE_BTC ? dyn_btc : MEMPOOL_MINFEE_BTC;
       rj_obj_set(o, "mempoolminfee", rj_numf("%.8f", eff)); }
     rj_obj_set(o, "minrelaytxfee", rj_numf("%.8f", MEMPOOL_MINFEE_BTC));  /* Core's field name */
-    /* fullrbf: v31.1 has it, master has dropped it. Core's -mempoolfullrbf
-     * became unconditional in v28, so the field is true there and here. */
-    rj_obj_set(o, "fullrbf", rj_bool(1));
+    /* Core v32.1 (#34911): deprecated fullrbf key removed by default. */
     /* The cluster limits this node enforces at acceptance (2026-10-01): Core
-     * v31.1's limitclustercount / limitclustersize, the whole bound since the
+     * v32.1's limitclustercount / limitclustersize, the whole bound since the
      * ancestor/descendant limits stopped refusing anything. Until then this
      * reported -limitancestorcount/-size under these names. */
     rj_obj_set(o, "limitclustercount", rj_numf("%ld", g_limit_cluster_count));
@@ -2232,11 +2230,13 @@ static rj_val* mpe_entry_obj(const unsigned char* txid, const unsigned char* tx,
     else if (!g_mpe_snap && g_mph.polstate && g_mph.pol_entry_info)
         have_inf = (int)g_mph.pol_entry_info(g_mph.polstate, txid, &inf);
     if (!have_inf) inf.sigop_cost = 0;
-    /* vsize is Core's entry size, the sigops-adjusted one (see
-     * mpe_adj_vsize); weight stays BIP141, as in Core. Without the registry
-     * the sigop cost is unknown and the two coincide. */
+    /* Core v32.1 (#32800): emit vsize (deprecated alias for sigops-adjusted),
+     * vsize_adjusted (sigops-adjusted policy vsize), and vsize_bip141 (raw BIP141). */
     unsigned long vs = mpe_adj_vsize(w, inf.sigop_cost);
+    unsigned long vs_bip141 = (w + 3UL) / 4UL;
     rj_obj_set(o, "vsize", rj_numf("%lu", vs));
+    rj_obj_set(o, "vsize_adjusted", rj_numf("%lu", vs));
+    rj_obj_set(o, "vsize_bip141", rj_numf("%lu", vs_bip141));
     rj_obj_set(o, "weight", rj_numf("%lu", w));
     rj_obj_set(o, "time", rj_numf("%ld", g_mpe_snap ? g_mpe_vs[sk].tm
                                           : (g_mph.time_of ? g_mph.time_of(txid) : 0)));
@@ -2330,7 +2330,8 @@ static rj_val* mpe_entry_obj(const unsigned char* txid, const unsigned char* tx,
           int here = g_mpe_vs ? (mpe_vs_lookup(inf.spentby[i]) != 0) : (g_mph.get(g_mph.mp, inf.spentby[i], &l2) != 0);
           if (here){ char h2[65]; mpe_hex(h2, inf.spentby[i]); rj_arr_push(sb, rj_str(h2)); } }
       rj_obj_set(o, "spentby", sb); }
-    rj_obj_set(o, "bip125-replaceable", rj_bool(rbf));
+    /* Core v32.1 (#34911): deprecated bip125-replaceable removed by default. */
+    (void)rbf;
     /* Core: "initial broadcast not yet acknowledged by any peers" -- one of
      * this node's own submissions that no peer has fetched yet (the
      * unbroadcast set, daemon/mempool_cfg.c). The constant false until
@@ -3662,7 +3663,10 @@ static int cmd_submitpackage(const rj_val* params, rj_val** res, long* ec, const
         mpe_hex(thex, t);
         rj_val* e = rj_obj();
         rj_obj_set(e, "txid", rj_str(thex));
+        unsigned long raw_vsz = (mp_tx_weight(raw + off[i], tlen[i]) + 3UL) / 4UL;
         rj_obj_set(e, "vsize", rj_numf("%llu", (unsigned long long)r_vsize[i]));
+        rj_obj_set(e, "vsize_adjusted", rj_numf("%llu", (unsigned long long)r_vsize[i]));
+        rj_obj_set(e, "vsize_bip141", rj_numf("%lu", raw_vsz));
         if (r_result[i] > 0){
             /* 2026-10-01, Core AcceptPackage's three valid kinds (the worker's
              * txsub_package_accept): 1 accepted alone -- its own feerate,
@@ -3854,8 +3858,11 @@ static int cmd_testmempoolaccept(const rj_val* params, rj_val** res, long* ec, c
                  * AcceptMultipleTransactions stopped there (2026-10-01) --
                  * Core prints only the txid and wtxid for such a member */
             } else if (r_result[i] == 1){
+                unsigned long raw_vsz = (mp_tx_weight(raw + off[i], lens[i]) + 3UL) / 4UL;
                 rj_obj_set(e, "allowed", rj_bool(1));
                 rj_obj_set(e, "vsize", rj_numf("%llu", (unsigned long long)r_vsize[i]));
+                rj_obj_set(e, "vsize_adjusted", rj_numf("%llu", (unsigned long long)r_vsize[i]));
+                rj_obj_set(e, "vsize_bip141", rj_numf("%lu", raw_vsz));
                 rj_val* f = rj_obj();
                 rj_obj_set(f, "base", mpe_amount(r_fee[i]));
                 if (!eff_vsize && r_vsize[i]){
@@ -3930,6 +3937,8 @@ static int cmd_testmempoolaccept(const rj_val* params, rj_val** res, long* ec, c
             unsigned long vsz = (w + 3) / 4;
             rj_obj_set(e, "allowed", rj_bool(1));
             rj_obj_set(e, "vsize", rj_numf("%lu", vsz));
+            rj_obj_set(e, "vsize_adjusted", rj_numf("%lu", vsz));
+            rj_obj_set(e, "vsize_bip141", rj_numf("%lu", vsz));
             rj_val* fees = rj_obj();
             rj_obj_set(fees, "base", rj_numf("%llu.%08llu", fee/100000000ULL, fee%100000000ULL));
             /* effective-feerate/effective-includes describe package feerate,
@@ -4287,6 +4296,9 @@ static int cmd_getprivatebroadcastinfo(rj_val** res, long* ec, const char** em){
             rj_arr_push(peers, pe);
         }
         rj_obj_set(o, "peers", peers);
+        /* Core v32.1 (#35680): remaining broadcast attempts (matches PB_MAX_PEERS_PER_TX=24). */
+        { int rem = 24 - npeers; if (rem < 0) rem = 0;
+          rj_obj_set(o, "attempts_remaining", rj_numf("%d", rem)); }
         rj_arr_push(txs, o);
     }
     rj_val* out = rj_obj();

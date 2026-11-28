@@ -2725,18 +2725,13 @@ static int cmd_getrawtransaction(const rj_val* params, rj_val** res, long* ec, c
                 txw_t w;
                 if (!tx_walk(mraw, mraw + mlen, &w)){
                     *ec = -5; *em = "Mempool transaction could not be parsed"; return 0; }
-                /* An unconfirmed transaction has NO block, so Core emits no
-                 * blockhash, no confirmations and no time/blocktime -- and no
-                 * in_active_chain either, which is documented as "only
-                 * present with explicit blockhash argument". Filling any of
-                 * them in would assert a confirmation that has not happened.
-                 *
-                 * No `vsize_adjusted` either. This comment used to call it a
-                 * known omission, but that was the v31.99 development oracle
-                 * talking: v31.1's getrawtransaction has no such field
-                 * (checked in its rpc/ tree, 2026-09-18), so leaving it out
-                 * is parity, not a gap. */
-                *res = tx_to_json(mraw, &w, -1);
+                /* Core v32.1 (#32800): mempool getrawtransaction includes vsize_adjusted. */
+                rj_val* tj = tx_to_json(mraw, &w, -1);
+                if (tj){
+                    rj_val* vs = rj_obj_get(tj, "vsize");
+                    if (vs && vs->str) rj_obj_set(tj, "vsize_adjusted", rj_numf("%s", vs->str));
+                }
+                *res = tj;
                 return 1;
             }
             tip = refresh();     /* the tip may have moved during the yield: the block path's confirmations are counted from it */
@@ -4182,11 +4177,7 @@ typedef struct {
 } b9_dep;
 #define B9_ALWAYS_ACTIVE (-1LL)
 #define B9_NO_TIMEOUT    9223372036854775807LL
-static const b9_dep B9_MAIN_TAPROOT  = { "taproot",   2,  1619222400LL,     1628640000LL,  709632, 2016, 1815 };
-static const b9_dep B9_T4_TAPROOT    = { "taproot",   2,  B9_ALWAYS_ACTIVE, B9_NO_TIMEOUT, 0,      2016, 1512 };
-static const b9_dep B9_SIG_TAPROOT   = { "taproot",   2,  B9_ALWAYS_ACTIVE, B9_NO_TIMEOUT, 0,      2016, 1815 };
 static const b9_dep B9_REG_TESTDUMMY = { "testdummy", 28, 0,                B9_NO_TIMEOUT, 0,      144,  108  };
-static const b9_dep B9_REG_TAPROOT   = { "taproot",   2,  B9_ALWAYS_ACTIVE, B9_NO_TIMEOUT, 0,      144,  108  };
 
 enum { TS_DEFINED, TS_STARTED, TS_LOCKED_IN, TS_ACTIVE, TS_FAILED };
 static const char* ts_name(int s){ return s == TS_DEFINED ? "defined" : s == TS_STARTED ? "started" : s == TS_LOCKED_IN ? "locked_in" : s == TS_ACTIVE ? "active" : "failed"; }
@@ -4410,10 +4401,9 @@ static int cmd_getdeploymentinfo(const rj_val* params, rj_val** res, long* ec, c
     gdi_dep(dep, "bip65",  h_cltv,   tip);
     gdi_dep(dep, "csv",    h_csv,    tip);
     gdi_dep(dep, "segwit", h_segwit, tip);
-    if (regtest){ gdi_bip9(dep, g_b9_test_dummy_on ? &g_b9_test_dummy : &B9_REG_TESTDUMMY, tip); gdi_bip9(dep, &B9_REG_TAPROOT, tip); }
-    else if (!strcmp(g_chain_name, "testnet4")) gdi_bip9(dep, &B9_T4_TAPROOT, tip);
-    else if (!strcmp(g_chain_name, "signet"))   gdi_bip9(dep, &B9_SIG_TAPROOT, tip);
-    else                                        gdi_bip9(dep, &B9_MAIN_TAPROOT, tip);
+    /* Core v32.1 (#26201): taproot removed from deployments (unconditional in script_flags);
+     * regtest keeps testdummy. */
+    if (regtest) gdi_bip9(dep, g_b9_test_dummy_on ? &g_b9_test_dummy : &B9_REG_TESTDUMMY, tip);
     rj_obj_set(o, "deployments", dep);
     *res = o;
     return 1;

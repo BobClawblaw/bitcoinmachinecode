@@ -262,14 +262,14 @@ int main(void){
     ck("protocolversion 70016",  r && S(r,"protocolversion") && !strcmp(S(r,"protocolversion"), "70016"));
     /* 2026-11-04: the Core release the RPC surface matches, which clients gate
      * on (CLN's bcli refuses < 220000); our own version is in subversion */
-    ck("version 310100 (v31.1's RPC surface, not our own 0.0.1)", r && S(r,"version") && !strcmp(S(r,"version"), "310100"));
+    ck("version 320100 (v32.1's RPC surface, not our own 0.2.1)", r && S(r,"version") && !strcmp(S(r,"version"), "320100"));
     /* 2026-11-04: Core's shape, our agent as the comment -- LND reads its
      * backend's capabilities from a "/Satoshi:" prefix (btcd rpcclient) */
-    ck("subversion is Core's shape with ours as the comment", r && S(r,"subversion") && !strcmp(S(r,"subversion"), "/Satoshi:31.1.0(BitcoinMachineCode:0.2.0)/"));
+    ck("subversion is Core's shape with ours as the comment", r && S(r,"subversion") && !strcmp(S(r,"subversion"), "/Satoshi:32.1.0(BitcoinMachineCode:0.2.1)/"));
     rj_free(r);
-    rpc_node_set_user_agent("/BitcoinMachineCode:0.2.0(a; b)/");
+    rpc_node_set_user_agent("/BitcoinMachineCode:0.2.1(a; b)/");
     r = NULL; rc = rpc_node_dispatch("getnetworkinfo", NULL, &r, &ec, &em);
-    ck("...and -uacomment's comments follow ours, Core-style", r && S(r,"subversion") && !strcmp(S(r,"subversion"), "/Satoshi:31.1.0(BitcoinMachineCode:0.2.0; a; b)/"));
+    ck("...and -uacomment's comments follow ours, Core-style", r && S(r,"subversion") && !strcmp(S(r,"subversion"), "/Satoshi:32.1.0(BitcoinMachineCode:0.2.1; a; b)/"));
     rpc_node_set_user_agent("");
     /* 2026-09-10: which BUILD is answering. bmcmonitor could not tell a fixed
      * node from a broken one over RPC -- both reported this same subversion. */
@@ -1320,33 +1320,30 @@ int main(void){
                   rpc_node_dispatch("getmempoolentry", op, &got[q], &ec, &em); rj_free(op);
               }
               char what[200];
-              #define RBF_IS(q, want, label) do { \
-                  rj_val* b_ = got[q] ? rj_obj_get(got[q], "bip125-replaceable") : NULL; \
-                  snprintf(what, sizeof what, "%s: %s", path, label); \
-                  ck(what, b_ && b_->typ == RJ_BOOL && b_->str && b_->str[0] == ((want) ? '1' : '0')); } while (0)
-              RBF_IS(0, 1, "A signals itself -> bip125-replaceable true");
-              RBF_IS(1, 1, "B is final but its unconfirmed parent A signals -> true (inherited)");
-              RBF_IS(2, 0, "D's 0xfffffffe does not signal, no ancestors -> false");
-              RBF_IS(3, 0, "E is final and its ancestor D does not signal -> false");
-              RBF_IS(4, 0, "S is final, no ancestors -> false");
-              #undef RBF_IS
+              { int no_rbf = 1;
+                for (int q = 0; q < 6; q++)
+                    if (!got[q] || rj_obj_get(got[q], "bip125-replaceable")) no_rbf = 0;
+                snprintf(what, sizeof what, "%s: deprecated bip125-replaceable omitted by default (Core v32.1 #34911)", path);
+                ck(what, no_rbf); }
               { int keyorder = 1;
                 rj_val* e0 = got[0];
-                /* Core's order: ... depends, spentby, bip125-replaceable, unbroadcast */
-                if (!e0 || e0->nmembers < 3) keyorder = 0;
+                /* Core v32.1 order: ... depends, spentby, unbroadcast */
+                if (!e0 || e0->nmembers < 2) keyorder = 0;
                 else keyorder = !strcmp(e0->members[e0->nmembers-1].key, "unbroadcast")
-                             && !strcmp(e0->members[e0->nmembers-2].key, "bip125-replaceable")
-                             && !strcmp(e0->members[e0->nmembers-3].key, "spentby");
-                snprintf(what, sizeof what, "%s: bip125-replaceable sits between spentby and unbroadcast, as in Core", path);
+                             && !strcmp(e0->members[e0->nmembers-2].key, "spentby");
+                snprintf(what, sizeof what, "%s: unbroadcast immediately follows spentby (Core v32.1)", path);
                 ck(what, keyorder); }
-              { int none = 1;
+              { int both = 1;
                 for (int q = 0; q < 6; q++)
-                    if (!got[q] || rj_obj_get(got[q], "vsize_adjusted") || rj_obj_get(got[q], "vsize_bip141")) none = 0;
-                snprintf(what, sizeof what, "%s: no vsize_adjusted / vsize_bip141 (v31.99-only keys, absent from v31.1)", path);
-                ck(what, none); }
+                    if (!got[q] || !rj_obj_get(got[q], "vsize_adjusted") || !rj_obj_get(got[q], "vsize_bip141")) both = 0;
+                snprintf(what, sizeof what, "%s: emits vsize_adjusted and vsize_bip141 (Core v32.1 #32800)", path);
+                ck(what, both); }
               rj_val* s = got[4]; rj_val* s2 = got[5];
-              snprintf(what, sizeof what, "%s: S vsize is the ADJUSTED entry size, 400 (80 x 20 / 4), weight stays 328", path);
-              ck(what, s && S(s,"vsize") && !strcmp(S(s,"vsize"),"400") && S(s,"weight") && !strcmp(S(s,"weight"),"328"));
+              snprintf(what, sizeof what, "%s: S vsize/vsize_adjusted is 400 (80 x 20 / 4), vsize_bip141 is 82, weight stays 328", path);
+              ck(what, s && S(s,"vsize") && !strcmp(S(s,"vsize"),"400")
+                       && S(s,"vsize_adjusted") && !strcmp(S(s,"vsize_adjusted"),"400")
+                       && S(s,"vsize_bip141") && !strcmp(S(s,"vsize_bip141"),"82")
+                       && S(s,"weight") && !strcmp(S(s,"weight"),"328"));
               snprintf(what, sizeof what, "%s: S descendantsize sums the adjusted sizes, 400 + 82 = 482", path);
               ck(what, s && S(s,"descendantsize") && !strcmp(S(s,"descendantsize"),"482"));
               snprintf(what, sizeof what, "%s: S2 vsize 82, ancestorsize 400 + 82 = 482", path);

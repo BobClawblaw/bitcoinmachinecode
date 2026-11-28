@@ -83,7 +83,7 @@ int main(int argc, char** argv){
     if (!v){ free(buf); return 1; }
 
     rj_val* ver = rj_obj_get(v, "_core_version");
-    ck("the fixture records which Core it came from", ver && ver->str && strstr(ver->str, "v31.1"));
+    ck("the fixture records which Core it came from", ver && ver->str && strstr(ver->str, "v32.1"));
 
     /* Every captured method must carry a NON-EMPTY list, or the capture took
      * nothing and this file would pass by measuring air -- exactly how the
@@ -126,7 +126,7 @@ int main(int argc, char** argv){
       }
       ck("getmininginfo's fixture has the three fields once dismissed as "
          "bleeding-edge (they are in v31.1)", mi && miss == 0); }
-    { static const char* MP[] = {"limitclustercount","limitclustersize","optimal","fullrbf", NULL};
+    { static const char* MP[] = {"limitclustercount","limitclustersize","optimal", NULL};
       rj_val* mp = rj_obj_get(v, "getmempoolinfo");
       int miss = 0;
       for (int i = 0; MP[i]; i++){
@@ -135,7 +135,8 @@ int main(int argc, char** argv){
               if (mp->items[j]->str && !strcmp(mp->items[j]->str, MP[i])) found = 1;
           if (!found) miss++;
       }
-      ck("getmempoolinfo's fixture has the cluster fields (v31.1, not master)", mp && miss == 0); }
+      ck("getmempoolinfo's fixture has the cluster fields and drops deprecated fullrbf (v32.1)",
+         mp && miss == 0 && !fixture_has(v, "getmempoolinfo", "fullrbf")); }
     { rj_val* gb = rj_obj_get(v, "getblock");
       int has_cb = 0;
       if (gb) for (unsigned i = 0; i < gb->nitems; i++)
@@ -143,22 +144,19 @@ int main(int argc, char** argv){
       ck("getblock's captured set HAS coinbase_tx (the field an audit deleted "
          "on the premise Core has no such member)", has_cb); }
 
-    /* 2026-09-18: three answers the v31.99 oracle gave wrongly, each now held
-     * by the v31.1 capture. getmempoolentry HAS bip125-replaceable and has
-     * neither vsize_adjusted nor vsize_bip141; taproot IS a listed deployment
-     * (bip9), after testdummy on regtest; and getchainstates' cache fields are
-     * real v31.1 fields, so their absence here must stay a declared one. */
-    ck("getmempoolentry's fixture has bip125-replaceable (v31.1 has it)",
-       fixture_has(v, "getmempoolentry", "bip125-replaceable"));
+    /* Core v32.1 (#34911, #32800, #26201): getmempoolentry drops bip125-replaceable,
+     * emits vsize_adjusted and vsize_bip141; getdeploymentinfo drops buried taproot. */
+    ck("getmempoolentry's fixture drops deprecated bip125-replaceable (v32.1)",
+       rj_obj_get(v, "getmempoolentry") && !fixture_has(v, "getmempoolentry", "bip125-replaceable"));
     ck("getmempoolentry's fixture has chunkweight and fees.chunk",
        fixture_has(v, "getmempoolentry", "chunkweight") && fixture_has(v, "getmempoolentry.fees", "chunk"));
-    ck("getmempoolentry's fixture has NO vsize_adjusted / vsize_bip141 (v31.99-only)",
-       rj_obj_get(v, "getmempoolentry") && !fixture_has(v, "getmempoolentry", "vsize_adjusted") &&
-       !fixture_has(v, "getmempoolentry", "vsize_bip141"));
+    ck("getmempoolentry's fixture has vsize_adjusted and vsize_bip141 (v32.1 #32800)",
+       fixture_has(v, "getmempoolentry", "vsize_adjusted") &&
+       fixture_has(v, "getmempoolentry", "vsize_bip141"));
     { rj_val* d = rj_obj_get(v, "getdeploymentinfo.deployments");
-      ck("regtest deployments end testdummy, taproot -- in Core's order",
-         d && d->nitems >= 2 && d->items[d->nitems-2]->str && !strcmp(d->items[d->nitems-2]->str, "testdummy") &&
-         d->items[d->nitems-1]->str && !strcmp(d->items[d->nitems-1]->str, "taproot")); }
+      ck("regtest deployments end with testdummy and omit buried taproot (v32.1 #26201)",
+         d && d->nitems >= 1 && d->items[d->nitems-1]->str && !strcmp(d->items[d->nitems-1]->str, "testdummy") &&
+         !fixture_has(v, "getdeploymentinfo.deployments", "taproot")); }
     ck("getchainstates' chainstate has both cache fields in v31.1",
        fixture_has(v, "getchainstates.chainstates[0]", "coins_db_cache_bytes") &&
        fixture_has(v, "getchainstates.chainstates[0]", "coins_tip_cache_bytes"));

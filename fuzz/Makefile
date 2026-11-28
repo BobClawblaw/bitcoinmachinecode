@@ -61,8 +61,8 @@ else
   LDFLAGS_EXTRA := -lm -lpthread
 endif
 
-# Bitcoin Core v31.1 build tree for in-process differential fuzzing
-CORE_SRC   ?= /storage/bitcoin-core-v31.1/source
+# Bitcoin Core v32.1 build tree for in-process differential fuzzing
+CORE_SRC   ?= /storage/bitcoin-core-v32.1/source
 CORE_BUILD ?= $(CORE_SRC)/build
 CORE_LIBS  := $(CORE_BUILD)/lib/libbitcoin_consensus.a \
               $(CORE_BUILD)/lib/libbitcoin_common.a \
