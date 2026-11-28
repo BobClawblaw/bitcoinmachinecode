@@ -11,6 +11,7 @@
  *   - forged / bit-flipped tag rejection
  */
 #include <bip324.h>
+#include <chainparams.h>
 #include <key.h>
 
 #include <cstddef>
@@ -18,8 +19,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <span>
+#include <string>
 #include <vector>
+
+const std::function<std::string(const char*)> G_TRANSLATION_FUN = nullptr;
 
 extern "C" {
 #include "crypto_bip324.h"
@@ -31,6 +36,7 @@ static void ensure_ecc() {
     if (!g_ecc_inited) {
         static ECC_Context ctx;
         (void)ctx;
+        SelectParams(ChainType::MAIN);
         g_ecc_inited = true;
     }
 }

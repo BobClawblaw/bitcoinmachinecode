@@ -72,7 +72,7 @@ CORE_LIBS  := $(CORE_BUILD)/lib/libbitcoin_consensus.a \
               $(CORE_BUILD)/lib/libbitcoin_consensus.a \
               $(CORE_BUILD)/lib/libbitcoin_util.a \
               $(CORE_BUILD)/lib/libbitcoin_clientversion.a
-CORE_NODE_LIBS := $(CORE_BUILD)/lib/libbitcoin_node.a $(CORE_LIBS) $(CORE_BUILD)/lib/libbitcoin_common.a $(CORE_BUILD)/lib/libbitcoin_crypto.a $(CORE_BUILD)/lib/libbitcoin_util.a $(CORE_BUILD)/lib/libbitcoin_clientversion.a
+CORE_NODE_LIBS := $(CORE_BUILD)/lib/libbitcoin_node.a $(CORE_LIBS) $(CORE_BUILD)/lib/libbitcoin_common.a $(CORE_BUILD)/lib/libbitcoin_crypto.a $(CORE_BUILD)/lib/libbitcoin_util.a $(CORE_BUILD)/lib/libbitcoin_clientversion.a $(CORE_BUILD)/src/univalue/libunivalue.a
 
 TARGETS := fuzz_tx_asm fuzz_script_asm fuzz_cons_asm fuzz_miniscript fuzz_wallet_addr fuzz_rpc_json
 
