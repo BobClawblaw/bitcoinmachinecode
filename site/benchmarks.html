@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Benchmarks &amp; QA Gate — Bitcoin Machine Code (bmc)</title>
-  <meta name="description" content="Head-to-head mainnet IBD, secp256k1 micro-benchmarks, RPC latency, and 483-command static &amp; dynamic QA gate results comparing bmc against Bitcoin Core v31.1.">
+  <meta name="description" content="Head-to-head mainnet IBD, secp256k1 micro-benchmarks, RPC latency, disk &amp; memory footprint, and 483-command static &amp; dynamic QA gate results comparing bmc against Bitcoin Core v31.1.">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Benchmarks &amp; QA Gate — Bitcoin Machine Code (bmc)">
-  <meta property="og:description" content="3h 17m 55s mainnet IBD + all indexes vs Core v31.1 9h 50m 04s (3.0x faster), 20.2 us ECDSA / 22.3 us Schnorr, and 483-command verification gate.">
+  <meta property="og:description" content="3h 17m 55s mainnet IBD + all indexes vs Core v31.1 9h 50m 04s (3.0x faster), 20.2 us ECDSA / 22.3 us Schnorr, disk/memory tradeoffs, and 483-command verification gate.">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/benchmarks.html">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -45,6 +45,7 @@
     <a class="nav-link nav-sub" href="#ibd-bench">Mainnet IBD vs Core v31.1</a>
     <a class="nav-link nav-sub" href="#crypto-bench">secp256k1 Micro-Benchmarks</a>
     <a class="nav-link nav-sub" href="#rpc-bench">RPC Serving &amp; Concurrency</a>
+    <a class="nav-link nav-sub" href="#footprint-bench">Disk &amp; Memory Footprint</a>
     <a class="nav-link nav-sub" href="#qa-gate">483-Command QA &amp; Static Gate</a>
   </nav>
 
@@ -55,6 +56,11 @@
         Head-to-head measurements against Bitcoin Core v31.1 on identical hardware (Ryzen 9 9950X3D, 16 cores, 123 GiB RAM, NVMe,
         <code>dbcache=8192</code>, <code>txindex</code> + <code>coinstatsindex</code> + <code>blockfilterindex</code>) plus the full 483-command static &amp; dynamic QA gate.
       </p>
+
+      <div class="bench-legend" role="note" aria-label="Table highlight key">
+        <span class="legend-swatch"><span class="swatch-box swatch-win"></span> <strong>Highlighted green (&check;)</strong> = Superior metric in row (lower time, CPU, latency, memory, or disk)</span>
+        <span class="legend-swatch"><span class="swatch-box swatch-tie"></span> <strong>Highlighted blue</strong> = Exact parity / tie</span>
+      </div>
 
       <h2 id="ibd-bench">1. Mainnet Initial Block Download (Genesis to All Indexes at Tip)</h2>
       <p>
@@ -90,23 +96,24 @@
         <table>
           <thead>
             <tr>
-              <th>Milestone</th>
+              <th>Milestone (Lower is Better)</th>
               <th class="num">Core v31.1 #7</th>
               <th class="num">bmc Run 41</th>
               <th class="num">bmc Run 46 (Release)</th>
-              <th class="num">bmc 46 / Core #7</th>
+              <th>Winner &amp; Margin</th>
             </tr>
           </thead>
           <tbody>
-            <tr><td>Headers &rarr; Block 1</td><td class="num">0:45</td><td class="num">0:48</td><td class="num"><strong>0:34</strong></td><td class="num">0.76&times;</td></tr>
-            <tr><td>Height 100,000</td><td class="num">2:06</td><td class="num">1:35</td><td class="num"><strong>1:22</strong></td><td class="num">0.65&times;</td></tr>
-            <tr><td>Height 300,000</td><td class="num">15:30</td><td class="num">6:57</td><td class="num"><strong>6:35</strong></td><td class="num">0.43&times;</td></tr>
-            <tr><td>Height 500,000</td><td class="num">1:43:30</td><td class="num">44:25</td><td class="num"><strong>40:49</strong></td><td class="num">0.39&times;</td></tr>
-            <tr><td>Height 800,000</td><td class="num">5:54:00</td><td class="num">2:15:53</td><td class="num"><strong>2:03:21</strong></td><td class="num">0.35&times;</td></tr>
-            <tr><td>Height 900,000</td><td class="num">8:13:37</td><td class="num">3:10:02</td><td class="num"><strong>2:44:26</strong></td><td class="num">0.33&times;</td></tr>
-            <tr><td><strong>All indexes at tip</strong></td><td class="num"><strong>9:50:04</strong></td><td class="num"><strong>3:48:22</strong></td><td class="num"><strong>3:17:55</strong></td><td class="num"><strong>0.34&times; (3.0&times; faster)</strong></td></tr>
-            <tr><td>Total CPU consumed</td><td class="num">13h 15m</td><td class="num">7h 39m</td><td class="num"><strong>7h 13m</strong></td><td class="num">0.54&times;</td></tr>
-            <tr><td>Heap peak / mean</td><td class="num">12.0 / 10.0 GB</td><td class="num">&mdash;</td><td class="num"><strong>13.3 / 8.2 GB</strong></td><td class="num">parity</td></tr>
+            <tr><td>Headers &rarr; Block 1</td><td class="num">0:45</td><td class="num">0:48</td><td class="num cell-win">0:34</td><td><span class="badge b-pass">bmc 46</span> 1.32&times; faster</td></tr>
+            <tr><td>Height 100,000</td><td class="num">2:06</td><td class="num">1:35</td><td class="num cell-win">1:22</td><td><span class="badge b-pass">bmc 46</span> 1.54&times; faster</td></tr>
+            <tr><td>Height 300,000</td><td class="num">15:30</td><td class="num">6:57</td><td class="num cell-win">6:35</td><td><span class="badge b-pass">bmc 46</span> 2.35&times; faster</td></tr>
+            <tr><td>Height 500,000</td><td class="num">1:43:30</td><td class="num">44:25</td><td class="num cell-win">40:49</td><td><span class="badge b-pass">bmc 46</span> 2.54&times; faster</td></tr>
+            <tr><td>Height 800,000</td><td class="num">5:54:00</td><td class="num">2:15:53</td><td class="num cell-win">2:03:21</td><td><span class="badge b-pass">bmc 46</span> 2.87&times; faster</td></tr>
+            <tr><td>Height 900,000</td><td class="num">8:13:37</td><td class="num">3:10:02</td><td class="num cell-win">2:44:26</td><td><span class="badge b-pass">bmc 46</span> 3.00&times; faster</td></tr>
+            <tr><td><strong>All indexes at tip</strong></td><td class="num"><strong>9:50:04</strong></td><td class="num"><strong>3:48:22</strong></td><td class="num cell-win">3:17:55</td><td><span class="badge b-pass">bmc 46</span> <strong>3.0&times; faster</strong></td></tr>
+            <tr><td>Total CPU consumed</td><td class="num">13h 15m</td><td class="num">7h 39m</td><td class="num cell-win">7h 13m</td><td><span class="badge b-pass">bmc 46</span> 1.84&times; less CPU</td></tr>
+            <tr><td>Heap peak</td><td class="num cell-win">12.0 GB</td><td class="num">&mdash;</td><td class="num">13.3 GB</td><td><span class="badge b-info">Core #7</span> 1.11&times; lower peak</td></tr>
+            <tr><td>Heap mean</td><td class="num">10.0 GB</td><td class="num">&mdash;</td><td class="num cell-win">8.2 GB</td><td><span class="badge b-pass">bmc 46</span> 1.22&times; lower mean</td></tr>
           </tbody>
         </table>
       </div>
@@ -114,39 +121,84 @@
       <h2 id="crypto-bench">2. Per-Core secp256k1 Verification Benchmarks</h2>
       <p>
         Hand-written x86-64 secp256k1 assembly (safegcd modular inversion, addition-chain square roots, GLV wNAF scalar multiplication)
-        matches <code>libsecp256k1</code> on a single core:
+        measured on one pinned core against Core's own <code>libsecp256k1</code>:
       </p>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Primitive</th><th class="num">bmc (x86-64 asm)</th><th class="num">libsecp256k1 (Core)</th><th>Verification Oracle</th></tr>
+            <tr>
+              <th>Primitive (Lower is Better)</th>
+              <th class="num">bmc (x86-64 asm)</th>
+              <th class="num">libsecp256k1 (Core)</th>
+              <th>Winner &amp; Margin</th>
+              <th>Verification Oracle</th>
+            </tr>
           </thead>
           <tbody>
-            <tr><td>ECDSA verify (1 core)</td><td class="num"><strong>20.2 &micro;s</strong></td><td class="num">21.0 &micro;s</td><td>Core vectors + randomized differential</td></tr>
-            <tr><td>BIP340 Schnorr verify (1 core)</td><td class="num"><strong>22.3 &micro;s</strong></td><td class="num">22.0 &micro;s</td><td>BIP340 vectors + frozen ref + randomized differential</td></tr>
+            <tr><td>ECDSA verify (1 core)</td><td class="num cell-win">20.2 &micro;s</td><td class="num">21.0 &micro;s</td><td><span class="badge b-pass">bmc</span> 1.04&times; faster</td><td>Core vectors + randomized differential</td></tr>
+            <tr><td>BIP340 Schnorr verify (1 core)</td><td class="num">22.3 &micro;s</td><td class="num cell-win">22.0 &micro;s</td><td><span class="badge b-info">Core</span> 1.01&times; faster</td><td>BIP340 vectors + frozen ref + differential</td></tr>
+            <tr><td>Scalar inverse (<code>sc_inv_var</code>)</td><td class="num cell-win">0.67 &micro;s</td><td class="num">0.68 &micro;s</td><td><span class="badge b-pass">bmc</span> 1.01&times; faster</td><td>Bernstein&ndash;Yang safegcd</td></tr>
+            <tr><td>Field multiply (latency)</td><td class="num cell-win">8.7 ns</td><td class="num">9.3 ns</td><td><span class="badge b-pass">bmc</span> 1.07&times; faster</td><td><code>tests/bench_fe</code></td></tr>
+            <tr><td>Mixed point add</td><td class="num cell-win">96 ns</td><td class="num">105 ns</td><td><span class="badge b-pass">bmc</span> 1.09&times; faster</td><td><code>tests/bench_point</code></td></tr>
           </tbody>
         </table>
       </div>
 
       <h2 id="rpc-bench">3. Post-Sync RPC Serving &amp; Concurrency</h2>
-      <p>Best-of-5 loopback RPC latency at matched mainnet height (fixed-workload rows independent of mempool size):</p>
+      <p>
+        Best-of-5 loopback RPC latency at matched mainnet height (fixed-workload rows independent of mempool size, plus 32-client concurrency benchmarks from <code>docs/PERFORMANCE.md</code>):
+      </p>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>RPC Call</th><th class="num">bmc</th><th class="num">Core v31.1</th><th>Comparison</th></tr>
+            <tr>
+              <th>RPC Call (Lower is Better)</th>
+              <th class="num">bmc</th>
+              <th class="num">Core v31.1</th>
+              <th>Winner &amp; Margin</th>
+            </tr>
           </thead>
           <tbody>
-            <tr><td><code>getblock 900000 1</code></td><td class="num"><strong>3 ms</strong></td><td class="num">5 ms</td><td>1.7&times; faster</td></tr>
-            <tr><td><code>getblock 900000 2</code></td><td class="num"><strong>31 ms</strong></td><td class="num">53 ms</td><td>1.7&times; faster</td></tr>
-            <tr><td><code>gettxoutsetinfo muhash</code></td><td class="num">4 ms</td><td class="num">4 ms</td><td>Parity</td></tr>
-            <tr><td><code>getchaintips</code></td><td class="num"><strong>2 ms</strong></td><td class="num">97 ms</td><td>48&times; faster</td></tr>
-            <tr><td>32 concurrent <code>getpeerinfo</code></td><td class="num"><strong>8 ms</strong></td><td class="num">10 ms</td><td>Lock-free FAST lane</td></tr>
-            <tr><td>32 concurrent <code>getblockchaininfo</code></td><td class="num"><strong>7 ms</strong></td><td class="num">8 ms</td><td>Lock-free FAST lane</td></tr>
+            <tr><td><code>getblock 900000 1</code></td><td class="num cell-win">3 ms</td><td class="num">5 ms</td><td><span class="badge b-pass">bmc</span> 1.7&times; faster</td></tr>
+            <tr><td><code>getblock 900000 2</code></td><td class="num cell-win">31 ms</td><td class="num">53 ms</td><td><span class="badge b-pass">bmc</span> 1.7&times; faster</td></tr>
+            <tr><td><code>gettxoutsetinfo muhash</code></td><td class="num cell-tie">4 ms</td><td class="num cell-tie">4 ms</td><td><span class="badge b-med">Tie</span> Exact parity</td></tr>
+            <tr><td><code>getchaintips</code></td><td class="num cell-win">2 ms</td><td class="num">97 ms</td><td><span class="badge b-pass">bmc</span> 48&times; faster</td></tr>
+            <tr><td>32 concurrent <code>getpeerinfo</code></td><td class="num cell-win">8 ms</td><td class="num">10 ms</td><td><span class="badge b-pass">bmc</span> 1.25&times; faster (FAST lane)</td></tr>
+            <tr><td>32 concurrent <code>getblockchaininfo</code></td><td class="num cell-win">7 ms</td><td class="num">8 ms</td><td><span class="badge b-pass">bmc</span> 1.14&times; faster (FAST lane)</td></tr>
+            <tr><td>32 concurrent <code>getmempoolinfo</code> (pre-memoize)</td><td class="num">55 ms</td><td class="num cell-win">22 ms</td><td><span class="badge b-info">Core</span> 2.5&times; faster (O(1) counters)</td></tr>
           </tbody>
         </table>
       </div>
 
-      <h2 id="qa-gate">4. Static Audits &amp; 483-Command QA Gate</h2>
+      <h2 id="footprint-bench">4. Disk &amp; Memory Footprint Tradeoffs</h2>
+      <p>
+        Speed vs. resource efficiency: <code>bmc</code> achieves a much smaller <code>txindex</code> and faster IBD, while Bitcoin Core maintains a significantly leaner overall disk and peak-PSS memory footprint.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Resource Component (Lower is Better)</th>
+              <th class="num">bmc</th>
+              <th class="num">Core v31.1</th>
+              <th>Winner &amp; Reason</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>Blocks archive (<code>blk*.dat</code>)</td><td class="num cell-tie">716.6 GB</td><td class="num cell-tie">716.6 GB</td><td><span class="badge b-med">Tie</span> Identical block payload (monotonic in bmc)</td></tr>
+            <tr><td><code>txindex</code></td><td class="num cell-win">26.9 GB</td><td class="num">68.8 GB</td><td><span class="badge b-pass">bmc</span> 2.6&times; smaller (sorted runs vs LevelDB)</td></tr>
+            <tr><td><code>blockfilterindex</code></td><td class="num cell-win">12.2 GB</td><td class="num">12.3 GB</td><td><span class="badge b-pass">bmc</span> Near parity (-0.1 GB)</td></tr>
+            <tr><td>Undo data (<code>rev*.dat</code>)</td><td class="num">246.6 GB</td><td class="num cell-win">100.0 GB</td><td><span class="badge b-info">Core</span> 2.5&times; smaller (bmc keeps full scripts for <code>addrindex</code>)</td></tr>
+            <tr><td><code>coinstatsindex</code></td><td class="num">1.8 GB</td><td class="num cell-win">0.2 GB</td><td><span class="badge b-info">Core</span> 9.0&times; smaller</td></tr>
+            <tr><td>UTXO set on disk</td><td class="num">12.8 GB</td><td class="num cell-win">10.6 GB</td><td><span class="badge b-info">Core</span> 1.2&times; smaller (LevelDB vs LSM runs)</td></tr>
+            <tr><td><strong>Total datadir (all enabled indexes)</strong></td><td class="num">1,312.4 GB</td><td class="num cell-win">917.7 GB</td><td><span class="badge b-info">Core</span> 30% smaller (bmc includes 295 GB <code>addrindex</code>+<code>txospender</code>)</td></tr>
+            <tr><td>Post-sync steady-state RSS</td><td class="num">7.0 GB</td><td class="num cell-win">6.7 GB</td><td><span class="badge b-info">Core</span> 4% lower (2 procs vs 3 procs)</td></tr>
+            <tr><td>IBD peak PSS (<code>mmap</code> default)</td><td class="num">56.3 GB</td><td class="num cell-win">~9&ndash;10 GB</td><td><span class="badge b-info">Core</span> ~5.6&times; lower (<code>pread</code>+<code>dropappends</code> cuts bmc to 22.1 GB)</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="qa-gate">5. Static Audits &amp; 483-Command QA Gate</h2>
       <p>
         Every merge to <code>main</code> must pass the full static &amp; dynamic gate on both Linux x86-64 (<code>make -C asm test</code>)
         and macOS Apple Silicon (<code>port/osx/run_tests.sh</code>), audited by <code>make gate-log-check</code>:

@@ -415,6 +415,62 @@ tr:last-child td { border-bottom: none; }
 tbody tr:hover { background: rgba(127, 127, 127, 0.05); }
 .num { font-family: var(--font-mono); text-align: right; white-space: nowrap; }
 
+/* Benchmark Winner / Tie Highlighting */
+td.cell-win {
+  background: var(--green-soft);
+  color: var(--green);
+  font-weight: 700;
+  box-shadow: inset 3px 0 0 var(--green);
+}
+td.cell-win::before {
+  content: "✓ ";
+  font-weight: 800;
+  opacity: 0.9;
+}
+td.cell-tie {
+  background: rgba(88, 166, 255, 0.10);
+  color: var(--accent-2);
+  font-weight: 600;
+}
+[data-theme="light"] td.cell-tie {
+  background: rgba(37, 99, 235, 0.08);
+}
+.bench-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  margin: 14px 0 22px;
+  padding: 10px 14px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.legend-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.swatch-box {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+}
+.swatch-win {
+  background: var(--green-soft);
+  border-left: 3px solid var(--green);
+  border-top: 1px solid rgba(63, 185, 80, 0.35);
+  border-right: 1px solid rgba(63, 185, 80, 0.35);
+  border-bottom: 1px solid rgba(63, 185, 80, 0.35);
+}
+.swatch-tie {
+  background: rgba(88, 166, 255, 0.14);
+  border: 1px solid rgba(88, 166, 255, 0.45);
+}
+
 /* Filter Bar */
 .filter-bar {
   display: flex;
