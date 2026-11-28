@@ -200,7 +200,7 @@ jobs:
           fi
           PRE_FLAG=""
           case "$TAG" in
-            v0.*|*-alpha*|*-beta*|*-rc*) PRE_FLAG="--prerelease" ;;
+            *-alpha*|*-beta*|*-rc*) PRE_FLAG="--prerelease" ;;
           esac
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/bmc-*.tar.gz release-assets/bmc-*.zip release-assets/SHA256SUMS.txt --clobber
