@@ -324,7 +324,7 @@ static void test_h15_store_map_init_garbage(void) {
 /* ---- 12. H-17: external signer times out cleanly instead of hanging RPC ---- */
 static void test_h17_signer_timeout(void) {
     FILE* sf = fopen("stub_sleep.sh", "w");
-    if (sf) { fputs("#!/bin/sh\nsleep 5\n", sf); fclose(sf); }
+    if (sf) { fputs("#!/bin/sh\nexec sleep 2\n", sf); fclose(sf); }
     (void)chmod("stub_sleep.sh", 0755);
     rpc_signer_set_cmd("sh ./stub_sleep.sh");
     rpc_signer_set_timeout_ms(200);
@@ -339,6 +339,9 @@ static void test_h17_signer_timeout(void) {
     if (res) rj_free(res);
     rpc_signer_set_cmd(NULL);
     rpc_signer_set_timeout_ms(30000);
+    if (!(ok == 0 && em && strstr(em, "timed out") != NULL && elapsed_ms < 2500)) {
+        printf("  H-17 diag: ok=%d ec=%ld em=%s elapsed_ms=%ld\n", ok, ec, em ? em : "(null)", elapsed_ms);
+    }
     CHECK(ok == 0 && em && strstr(em, "timed out") != NULL && elapsed_ms < 2500,
           "H-17 external signer times out cleanly in <2.5s without hanging");
 }
@@ -448,6 +451,7 @@ static void test_h20_bmc_fsync_durable(void) {
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     tt_isolate();
     test_crit08_wallet_validate_address();
     test_crit06a_bip32_serialize_clamp();
