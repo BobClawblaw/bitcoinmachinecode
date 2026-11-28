@@ -265,11 +265,11 @@ int main(void){
     ck("version 310100 (v31.1's RPC surface, not our own 0.0.1)", r && S(r,"version") && !strcmp(S(r,"version"), "310100"));
     /* 2026-11-04: Core's shape, our agent as the comment -- LND reads its
      * backend's capabilities from a "/Satoshi:" prefix (btcd rpcclient) */
-    ck("subversion is Core's shape with ours as the comment", r && S(r,"subversion") && !strcmp(S(r,"subversion"), "/Satoshi:31.1.0(BitcoinMachineCode:0.0.1)/"));
+    ck("subversion is Core's shape with ours as the comment", r && S(r,"subversion") && !strcmp(S(r,"subversion"), "/Satoshi:31.1.0(BitcoinMachineCode:0.1.0)/"));
     rj_free(r);
-    rpc_node_set_user_agent("/BitcoinMachineCode:0.0.1(a; b)/");
+    rpc_node_set_user_agent("/BitcoinMachineCode:0.1.0(a; b)/");
     r = NULL; rc = rpc_node_dispatch("getnetworkinfo", NULL, &r, &ec, &em);
-    ck("...and -uacomment's comments follow ours, Core-style", r && S(r,"subversion") && !strcmp(S(r,"subversion"), "/Satoshi:31.1.0(BitcoinMachineCode:0.0.1; a; b)/"));
+    ck("...and -uacomment's comments follow ours, Core-style", r && S(r,"subversion") && !strcmp(S(r,"subversion"), "/Satoshi:31.1.0(BitcoinMachineCode:0.1.0; a; b)/"));
     rpc_node_set_user_agent("");
     /* 2026-09-10: which BUILD is answering. bmcmonitor could not tell a fixed
      * node from a broken one over RPC -- both reported this same subversion. */

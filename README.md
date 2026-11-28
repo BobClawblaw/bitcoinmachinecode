@@ -582,7 +582,7 @@ log echoes the resolved values.
   `docs/CORE_DIVERGENCES.md`); `getzmqnotifications` lists the endpoints.
   Subscribers that observe a sequence gap resynchronise via RPC, as with
   Core.
-- Wire identity: user agent `/BitcoinMachineCode:0.0.1/`, protocol version
+- Wire identity: user agent `/BitcoinMachineCode:0.1.0/`, protocol version
   70016, defined once in `asm/version.inc`.
 
 ## Differences from Bitcoin Core

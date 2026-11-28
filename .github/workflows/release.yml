@@ -1,0 +1,210 @@
+name: Build & Publish Tagged Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag name to build and publish (e.g. v0.1.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-x86_64:
+    name: Build Linux x86-64 Release Tarball
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y nasm gcc g++ make python3
+
+      - name: Run static auditors
+        run: |
+          python3 scripts/gen_consensus_inc.py --check
+          python3 scripts/arm64_abi_audit.py --check
+          python3 scripts/abi_stack_audit.py --asmdir asm --external-only --check
+          python3 scripts/abi_callee_saved_audit.py --asmdir asm --check
+
+      - name: Build Linux x86-64 runtime & CLI binaries
+        run: |
+          make -C asm runtime daemon/bmc_wallet_cli
+          make -C asm tests/test_rpc_node tests/test_audit_2026_11_27
+          ./asm/tests/test_rpc_node
+          ./asm/tests/test_audit_2026_11_27
+
+      - name: Package Linux x86-64 tarball
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          PKG="bmc-${TAG}-linux-x86_64"
+          mkdir -p "dist/${PKG}/bin"
+          cp asm/daemon/bmcbitcoind asm/daemon/bmc_cli asm/daemon/bmc_wallet_cli "dist/${PKG}/bin/"
+          for h in $(make -C asm --no-print-directory print-runtime-helpers); do
+            cp "asm/daemon/${h}" "dist/${PKG}/bin/"
+          done
+          cp config/bitcoin.sample.conf README.md LICENSE "dist/${PKG}/"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          ls -lh "dist/${PKG}.tar.gz"
+
+      - name: Upload Linux tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: dist/bmc-*-linux-x86_64.tar.gz
+
+  build-macos-arm64:
+    name: Build macOS Apple Silicon (ARM64) Release Tarball
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run AArch64 static auditors
+        run: |
+          python3 scripts/gen_consensus_inc.py --check
+          python3 scripts/arm64_abi_audit.py --check
+
+      - name: Build macOS ARM64 hardened daemon, tools & wallet CLI
+        run: |
+          bash port/osx/build_daemon.sh
+          bash port/osx/build_tools.sh
+          bash port/osx/build_wallet_cli.sh
+          bash port/osx/run_tests.sh --no-build test_rpc_node test_audit_2026_11_27
+
+      - name: Package macOS ARM64 tarball
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          PKG="bmc-${TAG}-macos-arm64"
+          mkdir -p "dist/${PKG}/bin"
+          cp port/osx/daemon_out/bmcbitcoind port/osx/daemon_out/bmc_wallet_cli "dist/${PKG}/bin/"
+          for b in asm/daemon/bmc_*; do
+            [ -f "$b" ] && [ -x "$b" ] && cp "$b" "dist/${PKG}/bin/"
+          done
+          cp config/bitcoin.sample.conf README.md LICENSE "dist/${PKG}/"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          ls -lh "dist/${PKG}.tar.gz"
+
+      - name: Upload macOS tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: dist/bmc-*-macos-arm64.tar.gz
+
+  build-windows-x86_64:
+    name: Build Windows x86-64 Release Zip
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install NASM (LLVM + Windows SDK preinstalled on runner)
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          if (-not (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            choco install llvm -y --no-progress
+          }
+          echo "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          echo "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build Windows x86-64 runtime, CLI & verification tests
+        shell: pwsh
+        run: |
+          python port/win/build.py `
+            daemon:bmcbitcoind `
+            daemon:bmc_cli `
+            daemon:bmc_wallet_cli `
+            daemon:bmc_build_tx_index `
+            daemon:bmc_build_txospender_index `
+            daemon:bmc_build_addr_hist `
+            daemon:bmc_build_coinstats_hist `
+            daemon:bmc_merge_index_runs `
+            test:test_rpc_node `
+            test:test_audit_2026_11_27
+          .\port\win\out\bin\test_rpc_node.exe
+          .\port\win\out\bin\test_audit_2026_11_27.exe
+
+      - name: Package Windows x86-64 zip
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          $PKG = "bmc-$($env:TAG)-windows-x86_64"
+          $DIR = "dist\$PKG"
+          New-Item -ItemType Directory -Force -Path "$DIR\bin" | Out-Null
+          $BINS = @(
+            "bmcbitcoind.exe",
+            "bmc_cli.exe",
+            "bmc_wallet_cli.exe",
+            "bmc_build_tx_index.exe",
+            "bmc_build_txospender_index.exe",
+            "bmc_build_addr_hist.exe",
+            "bmc_build_coinstats_hist.exe",
+            "bmc_merge_index_runs.exe"
+          )
+          foreach ($b in $BINS) {
+            Copy-Item "port\win\out\bin\$b" "$DIR\bin\" -Force
+          }
+          Copy-Item "config\bitcoin.sample.conf", "README.md", "LICENSE" "$DIR\" -Force
+          Compress-Archive -Path $DIR -DestinationPath "dist\$PKG.zip" -Force
+          Get-Item "dist\$PKG.zip" | Format-Table Name, Length
+
+      - name: Upload Windows zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: dist/bmc-*-windows-x86_64.zip
+
+  publish-release:
+    name: Publish GitHub Release & SHA256SUMS
+    needs: [build-linux-x86_64, build-macos-arm64, build-windows-x86_64]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum bmc-*.tar.gz bmc-*.zip | tee SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          NOTES_ARGS="--generate-notes"
+          if [ -f "docs/releases/${TAG}.md" ]; then
+            NOTES_ARGS="--notes-file docs/releases/${TAG}.md"
+          fi
+          PRE_FLAG=""
+          case "$TAG" in
+            v0.*|*-alpha*|*-beta*|*-rc*) PRE_FLAG="--prerelease" ;;
+          esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/bmc-*.tar.gz release-assets/bmc-*.zip release-assets/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" \
+              release-assets/bmc-*.tar.gz release-assets/bmc-*.zip release-assets/SHA256SUMS.txt \
+              --title "Bitcoin Machine Code ${TAG}" \
+              $PRE_FLAG $NOTES_ARGS
+          fi

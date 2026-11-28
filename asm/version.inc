@@ -22,8 +22,8 @@
 
 ; ---- application version (semantic) ----------------------------------------
 %define NODE_VERSION_MAJOR 0
-%define NODE_VERSION_MINOR 0
-%define NODE_VERSION_PATCH 1
+%define NODE_VERSION_MINOR 1
+%define NODE_VERSION_PATCH 0
 
 ; ---- Bitcoin wire protocol version (do not bump casually: it is a wire
 ;      contract, not the app version). 70016 == Bitcoin Core 0.19-era wire. ---
