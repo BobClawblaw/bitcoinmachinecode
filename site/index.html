@@ -43,6 +43,7 @@
     <a class="nav-link" href="consensus-parity.html">Consensus &amp; Core Parity</a>
     <a class="nav-link" href="operations.html">Operations, P2P &amp; RPC</a>
     <a class="nav-link" href="benchmarks.html">Benchmarks &amp; QA Gate</a>
+    <a class="nav-link" href="fuzzing.html">Continuous Fuzzing</a>
     <a class="nav-link" href="security-audit.html">Security &amp; 2026-11-27 Audit</a>
     <a class="nav-link" href="assessment.html">Full Technical Assessment</a>
 
@@ -71,6 +72,7 @@
           <a class="btn-secondary" href="assessment.html">Full Technical Assessment</a>
           <a class="btn-secondary" href="security-audit.html">2026-11-27 Audit Report</a>
           <a class="btn-secondary" href="benchmarks.html">Core v31.1 Benchmarks</a>
+          <a class="btn-secondary" href="fuzzing.html">Continuous Fuzzing</a>
           <a class="btn-secondary" href="architecture.html">Architecture Deep Dive</a>
         </div>
       </section>
@@ -331,8 +333,8 @@ WantedBy=multi-user.target</code></pre>
           </thead>
           <tbody>
             <tr><td><code>docs/releases/v0.1.0.md</code></td><td>Official <code>v0.1.0</code> release notes, platform download matrix, and verification instructions</td></tr>
-            <tr><td><code>docs/audits/FUZZING_ATTESTATION.md</code></td><td>Dated cumulative fuzzing ledger (7.56B+ executions, 768.8M+ in-process Core v31.1 differential script checks, 0 mismatches)</td></tr>
-            <tr><td><code>fuzz/README.md</code></td><td>Guard-paged assembly fuzzers, ASan/UBSan C fuzzers, in-process Core v31.1 differential fuzzer (2.06M exec/s), atomic <code>fuzz_stats.json</code> ledger, and 24/7 systemd service</td></tr>
+            <tr><td><code>docs/audits/FUZZING_ATTESTATION.md</code></td><td>Dated cumulative fuzzing ledger (9.17B+ executions, 768.8M+ in-process Core v31.1 differential script checks, 0 mismatches; <a href="fuzzing.html">web edition</a>)</td></tr>
+            <tr><td><code>fuzz/README.md</code></td><td>Guard-paged assembly fuzzers, ASan/UBSan C fuzzers, in-process Core v31.1 differential fuzzer (2.14M exec/s), atomic <code>fuzz_stats.json</code> ledger, and 24/7 systemd service</td></tr>
             <tr><td><code>docs/reports/PROJECT_ASSESSMENT_2026-11-27.md</code></td><td>Full honest technical assessment vs Bitcoin Core v31.1, codebase health, barriers to legitimacy &amp; viability roadmap (<a href="assessment.html">web edition</a>)</td></tr>
             <tr><td><code>docs/audits/REMEDIATION_REPORT_2026-11-27.md</code></td><td>Complete release-ready remediation report for the 2026-11-27 full code audit (Wave 1 + Wave 2)</td></tr>
             <tr><td><code>docs/audits/CODE_AUDIT_2026-11-27.md</code></td><td>Original 8-track static code audit report and finding inventory</td></tr>

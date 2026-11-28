@@ -46,7 +46,9 @@ def utc_now() -> str:
 def git_commit() -> str:
     try:
         out = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL, text=True
+            ["git", "-c", "safe.directory=*", "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
         ).strip()
         return out or "unknown"
     except Exception:

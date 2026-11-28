@@ -38,6 +38,7 @@
     <a class="nav-link" href="consensus-parity.html">Consensus &amp; Core Parity</a>
     <a class="nav-link" href="operations.html">Operations, P2P &amp; RPC</a>
     <a class="nav-link active" href="benchmarks.html">Benchmarks &amp; QA Gate</a>
+    <a class="nav-link" href="fuzzing.html">Continuous Fuzzing</a>
     <a class="nav-link" href="security-audit.html">Security &amp; 2026-11-27 Audit</a>
     <a class="nav-link" href="assessment.html">Full Technical Assessment</a>
 
@@ -213,7 +214,7 @@
             <tr><td><code>callee-saved-check</code></td><td><code>scripts/abi_callee_saved_audit.py --check</code></td><td>Zero callee-saved register leaks (<code>rbx/rbp/r12-r15</code>) across all 482 x86-64 functions.</td></tr>
             <tr><td><code>arm64-abi-check</code></td><td><code>scripts/arm64_abi_audit.py --check</code></td><td>Audits all 50 <code>port/osx/*.S</code> files (323 global fns, 1,293 SP-align ops, 25 Darwin <code>svc #0x80</code> carry-flag checks; 0 violations).</td></tr>
             <tr><td><code>consensus-inc-check</code></td><td><code>scripts/gen_consensus_inc.py --check</code></td><td>Single-source codegen keeping 25 consensus constants synchronized across <code>asm/consensus_limits.inc</code> and <code>port/osx/consensus_limits.inc</code>.</td></tr>
-            <tr><td><code>fuzz-gate</code></td><td><code>make -C fuzz replay &amp;&amp; make -C fuzz smoke</code></td><td>Double-sided <code>PROT_NONE</code> guard-page assembly fuzzers (<code>tx</code> 5.85M/s, <code>script</code> 1.62M/s, <code>cons</code> 4.91M/s), ASan/UBSan C fuzzers, plus 2.06M exec/s in-process Core v31.1 differential script fuzzer (<code>fuzz_script_diff_inproc</code>).</td></tr>
+            <tr><td><code>fuzz-gate</code></td><td><code>make -C fuzz replay &amp;&amp; make -C fuzz smoke</code></td><td>Double-sided <code>PROT_NONE</code> guard-page assembly fuzzers (<code>tx</code> 6.08M/s, <code>cons</code> 5.07M/s, <code>script</code> 1.72M/s), ASan/UBSan C fuzzers, plus 2.14M exec/s in-process Core v31.1 differential script fuzzer (<a href="fuzzing.html">Continuous Fuzzing</a>).</td></tr>
             <tr><td><code>github-ci</code></td><td><code>.github/workflows/ci.yml</code> &amp; <code>release.yml</code></td><td>Automated Linux x86-64, macOS Apple Silicon, and Windows x86-64 static audits, sanitizers, fuzz smoke, and tagged release builds.</td></tr>
             <tr><td><code>prereq-check</code></td><td><code>scripts/makefile_prereq_audit.py --check</code></td><td>Every Makefile recipe (629 rules) declares every object/binary it consumes (GNU Make &ge; 4.0 enforced).</td></tr>
             <tr><td><code>runlist-check</code></td><td><code>scripts/makefile_runlist_audit.py</code></td><td>All 487 test sources are either gated (474) or explicitly declared manual (13).</td></tr>
@@ -228,7 +229,7 @@
 
       <footer class="footer">
         <span><a href="operations.html">&larr; Operations, P2P &amp; RPC</a></span>
-        <span><a href="security-audit.html">Next: Security &amp; 2026-11-27 Audit Report &rarr;</a></span>
+        <span><a href="fuzzing.html">Next: Continuous Fuzzing &amp; Validation &rarr;</a></span>
       </footer>
     </div>
   </main>

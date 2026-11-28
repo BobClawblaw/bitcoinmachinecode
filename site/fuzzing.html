@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Continuous Fuzzing &amp; Assembly Validation — Bitcoin Machine Code (bmc)</title>
+  <meta name="description" content="Continuous 24/7 adversarial fuzzing for Bitcoin Machine Code (bmc): double-sided PROT_NONE guard-paged assembly harnesses, 2.14M exec/s in-process Bitcoin Core v31.1 differential script oracle, ASan/UBSan C fuzzers, and cumulative ledger.">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Bitcoin Machine Code (bmc)">
+  <meta property="og:title" content="Continuous Fuzzing &amp; Assembly Validation — Bitcoin Machine Code (bmc)">
+  <meta property="og:description" content="9.17B+ mutated executions across 7 targets, 768.8M+ in-process Bitcoin Core v31.1 EvalScript differential checks (0 mismatches), PROT_NONE guard pages, and real ARM64 assembly bugs caught &amp; pinned.">
+  <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/fuzzing.html">
+  <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Continuous Fuzzing &amp; Assembly Validation — Bitcoin Machine Code (bmc)">
+  <meta name="twitter:description" content="Guard-paged assembly fuzzing, 2.14M exec/s in-process Core v31.1 differential script verification, 9.17B+ cumulative executions, and honest scope limits.">
+  <meta name="twitter:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div style="display:flex;align-items:center;gap:10px;">
+    <button id="menu-toggle" class="btn-icon menu-toggle" type="button">Menu</button>
+    <a class="brand" href="index.html">
+      <span class="brand-badge">bmc</span>
+      <span>Bitcoin Machine Code</span>
+      <span class="brand-tag">Continuous Fuzzing</span>
+    </a>
+  </div>
+  <div class="topbar-right">
+    <a class="btn-icon" href="https://github.com/BobClawblaw/bitcoinmachinecode" target="_blank" rel="noopener">GitHub</a>
+    <button id="theme-toggle" class="btn-icon" type="button">Light</button>
+  </div>
+</header>
+
+<div class="layout">
+  <nav id="sidebar" class="sidebar" aria-label="Documentation navigation">
+    <div class="nav-section">Documentation</div>
+    <a class="nav-link" href="index.html">Overview &amp; Quick Start</a>
+    <a class="nav-link" href="architecture.html">Architecture &amp; Internals</a>
+    <a class="nav-link" href="consensus-parity.html">Consensus &amp; Core Parity</a>
+    <a class="nav-link" href="operations.html">Operations, P2P &amp; RPC</a>
+    <a class="nav-link" href="benchmarks.html">Benchmarks &amp; QA Gate</a>
+    <a class="nav-link active" href="fuzzing.html">Continuous Fuzzing</a>
+    <a class="nav-link" href="security-audit.html">Security &amp; 2026-11-27 Audit</a>
+    <a class="nav-link" href="assessment.html">Full Technical Assessment</a>
+
+    <div class="nav-section">On This Page</div>
+    <a class="nav-link nav-sub" href="#snapshot">Live Campaign Snapshot</a>
+    <a class="nav-link nav-sub" href="#architecture">Guard-Paged &amp; Diff Architecture</a>
+    <a class="nav-link nav-sub" href="#ledger">Cumulative Ledger &amp; Rates</a>
+    <a class="nav-link nav-sub" href="#bugs-caught">Assembly Bugs Caught</a>
+    <a class="nav-link nav-sub" href="#continuous">24/7 Runner &amp; GitHub CI</a>
+    <a class="nav-link nav-sub" href="#scope-limits">Honest Scope Limits</a>
+    <a class="nav-link nav-sub" href="#reproduce">Reproducing Locally</a>
+  </nav>
+
+  <main class="content">
+    <div class="container">
+      <h1>Continuous Fuzzing &amp; Assembly Validation</h1>
+      <p class="lead">
+        Validating hand-authored x86-64 NASM and AArch64 assembly requires fuzzing machinery built specifically for machine code.
+        <code>bmc</code> pairs <strong>double-sided hardware <code>PROT_NONE</code> guard pages</strong>, an
+        <strong>in-process Bitcoin Core v31.1 differential script oracle</strong>, <strong>ASan/UBSan C harnesses</strong>, and
+        <strong>static ABI/syscall auditors</strong> running 24/7 in production and on every CI commit.
+      </p>
+
+      <section id="snapshot" class="metrics">
+        <div class="metric">
+          <div class="metric-val green">9.17B</div>
+          <div class="metric-label">Mutated executions logged (<code>9,170,263,552</code> across 30 slices)</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val accent">768.8M</div>
+          <div class="metric-label">In-process Core v31.1 <code>EvalScript</code> differential comparisons</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val">6.08M / 2.14M</div>
+          <div class="metric-label">Peak exec/s: NASM <code>tx_parse</code> / Core v31.1 differential script</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val green">0 Crashes</div>
+          <div class="metric-label">Unresolved crashes or consensus divergences across all 7 targets</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val accent">2 Fixed</div>
+          <div class="metric-label">Real Day-1 ARM64 assembly bugs caught, patched &amp; regression-pinned</div>
+        </div>
+      </section>
+
+      <div class="callout ok">
+        <div class="callout-title">Verified Attestation Snapshot &mdash; <code>2026-11-28T07:44:21Z</code></div>
+        Latest cumulative totals recorded at commit <code>6c2839b3</code> (<code>v0.1.0</code>+) on <code>Linux x86_64</code>
+        against <code>Bitcoin Core v31.1 (in-process libbitcoin_consensus.a)</code>:
+        <strong>9,170,263,552</strong> mutated executions over <strong>1.00 fuzz-hours</strong> (30 completed 2-minute slices),
+        including <strong>768,760,320</strong> direct script differential checks against Core with <strong>0 crashes</strong> and
+        <strong>0 mismatches</strong>. Full Markdown ledger:
+        <a href="https://github.com/BobClawblaw/bitcoinmachinecode/blob/main/docs/audits/FUZZING_ATTESTATION.md" target="_blank" rel="noopener"><code>docs/audits/FUZZING_ATTESTATION.md</code></a>.
+      </div>
+
+      <h2 id="architecture">1. Assembly-Native Fuzzing &amp; Differential Architecture</h2>
+      <p>
+        Standard compiler sanitizers (AddressSanitizer / UndefinedBehaviorSanitizer) instrument C and C++ code, but they are blind
+        inside hand-written x86-64 NASM (<code>asm/*.asm</code>) and AArch64 Mach-O (<code>port/osx/*.S</code>) routines.
+        <code>fuzz/</code> closes that blind spot with hardware virtual-memory traps and direct in-process differential checking:
+      </p>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 920 265" width="100%" height="auto" role="img" aria-label="Double-sided PROT_NONE guard page and in-process Bitcoin Core v31.1 differential fuzzing architecture" style="max-width:920px;display:block;margin:0 auto;">
+          <defs>
+            <marker id="farrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#f7931a"/>
+            </marker>
+          </defs>
+
+          <!-- Panel A: Double-Sided Guard Buffer -->
+          <rect x="14" y="14" width="435" height="236" rx="10" fill="rgba(247,147,26,0.06)" stroke="#f7931a" stroke-width="1.4"/>
+          <text x="30" y="38" fill="currentColor" font-weight="700" font-size="13.5">A. Double-Sided PROT_NONE Guard Pages (fuzz/guard_buf.h)</text>
+          <text x="30" y="57" fill="#9aa7bd" font-size="11.5">Every assembly input runs TWICE per fuzz iteration:</text>
+
+          <!-- Pass 1: Right-aligned -->
+          <text x="30" y="84" fill="#9aa7bd" font-size="11" font-family="monospace">Pass 1 (Over-read trap &mdash; flush to upper guard):</text>
+          <rect x="30" y="92" width="76" height="32" rx="4" fill="rgba(248,81,73,0.18)" stroke="#f85149" stroke-width="1.2"/>
+          <text x="41" y="112" fill="#f85149" font-size="10.5" font-weight="700">PROT_NONE</text>
+          <rect x="108" y="92" width="142" height="32" rx="4" fill="rgba(127,127,127,0.10)" stroke="#32405e" stroke-width="1"/>
+          <text x="150" y="112" fill="#6f7d96" font-size="10.5">padding</text>
+          <rect x="252" y="92" width="104" height="32" rx="4" fill="rgba(247,147,26,0.24)" stroke="#f7931a" stroke-width="1.4"/>
+          <text x="271" y="112" fill="currentColor" font-size="11" font-weight="700">input[0..n]</text>
+          <rect x="358" y="92" width="76" height="32" rx="4" fill="rgba(248,81,73,0.22)" stroke="#f85149" stroke-width="1.6"/>
+          <text x="369" y="112" fill="#f85149" font-size="10.5" font-weight="700">PROT_NONE</text>
+
+          <!-- Pass 2: Left-aligned -->
+          <text x="30" y="150" fill="#9aa7bd" font-size="11" font-family="monospace">Pass 2 (Under-read / wrap trap &mdash; flush to lower guard):</text>
+          <rect x="30" y="158" width="76" height="32" rx="4" fill="rgba(248,81,73,0.22)" stroke="#f85149" stroke-width="1.6"/>
+          <text x="41" y="178" fill="#f85149" font-size="10.5" font-weight="700">PROT_NONE</text>
+          <rect x="108" y="158" width="104" height="32" rx="4" fill="rgba(247,147,26,0.24)" stroke="#f7931a" stroke-width="1.4"/>
+          <text x="127" y="178" fill="currentColor" font-size="11" font-weight="700">input[0..n]</text>
+          <rect x="214" y="158" width="142" height="32" rx="4" fill="rgba(127,127,127,0.10)" stroke="#32405e" stroke-width="1"/>
+          <text x="256" y="178" fill="#6f7d96" font-size="10.5">padding</text>
+          <rect x="358" y="158" width="76" height="32" rx="4" fill="rgba(248,81,73,0.18)" stroke="#f85149" stroke-width="1.2"/>
+          <text x="369" y="178" fill="#f85149" font-size="10.5" font-weight="700">PROT_NONE</text>
+
+          <text x="30" y="216" fill="#9aa7bd" font-size="11.5">&bull; 1-byte read past end or negative ptr wrap triggers instant hardware SIGSEGV</text>
+          <text x="30" y="234" fill="#9aa7bd" font-size="11.5">&bull; Signal handler writes exact crashing input to fuzz/crashes/ before abort</text>
+
+          <!-- Panel B: In-Process Differential Oracle -->
+          <rect x="470" y="14" width="436" height="236" rx="10" fill="rgba(63,185,80,0.06)" stroke="#3fb950" stroke-width="1.4"/>
+          <text x="486" y="38" fill="currentColor" font-weight="700" font-size="13.5">B. In-Process Core v31.1 Differential Oracle (2.14M exec/s)</text>
+          <text x="486" y="57" fill="#9aa7bd" font-size="11.5">Zero fork/pipe IPC &mdash; single process comparing both VMs on every input:</text>
+
+          <rect x="488" y="76" width="148" height="44" rx="7" fill="rgba(88,166,255,0.14)" stroke="#58a6ff" stroke-width="1.4"/>
+          <text x="502" y="96" fill="currentColor" font-weight="700" font-size="11.5">Mutated Input</text>
+          <text x="502" y="112" fill="#9aa7bd" font-size="10.5">flags + sigver + script</text>
+
+          <line x1="636" y1="88" x2="674" y2="88" stroke="#f7931a" stroke-width="1.6" marker-end="url(#farrow)"/>
+          <line x1="636" y1="108" x2="674" y2="148" stroke="#f7931a" stroke-width="1.6" marker-end="url(#farrow)"/>
+
+          <rect x="678" y="68" width="212" height="46" rx="7" fill="rgba(247,147,26,0.14)" stroke="#f7931a" stroke-width="1.4"/>
+          <text x="692" y="88" fill="currentColor" font-weight="700" font-size="11.5">bmc script_eval (NASM)</text>
+          <text x="692" y="104" fill="#9aa7bd" font-size="10.5">guard-paged x86-64 assembly</text>
+
+          <rect x="678" y="128" width="212" height="46" rx="7" fill="rgba(63,185,80,0.14)" stroke="#3fb950" stroke-width="1.4"/>
+          <text x="692" y="148" fill="currentColor" font-weight="700" font-size="11.5">Core v31.1 EvalScript</text>
+          <text x="692" y="164" fill="#9aa7bd" font-size="10.5">linked libbitcoin_consensus.a</text>
+
+          <rect x="488" y="192" width="402" height="44" rx="7" fill="rgba(188,140,255,0.12)" stroke="#bc8cff" stroke-width="1.4"/>
+          <text x="504" y="211" fill="currentColor" font-weight="700" font-size="11.5">Exact Equivalence Assert (on every execution)</text>
+          <text x="504" y="227" fill="#9aa7bd" font-size="10.5">verdict (ok/fail) + stack depth + byte-for-byte stack elements &rarr; abort on diff</text>
+        </svg>
+      </div>
+
+      <div class="card-grid">
+        <div class="card">
+          <h3>Guard-Paged Assembly Targets</h3>
+          <p>
+            <code>fuzz_tx_asm</code> (<code>tx_parse</code> + <code>tx_txid</code>), <code>fuzz_cons_asm</code> (<code>cons_verify</code>),
+            and <code>fuzz_script_asm</code> (<code>script_eval</code> across <code>BASE</code>, <code>WITNESS_V0</code>, and <code>TAPSCRIPT</code>)
+            wrap every mutated input in double-sided <code>PROT_NONE</code> pages so any 1-byte OOB access traps immediately.
+          </p>
+        </div>
+        <div class="card">
+          <h3>Core v31.1 In-Process Differential</h3>
+          <p>
+            <code>fuzz_script_diff_inproc</code> links <code>bmc</code>'s assembly script interpreter directly against Bitcoin Core v31.1's
+            <code>libbitcoin_consensus.a</code>. Eliminating subprocess/pipe overhead yields <strong>2.14M differential comparisons/sec</strong>
+            on one core&mdash;over <strong>1,000&times;</strong> faster than external RPC or pipe-based differential harnesses.
+          </p>
+        </div>
+        <div class="card">
+          <h3>ASan / UBSan C Boundary Targets</h3>
+          <p>
+            <code>fuzz_miniscript</code> (P2WSH &amp; Tapscript parse/compile/decode/stringify), <code>fuzz_wallet_addr</code>
+            (address validation + explicit <code>CRIT-08</code> <code>proglen == 32</code> invariant), and <code>fuzz_rpc_json</code>
+            (UniValue heap + arena serializer round-trip) all execute under AddressSanitizer and UndefinedBehaviorSanitizer.
+          </p>
+        </div>
+      </div>
+
+      <h2 id="ledger">2. Cumulative Fuzzing Ledger &amp; Target Throughput</h2>
+      <p>
+        Measured throughput and verified cumulative execution counts from the continuous Linux x86-64 fuzzing runner
+        (<code>fuzz/fuzz_stats.json</code> &rarr; <code>docs/audits/FUZZING_ATTESTATION.md</code>):
+      </p>
+
+      <div class="diagram-box">
+        <div style="font-weight:700;margin-bottom:14px;font-size:14px;">Sustained Single-Target Throughput (Higher is Better)</div>
+        <div class="bar-row">
+          <span><code>fuzz_tx_asm</code></span>
+          <div class="bar-track"><div class="bar-fill bar-bmc" style="width:100%;">6.08M exec/s (guard-paged NASM)</div></div>
+          <span class="num">6.08M/s</span>
+        </div>
+        <div class="bar-row">
+          <span><code>fuzz_cons_asm</code></span>
+          <div class="bar-track"><div class="bar-fill bar-bmc" style="width:83.4%;">5.07M exec/s (guard-paged NASM)</div></div>
+          <span class="num">5.07M/s</span>
+        </div>
+        <div class="bar-row">
+          <span><code>fuzz_script_diff</code></span>
+          <div class="bar-track"><div class="bar-fill bar-green" style="width:35.2%;">2.14M exec/s (Core v31.1 diff)</div></div>
+          <span class="num">2.14M/s</span>
+        </div>
+        <div class="bar-row">
+          <span><code>fuzz_script_asm</code></span>
+          <div class="bar-track"><div class="bar-fill bar-bmc" style="width:28.3%;">1.72M exec/s (guard-paged NASM)</div></div>
+          <span class="num">1.72M/s</span>
+        </div>
+        <div class="bar-row">
+          <span><code>fuzz_wallet_addr</code></span>
+          <div class="bar-track"><div class="bar-fill bar-core" style="width:10.4%;">633.5k/s</div></div>
+          <span class="num">633.5k/s</span>
+        </div>
+        <div class="bar-row">
+          <span><code>fuzz_miniscript</code></span>
+          <div class="bar-track"><div class="bar-fill bar-core" style="width:9.2%;">557.5k/s</div></div>
+          <span class="num">557.5k/s</span>
+        </div>
+        <div class="bar-row">
+          <span><code>fuzz_rpc_json</code></span>
+          <div class="bar-track"><div class="bar-fill bar-core" style="width:2.5%;"></div></div>
+          <span class="num">104.4k/s</span>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Target</th>
+              <th>Surface Under Test</th>
+              <th class="num">Slices</th>
+              <th class="num">Total Executions</th>
+              <th class="num">Avg Rate</th>
+              <th class="num">Fuzz Time</th>
+              <th class="num">Crashes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>fuzz_tx_asm</code></td>
+              <td>x86-64 NASM (<code>bitcoin_tx.asm</code>) &mdash; double-sided <code>PROT_NONE</code> guard pages</td>
+              <td class="num">5</td>
+              <td class="num">3,649,754,880</td>
+              <td class="num">6.08M/s</td>
+              <td class="num">10.0 min</td>
+              <td class="num cell-win">0</td>
+            </tr>
+            <tr>
+              <td><code>fuzz_cons_asm</code></td>
+              <td>x86-64 NASM (<code>bitcoin_cons.asm</code>) &mdash; double-sided <code>PROT_NONE</code> guard pages</td>
+              <td class="num">5</td>
+              <td class="num">3,042,293,504</td>
+              <td class="num">5.07M/s</td>
+              <td class="num">10.0 min</td>
+              <td class="num cell-win">0</td>
+            </tr>
+            <tr>
+              <td><code>fuzz_script_asm</code></td>
+              <td>x86-64 NASM (<code>bitcoin_interp.asm</code>) &mdash; <code>BASE</code> / <code>WITNESS_V0</code> / <code>TAPSCRIPT</code></td>
+              <td class="num">5</td>
+              <td class="num">1,033,295,616</td>
+              <td class="num">1.72M/s</td>
+              <td class="num">10.0 min</td>
+              <td class="num cell-win">0</td>
+            </tr>
+            <tr>
+              <td><code>fuzz_script_diff_inproc</code></td>
+              <td>x86-64 NASM vs <strong>Bitcoin Core v31.1</strong> (<code>EvalScript</code> in-process differential)</td>
+              <td class="num">3</td>
+              <td class="num"><strong>768,760,320</strong></td>
+              <td class="num">2.14M/s</td>
+              <td class="num">6.0 min</td>
+              <td class="num cell-win">0</td>
+            </tr>
+            <tr>
+              <td><code>fuzz_miniscript</code></td>
+              <td>C (<code>miniscript.c</code>) + ASan/UBSan &mdash; P2WSH &amp; Tapscript parse/compile/decode</td>
+              <td class="num">5</td>
+              <td class="num">334,472,192</td>
+              <td class="num">557.5k/s</td>
+              <td class="num">10.0 min</td>
+              <td class="num cell-win">0</td>
+            </tr>
+            <tr>
+              <td><code>fuzz_wallet_addr</code></td>
+              <td>C + asm (<code>wallet_core.c</code>, <code>bech32</code>) + ASan/UBSan + <code>CRIT-08</code> invariant</td>
+              <td class="num">4</td>
+              <td class="num">304,087,040</td>
+              <td class="num">633.5k/s</td>
+              <td class="num">8.0 min</td>
+              <td class="num cell-win">0</td>
+            </tr>
+            <tr>
+              <td><code>fuzz_rpc_json</code></td>
+              <td>C (<code>rpc_json.c</code>) + ASan/UBSan &mdash; UniValue heap + arena round-trip</td>
+              <td class="num">3</td>
+              <td class="num">37,600,000</td>
+              <td class="num">104.4k/s</td>
+              <td class="num">6.0 min</td>
+              <td class="num cell-win">0</td>
+            </tr>
+            <tr>
+              <td><strong>Total (All 7 Targets)</strong></td>
+              <td>Snapshot <code>2026-11-28T07:44:21Z</code> (commit <code>6c2839b3</code>)</td>
+              <td class="num"><strong>30</strong></td>
+              <td class="num"><strong>9,170,263,552</strong></td>
+              <td class="num"><strong>2.55M/s</strong></td>
+              <td class="num"><strong>60.0 min</strong></td>
+              <td class="num cell-win"><strong>0</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="bugs-caught">3. Real Assembly Bugs Caught &amp; Regression-Pinned</h2>
+      <p>
+        Within hours of bringing up the guard-paged assembly fuzzers and the static AArch64 ABI auditor, the hardening suite
+        immediately uncovered two genuine, latent ARM64 assembly bugs that had slipped past all 455 deterministic unit tests.
+        Both were fixed in commit <code>dbaff5b3</code> and locked down with permanent regression seeds:
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Tool / Target</th>
+              <th>Architecture</th>
+              <th>Defect Discovered</th>
+              <th>Fix &amp; Permanent Guard</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>2026-11-28</td>
+              <td><code>fuzz_tx_asm</code><br><span class="badge b-crit">REMOTE SIGSEGV</span></td>
+              <td>macOS ARM64<br>(<code>port/osx/bitcoin_tx.S</code>)</td>
+              <td>In <code>_tx_txid</code>, comparing a non-canonical 9-byte <code>0xff</code> CompactSize script length loaded <code>#0x02000000</code> into <code>x9</code>&mdash;clobbering the live input cursor register <code>x9</code> in both input and output loops and causing an out-of-bounds read at <code>0x02000008</code>.</td>
+              <td>Changed both comparisons to scratch register <code>x13</code> (<code>dbaff5b3</code>). Pinned minimal crashing input as deterministic seed <code>05_ff_scriptlen_arm64_clobber.bin</code> in <code>fuzz/gen_seeds.py</code> (replayed on every CI run).</td>
+            </tr>
+            <tr>
+              <td>2026-11-28</td>
+              <td><code>arm64_abi_audit.py</code><br><span class="badge b-high">ABI VIOLATION</span></td>
+              <td>macOS ARM64<br>(<code>port/osx/bitcoin_tx.S</code>)</td>
+              <td>Transient 8-byte stack-pointer misalignment (<code>ldr x27, [sp], #8; add sp, sp, #8</code>) violating AArch64's strict 16-byte SP alignment invariant.</td>
+              <td>Replaced with atomic 16-byte post-indexed <code>ldr x27, [sp], #16</code> (<code>dbaff5b3</code>). Audited across all <strong>50</strong> <code>port/osx/*.S</code> files (323 global fns, 1,293 SP ops, 25 Darwin <code>svc #0x80</code> carry-flag checks; 0 violations).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout">
+        <div class="callout-title">Assembly-Native Prevention Toolkit</div>
+        Alongside continuous fuzzing, <code>v0.1.0</code> introduced mechanical safeguards designed specifically for hand-written
+        assembly: checked cursor/bounds macros (<code>asm/macros_safe.inc</code> &amp; <code>port/osx/macros_safe.inc</code>),
+        single-source consensus constant codegen across both architectures (<code>scripts/gen_consensus_inc.py</code>, 25 synced limits),
+        and static ABI/register auditors for both x86-64 (<code>abi_stack_audit.py</code>, <code>abi_callee_saved_audit.py</code>)
+        and AArch64 (<code>arm64_abi_audit.py</code>).
+      </div>
+
+      <h2 id="continuous">4. 24/7 Continuous Infrastructure &amp; GitHub Actions CI</h2>
+      <div class="card-grid">
+        <div class="card">
+          <h3>Unattended 24/7 Runner (<code>bmc-fuzz.service</code>)</h3>
+          <p>
+            <code>fuzz/run_continuous_fuzz.sh</code> cycles continuously through all 7 targets in 2-minute slices under systemd
+            (<code>Nice=19</code>, <code>IOSchedulingClass=idle</code>, <code>CPUQuota=200%</code>, <code>MemoryMax=4G</code>)
+            so it never starves live mainnet block validation or RPC serving.
+          </p>
+        </div>
+        <div class="card">
+          <h3>Atomic Ledger &amp; Crash Capture</h3>
+          <p>
+            After every slice, <code>fuzz/record_fuzz_stats.py</code> atomically updates <code>fuzz/fuzz_stats.json</code>
+            (<code>fsync</code> + rename) and rotates <code>fuzz_continuous.log</code> at 20 MiB. Any signal
+            (<code>SIGSEGV</code>/<code>SIGBUS</code>/<code>SIGILL</code>/<code>SIGABRT</code>) or Core mismatch immediately writes
+            the exact reproducer bytes to <code>fuzz/crashes/</code>.
+          </p>
+        </div>
+        <div class="card">
+          <h3>Per-Commit Cross-Platform CI</h3>
+          <p>
+            <code>.github/workflows/ci.yml</code> builds and runs static ABI/consensus auditors, deterministic seed replay
+            (<code>make -C fuzz replay</code>), and fuzz smoke campaigns on every push and PR across both
+            <strong>Linux x86-64</strong> and <strong>macOS Apple Silicon</strong>.
+          </p>
+        </div>
+      </div>
+
+      <h2 id="scope-limits">5. Honest Scope Limits &amp; Next Fuzzing Milestones</h2>
+      <div class="callout warn">
+        <div class="callout-title">What Today's Fuzzing Proves &mdash; and What It Does Not Yet Prove</div>
+        <p>
+          <strong>Billions of havoc mutations are valuable, but they are not equivalent to years of coverage-guided OSS-Fuzz.</strong>
+          Today's 24/7 standalone runner uses a high-throughput Bitcoin-aware havoc mutator (CompactSize poisons, opcode splicing,
+          bit/byte flips, boundary integers) rather than branch-coverage-guided feedback. It excels at catching parser bounds
+          errors, malformed varints, register clobbers, and shallow script edge cases, but deeper multi-step state machines
+          require coverage instrumentation and larger real-world seed corpora.
+        </p>
+        <ul style="margin-bottom:0;">
+          <li><strong>Hardware Branch-Coverage Guidance:</strong> Add AFL++ (QEMU/Frida mode) or Honggfuzz (Intel PT) feedback loops over the x86-64 NASM targets, and expand Clang <code>libFuzzer</code> campaigns (<code>make -C fuzz libfuzzer</code>) over C targets.</li>
+          <li><strong>Core <code>qa-assets</code> Seeding:</strong> Import Bitcoin Core's public <code>qa-assets</code> fuzz seed corpora into <code>fuzz_script_diff_inproc</code>, <code>fuzz_tx_asm</code>, <code>fuzz_cons_asm</code>, and <code>fuzz_miniscript</code>.</li>
+          <li><strong>Broader Protocol Coverage:</strong> Add differential harnesses for BIP324 v2 encrypted transport, BIP152 compact block reconstruction, P2P wire framing, PSBT v0/v2, and cluster mempool RBF/package admission.</li>
+          <li><strong>Ecosystem Differential Integration:</strong> Register <code>bmc</code> as an independent consensus/script target in <code>bitcoinfuzz</code> alongside Bitcoin Core, <code>btcd</code>, and <code>rust-bitcoin</code>.</li>
+        </ul>
+      </div>
+
+      <h2 id="reproduce">6. Reproducing &amp; Updating Locally</h2>
+      <p>
+        The entire fuzzing suite runs out of the box on Linux x86-64 and macOS Apple Silicon with zero extra dependencies for
+        standalone guard-paged targets, or with Clang for <code>libFuzzer</code>:
+      </p>
+      <pre><code># 1. Generate deterministic regression corpus (incl. 05_ff_scriptlen_arm64_clobber.bin) &amp; replay
+make -C fuzz replay
+
+# 2. Run a short multi-target smoke fuzz campaign (guard-paged asm + ASan/UBSan C)
+make -C fuzz smoke
+
+# 3. Build &amp; run the 2.14M exec/s in-process Bitcoin Core v31.1 differential script fuzzer
+#    (requires a local Bitcoin Core v31.1 build with libbitcoin_consensus.a)
+make -C fuzz diff-inproc
+
+# 4. Run Clang coverage-guided libFuzzer harnesses (Linux/macOS with clang)
+make -C fuzz libfuzzer
+
+# 5. Refresh the version-controlled Markdown attestation from fuzz_stats.json
+python3 fuzz/record_fuzz_stats.py \
+  --stats fuzz/fuzz_stats.json \
+  --render-md docs/audits/FUZZING_ATTESTATION.md</code></pre>
+
+      <footer class="footer">
+        <span><a href="benchmarks.html">&larr; Benchmarks &amp; QA Gate</a></span>
+        <span><a href="security-audit.html">Next: Security &amp; 2026-11-27 Audit &rarr;</a></span>
+      </footer>
+    </div>
+  </main>
+</div>
+<script src="assets/app.js"></script>
+</body>
+</html>

@@ -43,6 +43,7 @@
     <a class="nav-link" href="consensus-parity.html">Consensus &amp; Core Parity</a>
     <a class="nav-link" href="operations.html">Operations, P2P &amp; RPC</a>
     <a class="nav-link" href="benchmarks.html">Benchmarks &amp; QA Gate</a>
+    <a class="nav-link" href="fuzzing.html">Continuous Fuzzing</a>
     <a class="nav-link" href="security-audit.html">Security &amp; 2026-11-27 Audit</a>
     <a class="nav-link active" href="assessment.html">Full Technical Assessment</a>
 
@@ -72,7 +73,7 @@
           <strong><code>bmc</code> is one of the most technically ambitious alternative Bitcoin full nodes ever constructed&mdash;and a remarkable demonstration of AI-authored systems engineering&mdash;but it is NOT a legitimate production custody or economic-validation replacement for Bitcoin Core today.</strong>
         </p>
         <p style="margin-bottom:0;">
-          It beats Core v31.1 decisively on raw IBD speed (<strong>3.0&times; faster</strong> with all indexes), archive monotonicity, and single-binary explorer serving (unpatched <code>mempool.space</code> via native Esplora + <code>addrindex</code>), with a byte-identical <strong>MuHash3072</strong> UTXO digest from genesis. Yet its <strong>97,551 LOC of hand-written dual-architecture assembly</strong>, <strong>14,680-LOC <code>main.c</code> monolith</strong>, <strong>zero independent human audits</strong>, absence of continuous adversarial fuzzing, and consensus-split asymmetry create structural risks that bug-fixing alone cannot close.
+          It beats Core v31.1 decisively on raw IBD speed (<strong>3.0&times; faster</strong> with all indexes), archive monotonicity, and single-binary explorer serving (unpatched <code>mempool.space</code> via native Esplora + <code>addrindex</code>), with a byte-identical <strong>MuHash3072</strong> UTXO digest from genesis. Yet its <strong>97,551 LOC of hand-written dual-architecture assembly</strong>, <strong>14,680-LOC <code>main.c</code> monolith</strong>, <strong>zero independent human audits</strong>, early-stage fuzzing depth (havoc-mutated rather than years of coverage-guided OSS-Fuzz; see <a href="fuzzing.html">Continuous Fuzzing</a>), and consensus-split asymmetry create structural risks that bug-fixing alone cannot close.
         </p>
       </div>
 
@@ -197,7 +198,7 @@
           <h3>Structural Brittleness</h3>
           <ul>
             <li><strong>7+ duplicated binary parsers:</strong> Transaction and CompactSize parsing is hand-rolled across C and asm, repeatedly causing pointer-wrap/bounds bugs (<code>H-05</code>, <code>H-07</code>, <code>CRIT-01</code>, <code>CRIT-05</code>).</li>
-            <li><strong>Asymmetric arch tooling:</strong> x86-64 has automated ABI auditors; ARM64 (<code>port/osx/*.S</code>) lacks an equivalent static frame/carry-flag auditor.</li>
+            <li><strong>Asymmetric arch tooling (partially closed in <code>v0.1.0</code>):</strong> <code>scripts/arm64_abi_audit.py</code> now audits all 50 <code>port/osx/*.S</code> files for SP alignment and Darwin <code>svc #0x80</code> carry-flag checks, though broader cross-arch fuzz parity remains ongoing.</li>
             <li><strong>Global <code>.bss</code> state across <code>fork()</code>:</strong> Repeatedly caused data races (<code>H-16</code>, <code>H-18</code>, <code>MED-10</code>) and post-fork thread-pool hazards (<code>MED-02</code>).</li>
           </ul>
         </div>
@@ -244,7 +245,7 @@
             <tr><td><strong>Peak RAM During IBD</strong></td><td>56.3 GB PSS (<code>mmap</code>) / 22.1 GB (<code>pread</code>)</td><td><strong>~9&ndash;10 GB</strong> (<code>dbcache=8192</code>)</td><td><span class="badge b-high">Core</span></td></tr>
             <tr><td><strong>Single-Core Sig Verify</strong></td><td>20.2 &micro;s ECDSA / 22.3 &micro;s BIP340</td><td>21.0 &micro;s ECDSA / 22.0 &micro;s BIP340</td><td><span class="badge b-info">Tie</span></td></tr>
             <tr><td><strong>Consensus Assurance</strong></td><td>MuHash-matched; dual-asm consensus; 0 human audits</td><td>De facto spec; 15+ yr battle-tested; <code>libbitcoinkernel</code></td><td><span class="badge b-crit">Core</span></td></tr>
-            <tr><td><strong>Fuzzing &amp; QA</strong></td><td>483 deterministic/diff tests + ASan/UBSan + 7-target guard-paged/Core-diff fuzzing (2.06M/s) + CI</td><td>Unit/functional + 24/7 OSS-Fuzz (billions of inputs)</td><td><span class="badge b-high">Core (years of OSS-Fuzz)</span></td></tr>
+            <tr><td><strong>Fuzzing &amp; QA</strong></td><td>483 deterministic/diff tests + ASan/UBSan + <a href="fuzzing.html">7-target guard-paged/Core-diff fuzzing</a> (9.17B+ execs, 2.14M/s) + CI</td><td>Unit/functional + 24/7 OSS-Fuzz (billions of inputs)</td><td><span class="badge b-high">Core (years of OSS-Fuzz)</span></td></tr>
             <tr><td><strong>Wallet &amp; Custody</strong></td><td>Custom HD/Miniscript/MuSig2 (AES-CBC, young code)</td><td>Audited SQLite descriptor wallet + broad tooling</td><td><span class="badge b-crit">Core</span></td></tr>
             <tr><td><strong>Release &amp; Supply Chain</strong></td><td>Tagged <code>v0.1.0</code> 3-platform CI archives + SHA256SUMS; no Guix or GPG quorum yet</td><td>Guix reproducible builds, GPG quorum, CVE process</td><td><span class="badge b-crit">Core</span></td></tr>
           </tbody>
@@ -270,9 +271,9 @@
           </p>
         </div>
         <div class="card">
-          <h3>3. No Continuous Adversarial Fuzzing</h3>
+          <h3>3. Early-Stage Coverage-Guided Fuzzing Depth</h3>
           <p>
-            The 483-command deterministic gate catches regressions well, but Bitcoin Core's P2P hardness relies on 24/7 coverage-guided fuzzing (OSS-Fuzz / libFuzzer / <code>qa-assets</code>) throwing billions of mutated streams at every parser, opcode, compact block, PSBT, and storage record.
+            <code>v0.1.0</code> launched a 24/7 <a href="fuzzing.html">7-target guard-paged &amp; Core v31.1 differential fuzzing suite</a> (9.17B+ havoc mutations logged), but Bitcoin Core's P2P hardness relies on years of coverage-guided OSS-Fuzz / libFuzzer / <code>qa-assets</code> probing every parser, compact block, PSBT, BIP324 stream, and storage record.
           </p>
         </div>
         <div class="card">
