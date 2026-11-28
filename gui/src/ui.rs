@@ -180,6 +180,8 @@ pub struct BmcApp {
     import_desc_text: String,
     import_range: i64,
     rescan_start_height: String,
+    rescan_in_progress: Option<i64>,
+    last_rescan_status: Option<(bool, String)>,
     passphrase_input: String,
     unlock_timeout_secs: i64,
     backup_path: String,
@@ -236,6 +238,8 @@ impl BmcApp {
             import_desc_text: String::new(),
             import_range: 1000,
             rescan_start_height: "0".to_string(),
+            rescan_in_progress: None,
+            last_rescan_status: None,
             passphrase_input: String::new(),
             unlock_timeout_secs: 300,
             backup_path: "bmcwallet.backup".to_string(),
@@ -350,6 +354,15 @@ impl BmcApp {
                         self.set_toast(false, format!("Signer scan failed: {}", e));
                     }
                 },
+                WorkerEvent::RescanStarted { start_height } => {
+                    self.rescan_in_progress = Some(start_height);
+                    self.last_rescan_status = None;
+                }
+                WorkerEvent::RescanFinished { ok, message } => {
+                    self.rescan_in_progress = None;
+                    self.last_rescan_status = Some((ok, message.clone()));
+                    self.set_toast(ok, message);
+                }
                 WorkerEvent::Toast { ok, message } => {
                     self.set_toast(ok, message);
                 }
@@ -389,13 +402,13 @@ impl BmcApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     egui::Frame::none()
-                        .fill(BTC_ORANGE)
+                        .fill(Color32::from_rgb(230, 154, 62))
                         .rounding(Rounding::same(7.0))
                         .inner_margin(egui::Margin::symmetric(8.0, 4.0))
                         .show(ui, |ui| {
                             ui.label(
                                 RichText::new("bmc")
-                                    .color(Color32::WHITE)
+                                    .color(Color32::from_rgb(12, 16, 24))
                                     .strong()
                                     .monospace()
                                     .size(13.0),
@@ -622,10 +635,24 @@ impl BmcApp {
             if ui.button("Hardware & PSBT Workbench").clicked() {
                 self.tab = Tab::Psbt;
             }
+            if self.wallet.loaded && ui.button("Rescan Wallet...").clicked() {
+                self.tab = Tab::Wallets;
+            }
             if !self.wallet.loaded && ui.button("Create Watch-Only Vault").clicked() {
                 self.tab = Tab::Wallets;
             }
         });
+
+        if let Some(h) = self.rescan_in_progress {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.colored_label(
+                    BLUE,
+                    format!("Rescanning bmc block archive from height {} to {}...", h, self.node.blocks),
+                );
+            });
+        }
 
         ui.add_space(14.0);
 
@@ -1207,7 +1234,17 @@ impl BmcApp {
     }
 
     fn render_history(&mut self, ui: &mut egui::Ui) {
-        ui.heading("UTXOs (Coin Control) & Transaction History");
+        ui.horizontal(|ui| {
+            ui.heading("UTXOs (Coin Control) & Transaction History");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.rescan_in_progress.is_some() {
+                    ui.spinner();
+                    ui.weak("Rescanning...");
+                } else if ui.button("Rescan Blockchain...").clicked() {
+                    self.tab = Tab::Wallets;
+                }
+            });
+        });
         ui.add_space(8.0);
 
         card(ui, &format!("Unspent Outputs ({})", self.wallet.utxos.len()), |ui| {
@@ -1346,25 +1383,88 @@ impl BmcApp {
                     &mut self.new_wallet_watchonly,
                     "Watch-Only (disable private keys — Recommended for Hardware Wallets)",
                 );
-                if primary_btn(ui, "Create Wallet").clicked() && !self.new_wallet_name.trim().is_empty() {
-                    let _ = self.bridge.tx.send(WorkerCmd::CreateWallet {
-                        name: self.new_wallet_name.trim().to_string(),
-                        disable_private_keys: self.new_wallet_watchonly,
-                    });
-                }
-            });
-
-            card(&mut cols[1], "Rescan & At-Rest Encryption", |ui| {
-                ui.label(RichText::new("Blockchain Rescan").strong());
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label("Start height:");
-                    ui.add(egui::TextEdit::singleline(&mut self.rescan_start_height).desired_width(90.0));
-                    if ui.button("Rescan").clicked() {
-                        let h = self.rescan_start_height.trim().parse::<i64>().unwrap_or(0);
-                        let _ = self.bridge.tx.send(WorkerCmd::RescanBlockchain { start_height: h });
-                        self.set_toast(true, format!("Rescanning from height {}...", h));
+                    if primary_btn(ui, "Create Wallet").clicked() && !self.new_wallet_name.trim().is_empty() {
+                        let _ = self.bridge.tx.send(WorkerCmd::CreateWallet {
+                            name: self.new_wallet_name.trim().to_string(),
+                            disable_private_keys: self.new_wallet_watchonly,
+                        });
                     }
                 });
+            });
+
+            card(&mut cols[1], "Blockchain Rescan (bmc) & Encryption", |ui| {
+                ui.label(RichText::new("Rescan Active Wallet").strong());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Scans your local bmcbitcoind archive from Start height to tip to discover past UTXOs and transactions (saved in wallet_scan.dat). After the first scan, new blocks and reorgs track automatically.",
+                        )
+                        .small()
+                        .weak(),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Presets:").small().weak());
+                    if ui.small_button("Genesis (0)").clicked() {
+                        self.rescan_start_height = "0".to_string();
+                    }
+                    if ui.small_button("SegWit (481,824)").clicked() {
+                        self.rescan_start_height = "481824".to_string();
+                    }
+                    if ui.small_button("Taproot (709,632)").clicked() {
+                        self.rescan_start_height = "709632".to_string();
+                    }
+                    let tip = self.node.blocks;
+                    if tip > 1_000 && ui.small_button("Last 1,000").clicked() {
+                        self.rescan_start_height = (tip - 1_000).to_string();
+                    }
+                    if tip > 10_000 && ui.small_button("Last 10,000").clicked() {
+                        self.rescan_start_height = (tip - 10_000).to_string();
+                    }
+                });
+                ui.add_space(4.0);
+                let busy = self.rescan_in_progress.is_some();
+                ui.horizontal(|ui| {
+                    ui.label("Start height:");
+                    ui.add_enabled(
+                        !busy,
+                        egui::TextEdit::singleline(&mut self.rescan_start_height).desired_width(96.0),
+                    );
+                    ui.add_enabled_ui(!busy && self.wallet.loaded, |ui| {
+                        if primary_btn(ui, "Start Rescan").clicked() {
+                            let h = self.rescan_start_height.trim().parse::<i64>().unwrap_or(0).max(0);
+                            let _ = self.bridge.tx.send(WorkerCmd::RescanBlockchain { start_height: h });
+                        }
+                    });
+                    if busy {
+                        ui.spinner();
+                    }
+                });
+                if let Some(h) = self.rescan_in_progress {
+                    ui.add_space(4.0);
+                    ui.colored_label(
+                        BLUE,
+                        format!(
+                            "Scanning blocks {}..{} on bmcbitcoind (full mainnet scans can take a few minutes)...",
+                            h, self.node.blocks
+                        ),
+                    );
+                } else if let Some((ok, msg)) = &self.last_rescan_status {
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(msg).color(if *ok { GREEN } else { RED }).small(),
+                        )
+                        .wrap(),
+                    );
+                } else if !self.wallet.loaded {
+                    ui.add_space(4.0);
+                    ui.weak("Create or load a wallet on the left before rescanning.");
+                }
 
                 ui.add_space(10.0);
                 ui.separator();
@@ -1463,7 +1563,18 @@ impl BmcApp {
         ui.heading("Node Connection, Peers & Indexes");
         ui.add_space(8.0);
 
-        card(ui, "JSON-RPC Connection Settings", |ui| {
+        card(ui, "JSON-RPC Connection Settings (bmcbitcoind Only)", |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "bmc-gui connects exclusively to Bitcoin Machine Code (bmcbitcoind) nodes; Bitcoin Core endpoints are refused.",
+                    )
+                    .small()
+                    .weak(),
+                )
+                .wrap(),
+            );
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label("Network:");
                 for c in [Chain::Main, Chain::Signet, Chain::Testnet4, Chain::Regtest] {
@@ -1632,9 +1743,16 @@ fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
 }
 
 fn primary_btn(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let dark = ui.visuals().dark_mode;
+    let fill = if dark {
+        Color32::from_rgb(230, 154, 62)
+    } else {
+        Color32::from_rgb(218, 134, 34)
+    };
+    let ink = Color32::from_rgb(12, 16, 24);
     ui.add(
-        egui::Button::new(RichText::new(label).color(Color32::WHITE).strong())
-            .fill(BTC_ORANGE)
+        egui::Button::new(RichText::new(label).color(ink).strong())
+            .fill(fill)
             .stroke(Stroke::NONE)
             .rounding(Rounding::same(7.0))
             .min_size(Vec2::new(0.0, 30.0)),

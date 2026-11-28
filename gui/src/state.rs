@@ -207,6 +207,13 @@ pub enum WorkerEvent {
     },
     BroadcastResult(Result<String, String>),
     SignersListed(Result<Vec<SignerItem>, String>),
+    RescanStarted {
+        start_height: i64,
+    },
+    RescanFinished {
+        ok: bool,
+        message: String,
+    },
     Toast {
         ok: bool,
         message: String,
@@ -225,20 +232,31 @@ impl RpcBridge {
 
         thread::spawn(move || {
             let mut client = RpcClient::new(initial_cfg);
+            let mut verified_bmc = false;
             let send = |ev: WorkerEvent| {
                 let _ = ev_tx.send(ev);
                 repaint();
             };
 
             while let Ok(cmd) = cmd_rx.recv() {
+                if !matches!(cmd, WorkerCmd::UpdateConfig(_) | WorkerCmd::RefreshAll) && !verified_bmc {
+                    send(WorkerEvent::Toast {
+                        ok: false,
+                        message: "Blocked: bmc-gui only talks to verified Bitcoin Machine Code (bmcbitcoind) nodes."
+                            .to_string(),
+                    });
+                    continue;
+                }
                 match cmd {
                     WorkerCmd::UpdateConfig(cfg) => {
                         client = RpcClient::new(cfg);
                         let (ns, ws) = fetch_all(&client);
+                        verified_bmc = ns.connected;
                         send(WorkerEvent::Snapshot(ns, ws));
                     }
                     WorkerCmd::RefreshAll => {
                         let (ns, ws) = fetch_all(&client);
+                        verified_bmc = ns.connected;
                         send(WorkerEvent::Snapshot(ns, ws));
                     }
                     WorkerCmd::GenerateAddress { label, addr_type } => {
@@ -627,17 +645,23 @@ impl RpcBridge {
                         }
                     }
                     WorkerCmd::RescanBlockchain { start_height } => {
-                        match client.call("rescanblockchain", json!([start_height])) {
+                        send(WorkerEvent::RescanStarted { start_height });
+                        match client.call_with_timeout("rescanblockchain", json!([start_height]), 3600) {
                             Ok(v) => {
                                 let stop = v.get("stop_height").and_then(|n| n.as_i64()).unwrap_or(0);
-                                send(WorkerEvent::Toast {
-                                    ok: true,
-                                    message: format!("Rescan completed ({}..{})", start_height, stop),
-                                });
                                 let (ns, ws) = fetch_all(&client);
+                                let utxo_cnt = ws.utxos.len();
+                                verified_bmc = ns.connected;
                                 send(WorkerEvent::Snapshot(ns, ws));
+                                send(WorkerEvent::RescanFinished {
+                                    ok: true,
+                                    message: format!(
+                                        "Rescan finished (blocks {}..{}) — {} UTXO(s) found.",
+                                        start_height, stop, utxo_cnt
+                                    ),
+                                });
                             }
-                            Err(e) => send(WorkerEvent::Toast {
+                            Err(e) => send(WorkerEvent::RescanFinished {
                                 ok: false,
                                 message: format!("rescanblockchain failed: {}", e),
                             }),
@@ -737,9 +761,43 @@ fn estimate_sat_vb(client: &RpcClient, blocks: i64) -> Option<f64> {
     Some((btc_kvb * 100_000.0).max(1.0))
 }
 
+/// Strictly verify the RPC endpoint is a Bitcoin Machine Code (`bmcbitcoind`) node
+/// and never Bitcoin Core or another daemon.
+pub fn is_bmc_node(subversion: &str, net_info: &Value) -> bool {
+    subversion.contains("BitcoinMachineCode") || net_info.get("bmc_build_commit").is_some()
+}
+
 fn fetch_all(client: &RpcClient) -> (NodeSnapshot, WalletSnapshot) {
     let mut ns = NodeSnapshot::default();
     let mut ws = WalletSnapshot::default();
+
+    // 1. Verify node identity FIRST — refuse non-BMC nodes (e.g. Bitcoin Core) before any wallet/chain calls.
+    match client.call("getnetworkinfo", json!([])) {
+        Ok(ni) => {
+            let subver = ni.get("subversion").and_then(|s| s.as_str()).unwrap_or("").to_string();
+            if !is_bmc_node(&subver, &ni) {
+                ns.connected = false;
+                ns.subversion = subver.clone();
+                ns.chain = Chain::as_str(&client.config().chain).to_string();
+                let reported = if subver.is_empty() { "<unknown>" } else { &subver };
+                ns.error = Some(format!(
+                    "Connection refused: endpoint reported '{}' instead of Bitcoin Machine Code (bmcbitcoind). bmc-gui only connects to bmcbitcoind nodes — never Bitcoin Core. Update Host/Port/Datadir in Node & Connection.",
+                    reported
+                ));
+                return (ns, ws);
+            }
+            ns.subversion = subver;
+            ns.connections = ni.get("connections").and_then(|n| n.as_i64()).unwrap_or(0);
+            ns.connections_in = ni.get("connections_in").and_then(|n| n.as_i64()).unwrap_or(0);
+            ns.connections_out = ni.get("connections_out").and_then(|n| n.as_i64()).unwrap_or(0);
+        }
+        Err(e) => {
+            ns.connected = false;
+            ns.error = Some(e.to_string());
+            ns.chain = Chain::as_str(&client.config().chain).to_string();
+            return (ns, ws);
+        }
+    }
 
     match client.call("getblockchaininfo", json!([])) {
         Ok(bci) => {
@@ -758,13 +816,6 @@ fn fetch_all(client: &RpcClient) -> (NodeSnapshot, WalletSnapshot) {
             ns.chain = Chain::as_str(&client.config().chain).to_string();
             return (ns, ws);
         }
-    }
-
-    if let Ok(ni) = client.call("getnetworkinfo", json!([])) {
-        ns.subversion = ni.get("subversion").and_then(|s| s.as_str()).unwrap_or("").to_string();
-        ns.connections = ni.get("connections").and_then(|n| n.as_i64()).unwrap_or(0);
-        ns.connections_in = ni.get("connections_in").and_then(|n| n.as_i64()).unwrap_or(0);
-        ns.connections_out = ni.get("connections_out").and_then(|n| n.as_i64()).unwrap_or(0);
     }
 
     if let Ok(mi) = client.call("getmempoolinfo", json!([])) {
@@ -924,4 +975,27 @@ fn fetch_all(client: &RpcClient) -> (NodeSnapshot, WalletSnapshot) {
     }
 
     (ns, ws)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bmc_node_filter_rejects_bitcoin_core() {
+        assert!(is_bmc_node(
+            "/Satoshi:31.1.0(BitcoinMachineCode:0.2.0)/",
+            &json!({"bmc_build_commit": "b923b7fa"})
+        ));
+        assert!(is_bmc_node(
+            "/Satoshi:31.1.0(BitcoinMachineCode:0.0.1)/",
+            &json!({})
+        ));
+        assert!(is_bmc_node("", &json!({"bmc_build_commit": "ce4198f4"})));
+
+        assert!(!is_bmc_node("/Satoshi:31.1.0/", &json!({})));
+        assert!(!is_bmc_node("/Satoshi:28.1.0/", &json!({})));
+        assert!(!is_bmc_node("/Satoshi:27.1.0/Knots:20240801/", &json!({})));
+        assert!(!is_bmc_node("", &json!({})));
+    }
 }

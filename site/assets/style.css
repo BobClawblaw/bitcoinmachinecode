@@ -96,8 +96,8 @@ a:hover { text-decoration: underline; }
   justify-content: center;
   width: 30px; height: 30px;
   border-radius: 8px;
-  background: linear-gradient(135deg, #f7931a, #ea580c);
-  color: #fff;
+  background: linear-gradient(135deg, #f09a2e, #e0821c);
+  color: #0b0f17;
   font-family: var(--font-mono);
   font-weight: 800;
   font-size: 13px;
@@ -247,9 +247,9 @@ li { margin-bottom: 6px; }
   margin-top: 18px;
 }
 .btn-primary {
-  background: var(--accent);
-  color: #fff;
-  font-weight: 600;
+  background: #e69a3e;
+  color: #0b0f17;
+  font-weight: 700;
   padding: 9px 16px;
   border-radius: 8px;
   font-size: 14px;

@@ -243,6 +243,30 @@ impl RpcClient {
     }
 
     pub fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.call_with_agent(&self.agent, method, params)
+    }
+
+    pub fn call_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        read_timeout_secs: u64,
+    ) -> Result<Value, RpcError> {
+        let timeout = Duration::from_secs(read_timeout_secs.max(5));
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(5))
+            .timeout_read(timeout)
+            .timeout_write(Duration::from_secs(30))
+            .build();
+        self.call_with_agent(&agent, method, params)
+    }
+
+    fn call_with_agent(
+        &self,
+        agent: &ureq::Agent,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RpcError> {
         let url = format!("http://{}:{}/", self.cfg.host, self.cfg.port);
         let auth = self.auth_header()?;
         let body = json!({
@@ -256,8 +280,7 @@ impl RpcClient {
             message: format!("JSON encode error: {}", e),
         })?;
 
-        let resp_str = match self
-            .agent
+        let resp_str = match agent
             .post(&url)
             .set("Authorization", &auth)
             .set("Content-Type", "application/json")

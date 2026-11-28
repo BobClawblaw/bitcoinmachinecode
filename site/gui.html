@@ -47,6 +47,7 @@
     <a class="nav-link nav-sub" href="#receive-screen">Receive &amp; BIP21 QR</a>
     <a class="nav-link nav-sub" href="#send-screen">Send &amp; Coin Control</a>
     <a class="nav-link nav-sub" href="#psbt-screen">Hardware &amp; PSBT Workbench</a>
+    <a class="nav-link nav-sub" href="#wallets-screen">Wallets &amp; Rescan</a>
     <a class="nav-link nav-sub" href="#node-screen">Node, Peers &amp; Indexes</a>
     <a class="nav-link nav-sub" href="#install-run">Install &amp; Connect</a>
   </nav>
@@ -146,8 +147,21 @@
         <figcaption>Hardware &amp; PSBT Workbench &mdash; Connected USB HWI signer, decoded PSBT summary, and air-gapped .psbt/QR controls.</figcaption>
       </figure>
 
-      <h2 id="node-screen">5. Node Connection, Peers &amp; Zero-Delay Indexes</h2>
+      <h2 id="wallets-screen">5. Wallets, Descriptors &amp; Blockchain Rescan</h2>
       <p>
+        Create watch-only vaults, import account-level output descriptors, encrypt/unlock/backup wallets, and run
+        <code>rescanblockchain</code> with 1-click height presets (<code>Genesis (0)</code>, <code>SegWit (481,824)</code>,
+        <code>Taproot (709,632)</code>, <code>Last 1,000</code>, or <code>Last 10,000</code> blocks) and live scan status.
+      </p>
+      <figure class="gui-shot-card">
+        <img src="assets/gui-wallets.png" alt="bmc-gui Wallets, Descriptors and Blockchain Rescan screen with height presets and active descriptors" loading="lazy" data-lightbox>
+        <figcaption>Wallets &amp; Rescan &mdash; Watch-only vault management, 1-click rescan presets, and active BIP84 descriptors.</figcaption>
+      </figure>
+
+      <h2 id="node-screen">6. Node Connection (<code>bmcbitcoind</code> Only), Peers &amp; Indexes</h2>
+      <p>
+        <code>bmc-gui</code> verifies <code>getnetworkinfo</code> before issuing any wallet calls and connects
+        <strong>exclusively to Bitcoin Machine Code (<code>bmcbitcoind</code>) nodes</strong> (Bitcoin Core endpoints are refused).
         Configure local <code>.cookie</code> auto-discovery or remote host/port/user/password RPC credentials
         (saved automatically to <code>~/.bmc/gui_config.json</code> without persisting plaintext passwords),
         inspect live inbound/outbound BIP324 v2 encrypted peers, and monitor all 5 zero-delay indexes
