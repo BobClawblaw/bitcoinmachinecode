@@ -7,9 +7,13 @@ fuzz_wallet_addr
 fuzz_rpc_json
 fuzz_script_diff_inproc
 lf_*
+cov_*
 *.o
+*.profraw
+*.profdata
 crashes/
 fuzz_continuous.log*
 fuzz_stats.json*
 corpus/
+corpus_live/
 *.dSYM/

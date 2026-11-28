@@ -7,7 +7,9 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 #include "guard_buf.h"
+#include "abi_poison.h"
 
 extern int tx_parse(unsigned long long info[8], const void* tx, unsigned long txlen);
 extern int tx_txid(unsigned char out[32], const void* tx, unsigned long txlen,
@@ -34,16 +36,25 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     unsigned long long info_hi[8] = {0}, info_lo[8] = {0};
     unsigned char txid_hi[32] = {0}, txid_lo[32] = {0};
 
-    /* 1. Flush against UPPER PROT_NONE page (catches 1-byte over-reads) */
-    uint8_t* p_hi = guard_buf_place_hi(&g_in, data, size);
-    int r_hi = tx_parse(info_hi, p_hi, (unsigned long)size);
-    uint8_t* sc_hi = g_scratch.data + g_scratch.data_cap - (size ? size : 1);
-    int t_hi = tx_txid(txid_hi, p_hi, (unsigned long)size, sc_hi, (unsigned long)(size ? size : 1));
+    uint64_t p1 = abi_poison_seed(data, size, 0x1001ULL);
+    uint64_t p2 = abi_poison_seed(data, size, 0x2002ULL);
 
-    /* 2. Flush against LOWER PROT_NONE page (catches CompactSize negative wrap) */
+    /* 1. Flush against UPPER PROT_NONE page (catches 1-byte over-reads + ABI clobbers) */
+    uint8_t* p_hi = guard_buf_place_hi(&g_in, data, size);
+    int r_hi = (int)abi_poison_call3((void*)tx_parse, (uint64_t)(uintptr_t)info_hi,
+                                     (uint64_t)(uintptr_t)p_hi, (uint64_t)size, p1);
+    uint8_t* sc_hi = g_scratch.data + g_scratch.data_cap - (size ? size : 1);
+    int t_hi = (int)abi_poison_call5((void*)tx_txid, (uint64_t)(uintptr_t)txid_hi,
+                                     (uint64_t)(uintptr_t)p_hi, (uint64_t)size,
+                                     (uint64_t)(uintptr_t)sc_hi, (uint64_t)(size ? size : 1), p2);
+
+    /* 2. Flush against LOWER PROT_NONE page (catches CompactSize negative wrap + ABI clobbers) */
     uint8_t* p_lo = guard_buf_place_lo(&g_in, data, size);
-    int r_lo = tx_parse(info_lo, p_lo, (unsigned long)size);
-    int t_lo = tx_txid(txid_lo, p_lo, (unsigned long)size, g_scratch.data, (unsigned long)(size ? size : 1));
+    int r_lo = (int)abi_poison_call3((void*)tx_parse, (uint64_t)(uintptr_t)info_lo,
+                                     (uint64_t)(uintptr_t)p_lo, (uint64_t)size, p1 ^ 0x55AAULL);
+    int t_lo = (int)abi_poison_call5((void*)tx_txid, (uint64_t)(uintptr_t)txid_lo,
+                                     (uint64_t)(uintptr_t)p_lo, (uint64_t)size,
+                                     (uint64_t)(uintptr_t)g_scratch.data, (uint64_t)(size ? size : 1), p2 ^ 0xAA55ULL);
 
     /* Determinism invariant: buffer address must never affect verdict or txid */
     if (r_hi != r_lo || t_hi != t_lo) abort();

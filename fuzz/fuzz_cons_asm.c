@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include "guard_buf.h"
+#include "abi_poison.h"
 
 extern int cons_verify(const void* block, unsigned long len, void* txid_scratch, unsigned long cap);
 
@@ -25,11 +26,15 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     ensure_init();
     if (size > 128 * 1024) size = 128 * 1024;
 
+    uint64_t p = abi_poison_seed(data, size, 0x3003ULL);
+
     uint8_t* p_hi = guard_buf_place_hi(&g_blk, data, size);
-    int r_hi = cons_verify(p_hi, (unsigned long)size, g_txid_scratch, 4096);
+    int r_hi = (int)abi_poison_call4((void*)cons_verify, (uint64_t)(uintptr_t)p_hi,
+                                     (uint64_t)size, (uint64_t)(uintptr_t)g_txid_scratch, 4096ULL, p);
 
     uint8_t* p_lo = guard_buf_place_lo(&g_blk, data, size);
-    int r_lo = cons_verify(p_lo, (unsigned long)size, g_txid_scratch, 4096);
+    int r_lo = (int)abi_poison_call4((void*)cons_verify, (uint64_t)(uintptr_t)p_lo,
+                                     (uint64_t)size, (uint64_t)(uintptr_t)g_txid_scratch, 4096ULL, p ^ 0xA5A5ULL);
 
     if (r_hi != r_lo) abort();
     return 0;

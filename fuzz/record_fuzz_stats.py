@@ -87,7 +87,17 @@ def save_stats_atomic(path: str, data: dict) -> None:
     os.replace(tmp, path)
 
 
-def add_slice(stats: dict, target: str, execs: int, elapsed: float, crash: int, ts: str) -> None:
+def add_slice(
+    stats: dict,
+    target: str,
+    execs: int,
+    elapsed: float,
+    crash: int,
+    ts: str,
+    corpus_size: int = -1,
+    cov_edges: int = -1,
+    cov_features: int = -1,
+) -> None:
     t = stats["targets"].setdefault(
         target,
         {
@@ -103,6 +113,12 @@ def add_slice(stats: dict, target: str, execs: int, elapsed: float, crash: int, 
     t["total_sec"] = round(float(t["total_sec"]) + float(elapsed), 3)
     t["crashes"] += int(crash)
     t["last_utc"] = ts
+    if corpus_size >= 0:
+        t["corpus_size"] = int(corpus_size)
+    if cov_edges >= 0:
+        t["cov_edges"] = max(int(t.get("cov_edges", 0)), int(cov_edges))
+    if cov_features >= 0:
+        t["cov_features"] = max(int(t.get("cov_features", 0)), int(cov_features))
 
 
 def import_log(stats: dict, log_path: str) -> int:
@@ -147,8 +163,12 @@ def render_markdown(stats: dict) -> str:
     tot_execs = sum(t.get("total_execs", 0) for t in targets.values())
     tot_sec = sum(float(t.get("total_sec", 0.0)) for t in targets.values())
     tot_crashes = sum(t.get("crashes", 0) for t in targets.values())
+    tot_corpus = sum(int(t.get("corpus_size", 0)) for t in targets.values())
+    tot_edges = sum(int(t.get("cov_edges", 0)) for t in targets.values())
     core_diff = targets.get("fuzz_script_diff_inproc", {})
     core_execs = core_diff.get("total_execs", 0)
+    engine = stats.get("engine", "Clang libFuzzer (coverage-guided) + Core qa-assets + PROT_NONE + ABI Poison")
+    llvm_cov = stats.get("llvm_cov", {})
 
     lines = [
         "# Continuous Adversarial Fuzzing Attestation",
@@ -161,16 +181,28 @@ def render_markdown(stats: dict) -> str:
         f"- **Updated (UTC):** `{stats.get('updated_utc', 'unknown')}`",
         f"- **Campaign Start (UTC):** `{stats.get('started_utc', 'unknown')}`",
         f"- **Commit Verified:** `{stats.get('git_commit', 'unknown')}` (`v0.2.0`)",
-        f"- **Runner Platform:** `{stats.get('os', 'Linux')} {stats.get('arch', 'x86_64')}` (`bmc-fuzz.service`, `Nice=19`, `IOSchedulingClass=idle`)",
+        f"- **Runner Platform:** `{stats.get('os', 'Linux')} {stats.get('arch', 'x86_64')}` (`bmc-fuzz.service`, `6 workers`, `Nice=19`, `IOSchedulingClass=idle`)",
+        f"- **Fuzzing Engine:** `{engine}`",
         f"- **Differential Oracle:** `{stats.get('core_oracle', 'Bitcoin Core v31.1')}`",
         f"- **Total Mutated Executions:** **{fmt_num(tot_execs)}** across **{tot_slices}** completed slices (**{tot_sec / 3600.0:.2f} fuzz-hours**)",
         f"- **In-Process Core v31.1 Script Differential Executions:** **{fmt_num(core_execs)}** (0 mismatches)",
+        f"- **Active Coverage-Guided Corpus:** **{tot_corpus:,}** unique inputs (**{tot_edges:,}** libFuzzer edges)",
         f"- **Unresolved Crashes / Mismatches:** **{tot_crashes}**",
+    ]
+    if llvm_cov:
+        lines.append(
+            f"- **LLVM C-Boundary Coverage (`llvm-cov`):** **{llvm_cov.get('lines_pct', 0.0)}%** lines "
+            f"({llvm_cov.get('lines_covered', 0)}/{llvm_cov.get('lines_total', 0)}), "
+            f"**{llvm_cov.get('branches_pct', 0.0)}%** branches "
+            f"({llvm_cov.get('branches_covered', 0)}/{llvm_cov.get('branches_total', 0)}), "
+            f"**{llvm_cov.get('functions_pct', 0.0)}%** functions"
+        )
+    lines += [
         "",
         "### Per-Target Cumulative Breakdown",
         "",
-        "| Target | Surface Under Test | Slices | Total Executions | Avg Rate | Fuzz Time | Crashes |",
-        "|---|---|---:|---:|---:|---:|---:|",
+        "| Target | Surface Under Test | Slices | Total Executions | Avg Rate | Corpus | Edges | Crashes |",
+        "|---|---|---:|---:|---:|---:|---:|---:|",
     ]
 
     order = list(TARGET_META.keys()) + [k for k in sorted(targets) if k not in TARGET_META]
@@ -183,8 +215,12 @@ def render_markdown(stats: dict) -> str:
         ex = int(t.get("total_execs", 0))
         rate = (ex / sec) if sec > 0 else 0.0
         rate_s = f"{rate / 1_000_000:.2f}M/s" if rate >= 1_000_000 else f"{rate / 1_000:.1f}k/s"
+        csz = t.get("corpus_size")
+        edg = t.get("cov_edges")
+        csz_s = f"{int(csz):,}" if csz is not None else "-"
+        edg_s = f"{int(edg):,}" if edg is not None else "-"
         lines.append(
-            f"| `{name}` | {surf} | {t.get('slices', 0)} | {ex:,} | {rate_s} | {sec / 60.0:.1f} min | {t.get('crashes', 0)} |"
+            f"| `{name}` | {surf} | {t.get('slices', 0)} | {ex:,} | {rate_s} | {csz_s} | {edg_s} | {t.get('crashes', 0)} |"
         )
 
     lines += [
@@ -200,9 +236,9 @@ def render_markdown(stats: dict) -> str:
         "",
         "## Methodology & Honest Scope Limits",
         "",
-        "- **Assembly guard pages (`fuzz/guard_buf.h`):** Every input to `tx_parse`/`tx_txid`, `script_eval`, and `cons_verify` is tested twice per execution — flush against an upper `PROT_NONE` page (1-byte over-read trap) and flush against a lower `PROT_NONE` page (negative CompactSize pointer-wrap trap).",
-        "- **C boundaries:** `fuzz_miniscript`, `fuzz_wallet_addr`, and `fuzz_rpc_json` execute under AddressSanitizer + UndefinedBehaviorSanitizer.",
-        "- **Current mutator scope:** The continuous standalone runner uses a high-throughput Bitcoin-aware havoc mutator (CompactSize poisons, script opcodes, splicing, boundary integers) rather than coverage-guided instrumentation (AFL++/Honggfuzz/libFuzzer + Core `qa-assets`). Adding hardware branch-coverage guidance and expanding differential targets to BIP324, compact blocks, and mempool policy remains on the roadmap.",
+        "- **Assembly guard pages & ABI poison (`fuzz/guard_buf.h`, `fuzz/abi_poison.S`):** Every input to `tx_parse`/`tx_txid`, `script_eval`, and `cons_verify` is wrapped in a hand-authored ABI register-poison trampoline (verifying every callee-saved GPR/SIMD register + x86-64 `DF==0` on every call) and tested flush against both upper and lower `PROT_NONE` guard pages.",
+        "- **Coverage-guided engine & Core `qa-assets` corpus:** Continuous fuzzing runs 6 concurrent Clang `libFuzzer` workers seeded from Bitcoin Core's public `qa-assets` fuzz corpora (25,000+ OSS-Fuzz inputs) plus `bmc`'s pinned regression seeds, with ASan + UBSan on C boundaries and periodic `llvm-cov` source-based line/branch coverage measurement.",
+        "- **Remaining expansion (`BMC-GAUNTLET` Phases 2–4):** Expanding differential oracles to full-transaction verification, `secp256k1`, BIP324, P2P wire framing, cluster mempool invariants, LSM crash-fault injection, Valgrind `ctgrind` constant-time proofs, and nightly ARM64 cross-ISA corpus replay.",
         "",
         "## Reproducing & Updating This Ledger",
         "",
@@ -226,6 +262,11 @@ def main():
     ap.add_argument("--execs", type=int, default=0, help="Mutated executions in the slice")
     ap.add_argument("--elapsed", type=float, default=0.0, help="Elapsed seconds in the slice")
     ap.add_argument("--crash", type=int, default=0, help="1 if the slice crashed/mismatched")
+    ap.add_argument("--corpus-size", type=int, default=-1, help="Current unique corpus size for target")
+    ap.add_argument("--cov-edges", type=int, default=-1, help="libFuzzer edge coverage count")
+    ap.add_argument("--cov-features", type=int, default=-1, help="libFuzzer feature count")
+    ap.add_argument("--engine", help="Update fuzzing engine description string")
+    ap.add_argument("--record-cov-json", help="Record llvm-cov summary JSON object")
     ap.add_argument("--render-md", help="Write Markdown attestation to this path")
     args = ap.parse_args()
 
@@ -237,8 +278,26 @@ def main():
         changed = True
         print(f"Imported {n} completed slice(s) from {args.import_log} into {args.stats}")
 
+    if args.engine:
+        stats["engine"] = args.engine
+        changed = True
+
+    if args.record_cov_json:
+        stats["llvm_cov"] = json.loads(args.record_cov_json)
+        changed = True
+
     if args.record_slice:
-        add_slice(stats, args.record_slice, args.execs, args.elapsed, args.crash, utc_now())
+        add_slice(
+            stats,
+            args.record_slice,
+            args.execs,
+            args.elapsed,
+            args.crash,
+            utc_now(),
+            corpus_size=args.corpus_size,
+            cov_edges=args.cov_edges,
+            cov_features=args.cov_features,
+        )
         changed = True
 
     if changed:

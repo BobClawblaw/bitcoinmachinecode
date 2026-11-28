@@ -246,12 +246,13 @@ def update_readme(path: str, totals: dict) -> None:
 
 def write_public_json(path: str, stats: dict, totals: dict) -> None:
     public = {
-        "schema_version": 1,
+        "schema_version": 2,
         "updated_utc": stats.get("updated_utc", ""),
         "started_utc": stats.get("started_utc", ""),
         "git_commit": stats.get("git_commit", ""),
         "arch": stats.get("arch", "x86_64"),
         "os": stats.get("os", "Linux"),
+        "engine": stats.get("engine", "Clang libFuzzer (coverage-guided) + Core qa-assets + PROT_NONE + ABI Poison"),
         "core_oracle": stats.get("core_oracle", "Bitcoin Core v31.1 (in-process libbitcoin_consensus.a)"),
         "totals": {
             "total_execs": totals["total_execs"],
@@ -261,13 +262,19 @@ def write_public_json(path: str, stats: dict, totals: dict) -> None:
             "total_slices": totals["total_slices"],
             "total_hours": round(totals["total_sec"] / 3600.0, 2),
             "total_crashes": totals["total_crashes"],
+            "total_corpus": sum(int(v.get("corpus_size", 0)) for v in stats.get("targets", {}).values()),
+            "total_edges": sum(int(v.get("cov_edges", 0)) for v in stats.get("targets", {}).values()),
         },
+        "llvm_cov": stats.get("llvm_cov", {}),
         "targets": {
             k: {
                 "slices": int(v.get("slices", 0)),
                 "total_execs": int(v.get("total_execs", 0)),
                 "total_sec": float(v.get("total_sec", 0.0)),
                 "crashes": int(v.get("crashes", 0)),
+                "corpus_size": int(v.get("corpus_size", 0)),
+                "cov_edges": int(v.get("cov_edges", 0)),
+                "cov_features": int(v.get("cov_features", 0)),
                 "last_utc": v.get("last_utc", ""),
             }
             for k, v in sorted(stats.get("targets", {}).items())

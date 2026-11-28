@@ -94,15 +94,18 @@ else
 	  bitcoin_hmac.o bitcoin_bip32.o bech32.o bitcoin_utxo.o bitcoin_script.o
 endif
 
-# Assembly guard-page fuzz targets (non-ASan driver + double-sided PROT_NONE pages)
-fuzz_tx_asm: fuzz_tx_asm.c fuzz_main_standalone.c guard_buf.h
-	$(CC) $(NOPIE) $(BASE_CFLAGS) -o $@ fuzz_tx_asm.c fuzz_main_standalone.c $(TX_OBJS) $(LDFLAGS_EXTRA)
+# Assembly guard-page + ABI register-poison fuzz targets (non-ASan driver + double-sided PROT_NONE pages)
+abi_poison.o: abi_poison.S
+	$(CC) $(NOPIE) -c -O2 -g abi_poison.S -o abi_poison.o
 
-fuzz_script_asm: fuzz_script_asm.c fuzz_main_standalone.c guard_buf.h
-	$(CC) $(NOPIE) $(BASE_CFLAGS) -o $@ fuzz_script_asm.c fuzz_main_standalone.c $(INTERP_OBJS) $(LDFLAGS_EXTRA)
+fuzz_tx_asm: fuzz_tx_asm.c fuzz_main_standalone.c guard_buf.h abi_poison.h abi_poison.o
+	$(CC) $(NOPIE) $(BASE_CFLAGS) -o $@ fuzz_tx_asm.c fuzz_main_standalone.c abi_poison.o $(TX_OBJS) $(LDFLAGS_EXTRA)
 
-fuzz_cons_asm: fuzz_cons_asm.c fuzz_main_standalone.c guard_buf.h
-	$(CC) $(NOPIE) $(BASE_CFLAGS) -o $@ fuzz_cons_asm.c fuzz_main_standalone.c $(CONS_OBJS) $(LDFLAGS_EXTRA)
+fuzz_script_asm: fuzz_script_asm.c fuzz_main_standalone.c guard_buf.h abi_poison.h abi_poison.o
+	$(CC) $(NOPIE) $(BASE_CFLAGS) -o $@ fuzz_script_asm.c fuzz_main_standalone.c abi_poison.o $(INTERP_OBJS) $(LDFLAGS_EXTRA)
+
+fuzz_cons_asm: fuzz_cons_asm.c fuzz_main_standalone.c guard_buf.h abi_poison.h abi_poison.o
+	$(CC) $(NOPIE) $(BASE_CFLAGS) -o $@ fuzz_cons_asm.c fuzz_main_standalone.c abi_poison.o $(CONS_OBJS) $(LDFLAGS_EXTRA)
 
 # C boundary fuzz targets (ASan + UBSan enabled)
 fuzz_miniscript: fuzz_miniscript.c fuzz_main_standalone.c ../asm/miniscript.c
@@ -117,18 +120,32 @@ fuzz_rpc_json: fuzz_rpc_json.c fuzz_main_standalone.c ../asm/rpc_json.c
 # In-process Bitcoin Core v31.1 differential fuzzer (Linux x86-64 with Core build)
 diff-inproc: prep fuzz_script_diff_inproc
 
-fuzz_script_diff_inproc: fuzz_script_diff_inproc.cpp fuzz_main_standalone.c guard_buf.h
+fuzz_script_diff_inproc: fuzz_script_diff_inproc.cpp fuzz_main_standalone.c guard_buf.h abi_poison.h abi_poison.o
 	$(CC) $(NOPIE) $(BASE_CFLAGS) -c fuzz_main_standalone.c -o fuzz_main_standalone.o
 	$(CXX) $(NOPIE) -std=c++20 -O2 -g -I. -I$(CORE_SRC)/src -I$(CORE_BUILD)/src \
-	  -o $@ fuzz_script_diff_inproc.cpp fuzz_main_standalone.o $(INTERP_OBJS) $(CORE_LIBS) $(LDFLAGS_EXTRA)
+	  -o $@ fuzz_script_diff_inproc.cpp fuzz_main_standalone.o abi_poison.o $(INTERP_OBJS) $(CORE_LIBS) $(LDFLAGS_EXTRA)
 
-# Clang libFuzzer build (requires clang with compiler-rt fuzzer runtime)
-libfuzzer: prep
-	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer -o lf_tx_asm fuzz_tx_asm.c $(TX_OBJS) $(LDFLAGS_EXTRA)
-	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer -o lf_script_asm fuzz_script_asm.c $(INTERP_OBJS) $(LDFLAGS_EXTRA)
-	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer -o lf_cons_asm fuzz_cons_asm.c $(CONS_OBJS) $(LDFLAGS_EXTRA)
+# Coverage-guided Clang libFuzzer targets (Linux x86-64 / Clang 17+ with compiler-rt fuzzer)
+libfuzzer: prep abi_poison.o
+	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer -o lf_tx_asm fuzz_tx_asm.c abi_poison.o $(TX_OBJS) $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer -o lf_script_asm fuzz_script_asm.c abi_poison.o $(INTERP_OBJS) $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer -o lf_cons_asm fuzz_cons_asm.c abi_poison.o $(CONS_OBJS) $(LDFLAGS_EXTRA)
 	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer,address,undefined -o lf_miniscript fuzz_miniscript.c ../asm/miniscript.c $(MINI_EXTRA) $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer,address,undefined -I../asm/daemon -o lf_wallet_addr fuzz_wallet_addr.c $(WALLET_OBJS) $(LDFLAGS_EXTRA)
 	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer,address,undefined -o lf_rpc_json fuzz_rpc_json.c ../asm/rpc_json.c $(LDFLAGS_EXTRA)
+
+libfuzzer-diff: prep abi_poison.o
+	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer -I. -I$(CORE_SRC)/src -I$(CORE_BUILD)/src \
+	  -o lf_script_diff_inproc fuzz_script_diff_inproc.cpp abi_poison.o $(INTERP_OBJS) $(CORE_LIBS) $(LDFLAGS_EXTRA)
+
+# Source-based LLVM coverage binaries for C boundary targets (llvm-cov report/export)
+coverage-bins: prep
+	clang $(NOPIE) $(BASE_CFLAGS) -fprofile-instr-generate -fcoverage-mapping \
+	  -o cov_miniscript fuzz_miniscript.c fuzz_main_standalone.c ../asm/miniscript.c $(MINI_EXTRA) $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) -fprofile-instr-generate -fcoverage-mapping -I../asm/daemon \
+	  -o cov_wallet_addr fuzz_wallet_addr.c fuzz_main_standalone.c $(WALLET_OBJS) $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) -fprofile-instr-generate -fcoverage-mapping \
+	  -o cov_rpc_json fuzz_rpc_json.c fuzz_main_standalone.c ../asm/rpc_json.c $(LDFLAGS_EXTRA)
 
 seeds:
 	@python3 gen_seeds.py
@@ -150,4 +167,4 @@ smoke: all seeds
 	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 ./fuzz_rpc_json --mutate=25000 --seed=0x20261127 corpus/rpc_json
 
 clean:
-	rm -f $(TARGETS) fuzz_script_diff_inproc fuzz_main_standalone.o lf_*
+	rm -f $(TARGETS) fuzz_script_diff_inproc fuzz_main_standalone.o abi_poison.o lf_* cov_* *.profraw *.profdata

@@ -1,32 +1,32 @@
 #!/usr/bin/env bash
-# fuzz/run_continuous_fuzz.sh -- 24/7 low-priority continuous adversarial fuzzing
-# supervisor for Bitcoin Machine Code (bmc).
+# fuzz/run_continuous_fuzz.sh -- BMC-GAUNTLET Phase 1 continuous coverage-guided
+# 6-worker adversarial fuzzing supervisor for Bitcoin Machine Code (bmc).
 #
-# Rotates across every built assembly guard-page target, C ASan/UBSan target,
-# and (when built against Bitcoin Core v31.1) the in-process Core differential
-# script fuzzer `fuzz_script_diff_inproc`.
+# When Clang libFuzzer binaries (`lf_*`) are present, runs up to FUZZ_WORKERS
+# (default 6) targets concurrently with coverage guidance, Bitcoin Core
+# `qa-assets` corpora, double-sided PROT_NONE guard pages, and the assembly
+# ABI register-poison trampoline (`abi_poison.S`), plus periodic `llvm-cov`
+# line/branch coverage measurement.
 #
-# Records cumulative stats atomically in `fuzz_stats.json` after every slice
-# and rotates `fuzz_continuous.log` once it exceeds MAX_LOG_BYTES (20 MiB).
+# Falls back cleanly to standalone havoc binaries if `lf_*` are not built.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "$HERE"
 
-SLICE_SEC="${SLICE_SEC:-120}"
+SLICE_SEC="${SLICE_SEC:-180}"
+FUZZ_WORKERS="${FUZZ_WORKERS:-6}"
 MAX_ROUNDS="${MAX_ROUNDS:-0}"
 CRASH_DIR="${CRASH_DIR:-$HERE/crashes}"
 LOG_FILE="${LOG_FILE:-$HERE/fuzz_continuous.log}"
 STATS_FILE="${STATS_FILE:-$HERE/fuzz_stats.json}"
-MAX_LOG_BYTES="${MAX_LOG_BYTES:-20971520}" # 20 MiB cap per log file (keeps .1 backup)
+LOCK_FILE="${STATS_FILE}.lock"
+QA_ASSETS_DIR="${QA_ASSETS_DIR:-/storage/bmc-qa-assets/fuzz_corpora}"
+MAX_LOG_BYTES="${MAX_LOG_BYTES:-20971520}" # 20 MiB cap per log file
 
-mkdir -p "$CRASH_DIR"
+mkdir -p "$CRASH_DIR" "$HERE/corpus_live"
 python3 gen_seeds.py >/dev/null
-
-# One-time backfill if fuzz_stats.json does not yet exist but a log does
-if [ ! -f "$STATS_FILE" ] && [ -f "$LOG_FILE" ]; then
-  python3 record_fuzz_stats.py --stats "$STATS_FILE" --import-log "$LOG_FILE" >/dev/null 2>&1 || true
-fi
+python3 seed_qa_assets.py --qa-assets "$QA_ASSETS_DIR" >/dev/null 2>&1 || true
 
 rotate_log_if_needed() {
   if [ -f "$LOG_FILE" ]; then
@@ -38,47 +38,120 @@ rotate_log_if_needed() {
   fi
 }
 
-export ASAN_OPTIONS="detect_leaks=0:abort_on_error=1"
+export ASAN_OPTIONS="detect_leaks=0:abort_on_error=1:allocator_may_return_null=1"
 export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
 
-TARGETS=(
-  "fuzz_tx_asm:corpus/tx"
-  "fuzz_script_asm:corpus/script"
-  "fuzz_cons_asm:corpus/cons"
-  "fuzz_miniscript:corpus/miniscript"
-  "fuzz_wallet_addr:corpus/wallet_addr"
-  "fuzz_rpc_json:corpus/rpc_json"
+# Target tuples: logical_name:libfuzzer_bin:standalone_bin:live_corpus
+TARGET_SPECS=(
+  "fuzz_script_diff_inproc:lf_script_diff_inproc:fuzz_script_diff_inproc:corpus_live/script_diff"
+  "fuzz_tx_asm:lf_tx_asm:fuzz_tx_asm:corpus_live/tx"
+  "fuzz_script_asm:lf_script_asm:fuzz_script_asm:corpus_live/script"
+  "fuzz_cons_asm:lf_cons_asm:fuzz_cons_asm:corpus_live/cons"
+  "fuzz_miniscript:lf_miniscript:fuzz_miniscript:corpus_live/miniscript"
+  "fuzz_wallet_addr:lf_wallet_addr:fuzz_wallet_addr:corpus_live/wallet_addr"
+  "fuzz_rpc_json:lf_rpc_json:fuzz_rpc_json:corpus_live/rpc_json"
 )
-if [ -x "./fuzz_script_diff_inproc" ]; then
-  TARGETS+=("fuzz_script_diff_inproc:corpus/script")
-fi
+
+run_one_target() {
+  local spec="$1"
+  IFS=':' read -r name lf_bin sa_bin corp <<< "$spec"
+  mkdir -p "$corp"
+  local tmp_out
+  tmp_out="$(mktemp)"
+
+  if [ -x "./$lf_bin" ]; then
+    local t0 t1 elap execs cov ft csz rc=0
+    t0="$(date +%s)"
+    "./$lf_bin" \
+      -max_total_time="$SLICE_SEC" \
+      -rss_limit_mb=2048 \
+      -max_len=65536 \
+      -print_final_stats=1 \
+      -artifact_prefix="$CRASH_DIR/${name}_" \
+      "$corp" >"$tmp_out" 2>&1 || rc=$?
+    t1="$(date +%s)"
+    elap=$((t1 - t0))
+    [ "$elap" -lt 1 ] && elap=1
+
+    execs="$(grep -E '^stat::number_of_executed_units:' "$tmp_out" | tail -n1 | awk '{print $2}' || true)"
+    local done_line
+    done_line="$(grep -E 'DONE|pulse|NEW|REDUCE' "$tmp_out" | tail -n1 || true)"
+    cov="$(echo "$done_line" | sed -n 's/.*cov: \([0-9]*\).*/\1/p')"
+    ft="$(echo "$done_line" | sed -n 's/.*ft: \([0-9]*\).*/\1/p')"
+    csz="$(find "$corp" -maxdepth 1 -type f | wc -l | tr -d ' ')"
+
+    if [ "$rc" -eq 0 ]; then
+      local rate=$(( ${execs:-0} / elap ))
+      flock "$LOCK_FILE" bash -c "
+        echo \"[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] [libFuzzer] $name: PASS execs=${execs:-0} (${rate}/s) elapsed=${elap}s cov=${cov:-0} ft=${ft:-0} corp=${csz}\" >> \"$LOG_FILE\"
+        python3 \"$HERE/record_fuzz_stats.py\" --stats \"$STATS_FILE\" \
+          --engine \"Clang libFuzzer (coverage-guided) + Core qa-assets + PROT_NONE + ABI Poison\" \
+          --record-slice \"$name\" --execs \"${execs:-0}\" --elapsed \"$elap\" --crash 0 \
+          --corpus-size \"${csz:-0}\" --cov-edges \"${cov:--1}\" --cov-features \"${ft:--1}\" >/dev/null 2>&1 || true
+      "
+    else
+      flock "$LOCK_FILE" bash -c "
+        echo \"[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] ALERT: CRASH OR DIFFERENTIAL MISMATCH IN $name (rc=$rc)! See $CRASH_DIR\" >> \"$LOG_FILE\"
+        tail -n 25 \"$tmp_out\" >> \"$LOG_FILE\"
+        python3 \"$HERE/record_fuzz_stats.py\" --stats \"$STATS_FILE\" \
+          --record-slice \"$name\" --execs \"${execs:-0}\" --elapsed \"$elap\" --crash 1 \
+          --corpus-size \"${csz:-0}\" >/dev/null 2>&1 || true
+      "
+    fi
+  elif [ -x "./$sa_bin" ]; then
+    if "./$sa_bin" --seconds="$SLICE_SEC" --crash-dir="$CRASH_DIR" "$corp" >"$tmp_out" 2>&1; then
+      local pass_line execs elap csz
+      pass_line="$(grep -m1 'PASS ' "$tmp_out" || true)"
+      execs="$(echo "$pass_line" | sed -n 's/.*mutated=\([0-9]*\).*/\1/p')"
+      elap="$(echo "$pass_line" | sed -n 's/.*elapsed=\([0-9.]*\)s.*/\1/p')"
+      csz="$(find "$corp" -maxdepth 1 -type f | wc -l | tr -d ' ')"
+      flock "$LOCK_FILE" bash -c "
+        cat \"$tmp_out\" >> \"$LOG_FILE\"
+        python3 \"$HERE/record_fuzz_stats.py\" --stats \"$STATS_FILE\" \
+          --record-slice \"$name\" --execs \"${execs:-0}\" --elapsed \"${elap:-0}\" --crash 0 \
+          --corpus-size \"${csz:-0}\" >/dev/null 2>&1 || true
+      "
+    else
+      flock "$LOCK_FILE" bash -c "
+        echo \"[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] ALERT: CRASH OR DIFFERENTIAL MISMATCH IN $name! See $CRASH_DIR\" >> \"$LOG_FILE\"
+        python3 \"$HERE/record_fuzz_stats.py\" --stats \"$STATS_FILE\" \
+          --record-slice \"$name\" --execs 0 --elapsed 0 --crash 1 >/dev/null 2>&1 || true
+      "
+    fi
+  fi
+  rm -f "$tmp_out"
+}
 
 round=0
 while true; do
   round=$((round + 1))
   rotate_log_if_needed
   ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-  echo "[$ts] === fuzz round $round (${#TARGETS[@]} targets, ${SLICE_SEC}s/target) ===" | tee -a "$LOG_FILE"
-  for entry in "${TARGETS[@]}"; do
-    bin="${entry%%:*}"
-    corp="${entry#*:}"
-    if [ ! -x "./$bin" ]; then
-      continue
-    fi
-    tmp_out="$(mktemp)"
-    if "./$bin" --seconds="$SLICE_SEC" --crash-dir="$CRASH_DIR" "$corp" 2>&1 | tee -a "$LOG_FILE" > "$tmp_out"; then
-      pass_line="$(grep -m1 "PASS " "$tmp_out" || true)"
-      execs="$(echo "$pass_line" | sed -n 's/.*mutated=\([0-9]*\).*/\1/p')"
-      elap="$(echo "$pass_line" | sed -n 's/.*elapsed=\([0-9.]*\)s.*/\1/p')"
-      python3 record_fuzz_stats.py --stats "$STATS_FILE" \
-        --record-slice "$bin" --execs "${execs:-0}" --elapsed "${elap:-0}" --crash 0 >/dev/null 2>&1 || true
-    else
-      echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] ALERT: CRASH OR DIFFERENTIAL MISMATCH IN $bin! See $CRASH_DIR" | tee -a "$LOG_FILE"
-      python3 record_fuzz_stats.py --stats "$STATS_FILE" \
-        --record-slice "$bin" --execs 0 --elapsed 0 --crash 1 >/dev/null 2>&1 || true
-    fi
-    rm -f "$tmp_out"
+  echo "[$ts] === BMC-GAUNTLET round $round (${#TARGET_SPECS[@]} targets, max ${FUZZ_WORKERS} concurrent workers, ${SLICE_SEC}s/slice) ===" | tee -a "$LOG_FILE"
+
+  # Launch targets with bounded concurrency (max FUZZ_WORKERS running at once)
+  pids=()
+  for spec in "${TARGET_SPECS[@]}"; do
+    while [ "${#pids[@]}" -ge "$FUZZ_WORKERS" ]; do
+      wait -n || true
+      alive=()
+      for p in "${pids[@]}"; do
+        if kill -0 "$p" 2>/dev/null; then
+          alive+=("$p")
+        fi
+      done
+      pids=("${alive[@]}")
+    done
+    run_one_target "$spec" &
+    pids+=("$!")
   done
+  wait || true
+
+  # Measure true LLVM C-boundary line/branch coverage on round 1 and every 5 rounds
+  if [ "$round" -eq 1 ] || [ $((round % 5)) -eq 0 ]; then
+    flock "$LOCK_FILE" python3 "$HERE/measure_coverage.py" --stats "$STATS_FILE" 2>&1 | tee -a "$LOG_FILE" || true
+  fi
+
   if [ "$MAX_ROUNDS" -gt 0 ] && [ "$round" -ge "$MAX_ROUNDS" ]; then
     break
   fi

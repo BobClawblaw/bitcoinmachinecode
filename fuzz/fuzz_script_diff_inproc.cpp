@@ -24,6 +24,7 @@
 
 extern "C" {
 #include "guard_buf.h"
+#include "abi_poison.h"
 
 #define ELEM_SIZE 528
 #define MAX_STACK 1000
@@ -121,11 +122,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         off += elen;
     }
 
-    /* 1. Run bmc assembly script_eval with upper guard page */
+    /* 1. Run bmc assembly script_eval with upper guard page + ABI register poison trampoline */
     uint8_t* p_hi = guard_buf_place_hi(&g_script, sc_raw, sc_len);
     bmc.script = p_hi;
     bmc.script_len = sc_len;
-    int bmc_ok = script_eval(&bmc);
+    uint64_t poison = abi_poison_seed(sc_raw, sc_len, flags ^ (uint64_t)sigv);
+    int bmc_ok = (int)abi_poison_call1((void*)script_eval, (uint64_t)(uintptr_t)&bmc, poison);
 
     /* 2. Run Bitcoin Core EvalScript in-process */
     CMutableTransaction mtx;

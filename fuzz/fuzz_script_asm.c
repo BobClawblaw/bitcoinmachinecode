@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "guard_buf.h"
+#include "abi_poison.h"
 
 #define ELEM_SIZE 528
 #define MAX_STACK 1000
@@ -85,7 +86,8 @@ static void run_one(uint8_t* script_ptr, size_t script_len,
         off += elen;
     }
 
-    int ok = script_eval(&st);
+    uint64_t p = abi_poison_seed(script_ptr, script_len, flags ^ (uint64_t)sigv);
+    int ok = (int)abi_poison_call1((void*)script_eval, (uint64_t)(uintptr_t)&st, p);
     if (st.main_sp > MAX_STACK || st.alt_sp > MAX_STACK) abort();
     *ok_out = ok;
     *err_out = err;
