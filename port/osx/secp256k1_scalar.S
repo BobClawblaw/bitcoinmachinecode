@@ -483,7 +483,7 @@ _sc_split_lambda:
 	sub	x2, x2, #80
 	bl	_sc_sub
 
-	/* identity check: LAMBDA*r2 + r1 == k */
+	/* branchless constant-time identity check: LAMBDA*r2 + r1 == k */
 	mov	x0, x29
 	sub	x0, x0, #80
 	adrp	x1, LAMBDA_LIMBS@PAGE
@@ -497,23 +497,19 @@ _sc_split_lambda:
 	bl	_sc_add
 	ldp	x9, x10, [x29, #-80]
 	ldp	x11, x12, [x21, #0]
-	cmp	x9, x11
-	b.ne	.Lscsl_bad
-	cmp	x10, x12
-	b.ne	.Lscsl_bad
-	ldr	x9, [x29, #-64]
-	ldr	x12, [x21, #16]
-	cmp	x9, x12
-	b.ne	.Lscsl_bad
-	ldr	x9, [x29, #-56]
-	ldr	x12, [x21, #24]
-	cmp	x9, x12
-	b.ne	.Lscsl_bad
-	mov	w0, #1
-	b	.Lscsl_out
-.Lscsl_bad:
-	mov	w0, #0
-.Lscsl_out:
+	eor	x9, x9, x11
+	eor	x10, x10, x12
+	orr	x9, x9, x10
+	ldp	x10, x11, [x29, #-64]
+	ldp	x12, x13, [x21, #16]
+	eor	x10, x10, x12
+	eor	x11, x11, x13
+	orr	x10, x10, x11
+	orr	x9, x9, x10
+	neg	x10, x9
+	orr	x9, x9, x10
+	lsr	x9, x9, #63
+	eor	w0, w9, #1
 	add	sp, sp, #336
 	ldr	x27, [sp], #16
 	ldp	x25, x26, [sp], #16

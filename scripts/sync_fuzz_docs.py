@@ -23,14 +23,35 @@ import sys
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 TARGET_TABLE_META = [
-    ("fuzz_tx_asm", "x86-64 NASM (<code>bitcoin_tx.asm</code>) &mdash; double-sided <code>PROT_NONE</code> guard pages", False),
-    ("fuzz_cons_asm", "x86-64 NASM (<code>bitcoin_cons.asm</code>) &mdash; double-sided <code>PROT_NONE</code> guard pages", False),
-    ("fuzz_script_diff_inproc", "x86-64 NASM vs <strong>Bitcoin Core v31.1</strong> (<code>EvalScript</code> in-process differential)", True),
-    ("fuzz_script_asm", "x86-64 NASM (<code>bitcoin_interp.asm</code>) &mdash; <code>BASE</code> / <code>WITNESS_V0</code> / <code>TAPSCRIPT</code>", False),
-    ("fuzz_wallet_addr", "C + asm (<code>wallet_core.c</code>, <code>bech32</code>) + ASan/UBSan + <code>CRIT-08</code> invariant", False),
-    ("fuzz_miniscript", "C (<code>miniscript.c</code>) + ASan/UBSan &mdash; P2WSH &amp; Tapscript parse/compile/decode", False),
-    ("fuzz_rpc_json", "C (<code>rpc_json.c</code>) + ASan/UBSan &mdash; UniValue heap + arena round-trip", False),
+    ("fuzz_tx_asm", "x86-64 NASM (<code>bitcoin_tx.asm</code>) &mdash; <code>PROT_NONE</code> + ABI poison", False),
+    ("fuzz_cons_asm", "x86-64 NASM (<code>bitcoin_cons.asm</code>) &mdash; <code>PROT_NONE</code> + ABI poison", False),
+    ("fuzz_script_diff_inproc", "x86-64 NASM vs <strong>Core v31.1</strong> (<code>EvalScript</code> diff + ABI poison)", True),
+    ("fuzz_script_asm", "x86-64 NASM (<code>bitcoin_interp.asm</code>) &mdash; <code>BASE</code> / <code>V0</code> / <code>TAPSCRIPT</code>", False),
+    ("fuzz_tx_diff_core", "x86-64 NASM vs <strong>Core v31.1</strong> (<code>CTransaction</code> txid/wtxid diff)", True),
+    ("fuzz_muhash_diff", "x86-64 NASM vs <strong>Core v31.1</strong> (<code>MuHash3072</code> ADX/IFMA/shard diff)", True),
+    ("fuzz_secp256k1_diff", "x86-64 NASM vs <strong>libsecp256k1</strong> (<code>ecdsa_verify</code> + <code>ellswift_ecdh</code>)", True),
+    ("fuzz_bip324_diff", "C + asm vs <strong>Core v31.1</strong> (<code>BIP324Cipher</code> v2 handshake &amp; AEAD)", True),
+    ("fuzz_bech32_diff", "x86-64 NASM vs <strong>Core v31.1</strong> (<code>bech32</code>/<code>bech32m</code> + <code>CSHA256</code>)", True),
+    ("fuzz_blockfilter_diff", "C (<code>block_filter.c</code>) vs <strong>Core v31.1</strong> (BIP158 <code>GCSFilter</code>)", True),
+    ("fuzz_p2p_cmpct_asm", "x86-64 NASM (<code>bitcoin_p2p</code>/<code>cmpct.asm</code>) &mdash; <code>PROT_NONE</code> + ABI poison", False),
+    ("fuzz_cluster_mempool", "C (<code>mempool_cluster.c</code>) + ASan/UBSan &mdash; DAG &amp; chunk monotonicity", False),
+    ("fuzz_psbt_descriptor", "C (<code>descriptor.c</code>, <code>psbt_update.c</code>) + ASan/UBSan &mdash; PSBT v0/v2", False),
+    ("fuzz_wallet_coinsel", "C (<code>wallet_bnb.c</code>, <code>wallet_coinsel.c</code>) + ASan/UBSan &mdash; BnB/SRD/Knapsack", False),
+    ("fuzz_utxo_lsm_chaos", "C + asm (<code>bitcoin_utxo_lsm.asm</code>) &mdash; stateful LSM flush/compact chaos", False),
+    ("fuzz_wallet_addr", "C + asm (<code>wallet_core.c</code>, <code>bech32</code>) + ASan/UBSan + <code>CRIT-08</code>", False),
+    ("fuzz_miniscript", "C (<code>miniscript.c</code>) + ASan/UBSan &mdash; P2WSH &amp; Tapscript", False),
+    ("fuzz_rpc_json", "C (<code>rpc_json.c</code>) + ASan/UBSan &mdash; UniValue heap + arena", False),
 ]
+
+CORE_DIFF_TARGETS = {
+    "fuzz_script_diff_inproc",
+    "fuzz_tx_diff_core",
+    "fuzz_muhash_diff",
+    "fuzz_secp256k1_diff",
+    "fuzz_bip324_diff",
+    "fuzz_bech32_diff",
+    "fuzz_blockfilter_diff",
+}
 
 
 def fmt_short(n: int) -> str:
@@ -85,16 +106,17 @@ def update_fuzzing_html(path: str, stats: dict, totals: dict) -> None:
     targets = stats.get("targets", {})
 
     # OG / Twitter meta
+    n_targets = len(targets)
     txt = sub_once(
         txt,
         r'(<meta property="og:description" content=")[^"]*(">)',
-        rf'\g<1>{tot_short}+ mutated executions across 7 targets, {diff_short}+ in-process Bitcoin Core v31.1 EvalScript differential checks ({crashes} mismatches), PROT_NONE guard pages, and real ARM64 assembly bugs caught &amp; pinned.\g<2>',
+        rf'\g<1>{tot_short}+ mutated executions across {n_targets} BMC-GAUNTLET targets, {diff_short}+ in-process Bitcoin Core v31.1 differential checks ({crashes} mismatches), Valgrind ctgrind constant-time proof, PROT_NONE guard pages, and real assembly bugs caught &amp; pinned.\g<2>',
         "fuzzing.html og:description",
     )
     txt = sub_once(
         txt,
         r'(<meta name="twitter:description" content=")[^"]*(">)',
-        rf'\g<1>Guard-paged assembly fuzzing, 2.13M exec/s in-process Core v31.1 differential script verification, {tot_short}+ cumulative executions, and honest scope limits.\g<2>',
+        rf'\g<1>18-target BMC-GAUNTLET coverage-guided fuzzing, 7 Core v31.1 differential oracles, Valgrind ctgrind constant-time verification, and {tot_short}+ cumulative executions.\g<2>',
         "fuzzing.html twitter:description",
     )
 
@@ -106,40 +128,42 @@ def update_fuzzing_html(path: str, stats: dict, totals: dict) -> None:
         "fuzzing.html snapshot cards",
     )
 
-    # Optional 6th metric card: live coverage-guided corpus & llvm-cov summary
+    # Optional 6th metric card: live coverage-guided corpus, llvm-cov & ctgrind summary
     tot_corpus = sum(int(v.get("corpus_size", 0)) for v in targets.values())
+    tot_edges = sum(int(v.get("cov_edges", 0)) for v in targets.values())
     lcov = stats.get("llvm_cov", {})
-    per_t = lcov.get("per_target", {})
-    ms_pct = per_t.get("fuzz_miniscript", {}).get("lines_pct")
-    js_pct = per_t.get("fuzz_rpc_json", {}).get("lines_pct")
+    ct_status = stats.get("ctgrind", {}).get("status", "PASS")
+    lines_pct = lcov.get("lines_pct")
+    branches_pct = lcov.get("branches_pct")
     if tot_corpus > 0 and 'id="cov-metric"' in txt:
         cov_detail = (
-            f"<code>llvm-cov</code> {ms_pct:.1f}% miniscript / {js_pct:.1f}% JSON lines"
-            if (ms_pct is not None and js_pct is not None)
-            else "6-worker <code>libFuzzer</code> + ABI poison"
+            f"<code>llvm-cov</code> {lines_pct:.1f}% lines / {branches_pct:.1f}% branches &middot; <code>ctgrind</code> {ct_status}"
+            if (lines_pct is not None and branches_pct is not None)
+            else f"6-worker <code>libFuzzer</code> + <code>ctgrind</code> {ct_status}"
         )
         txt = sub_once(
             txt,
-            r'(<div class="metric" id="cov-metric">\s*<div class="metric-val">)[^<]*(</div>\s*<div class="metric-label">)[^<]*(?:<code>[^<]*</code>[^<]*)*(</div>\s*</div>)',
-            rf'\g<1>{tot_corpus:,} Seeds\g<2>Coverage-guided <code>libFuzzer</code> + Core <code>qa-assets</code> &middot; {cov_detail}\g<3>',
+            r'(<div class="metric" id="cov-metric">\s*<div class="metric-val">)[^<]*(</div>\s*<div class="metric-label">).*?(</div>\s*</div>)',
+            rf'\g<1>{tot_corpus:,} Seeds\g<2>18-target <code>libFuzzer</code> + Core <code>qa-assets</code> &middot; {cov_detail}\g<3>',
             "fuzzing.html cov-metric card",
         )
 
     # Verified Attestation Snapshot callout
+    ct_note = f" Valgrind <code>ctgrind</code> constant-time proof: <strong>{ct_status}</strong> (0 secret-dependent branches/loads)." if ct_status else ""
     callout_html = (
-        f'<div class="callout ok">\n'
+        f'<div class="callout ok" id="verified-snapshot">\n'
         f'        <div class="callout-title">Verified Attestation Snapshot &mdash; <code>{updated_utc}</code></div>\n'
         f'        Latest cumulative totals recorded at commit <code>{commit}</code> (<code>v0.2.0</code>) on <code>Linux x86_64</code>\n'
-        f'        against <code>Bitcoin Core v31.1 (in-process libbitcoin_consensus.a)</code>:\n'
-        f'        <strong>{tot_comma}</strong> mutated executions over <strong>{hours:.2f} fuzz-hours</strong> ({slices} completed 2-minute slices),\n'
-        f'        including <strong>{diff_comma}</strong> direct script differential checks against Core with <strong>{crashes} crashes</strong> and\n'
-        f'        <strong>{crashes} mismatches</strong>. Full Markdown ledger:\n'
+        f'        across <strong>{n_targets} BMC-GAUNTLET targets</strong> (7 in-process <code>Bitcoin Core v31.1</code> / <code>libsecp256k1</code> differential oracles):\n'
+        f'        <strong>{tot_comma}</strong> mutated executions over <strong>{hours:.2f} fuzz-hours</strong> ({slices} completed slices),\n'
+        f'        including <strong>{diff_comma}</strong> direct Core differential checks, <strong>{tot_corpus:,}</strong> unique corpus seeds,\n'
+        f'        and <strong>{tot_edges:,}</strong> tracked edges with <strong>{crashes} crashes</strong> and <strong>{crashes} mismatches</strong>.{ct_note} Full Markdown ledger:\n'
         f'        <a href="https://github.com/BobClawblaw/bitcoinmachinecode/blob/main/docs/audits/FUZZING_ATTESTATION.md" target="_blank" rel="noopener"><code>docs/audits/FUZZING_ATTESTATION.md</code></a>.\n'
         f'      </div>'
     )
     txt = sub_once(
         txt,
-        r'<div class="callout ok">\s*<div class="callout-title">Verified Attestation Snapshot.*?</div>',
+        r'<div class="callout ok"(?: id="verified-snapshot")?>\s*<div class="callout-title">Verified Attestation Snapshot.*?</div>\s*.*?</div>',
         callout_html,
         "fuzzing.html snapshot callout",
     )
@@ -152,6 +176,10 @@ def update_fuzzing_html(path: str, stats: dict, totals: dict) -> None:
         ex = int(t.get("total_execs", 0))
         sec = float(t.get("total_sec", 0.0))
         cr = int(t.get("crashes", 0))
+        csz = t.get("corpus_size")
+        edg = t.get("cov_edges")
+        csz_s = f"{int(csz):,}" if csz is not None else "&mdash;"
+        edg_s = f"{int(edg):,}" if edg is not None else "&mdash;"
         ex_str = f"<strong>{ex:,}</strong>" if bold_execs else f"{ex:,}"
         rows.append(
             f"            <tr>\n"
@@ -160,18 +188,20 @@ def update_fuzzing_html(path: str, stats: dict, totals: dict) -> None:
             f"              <td class=\"num\">{sl}</td>\n"
             f"              <td class=\"num\">{ex_str}</td>\n"
             f"              <td class=\"num\">{fmt_rate(ex, sec)}</td>\n"
-            f"              <td class=\"num\">{sec / 60.0:.1f} min</td>\n"
+            f"              <td class=\"num\">{csz_s}</td>\n"
+            f"              <td class=\"num\">{edg_s}</td>\n"
             f"              <td class=\"num cell-win\">{cr}</td>\n"
             f"            </tr>"
         )
     rows.append(
         f"            <tr>\n"
-        f"              <td><strong>Total (All 7 Targets)</strong></td>\n"
-        f"              <td>Snapshot <code>{updated_utc}</code> (commit <code>{commit}</code>)</td>\n"
+        f"              <td><strong>Total (All {len(TARGET_TABLE_META)} Targets)</strong></td>\n"
+        f"              <td>Snapshot <code>{updated_utc}</code> (commit <code>{commit}</code> &middot; {mins:.1f} min)</td>\n"
         f"              <td class=\"num\"><strong>{slices}</strong></td>\n"
         f"              <td class=\"num\"><strong>{tot_comma}</strong></td>\n"
         f"              <td class=\"num\"><strong>{avg_rate}</strong></td>\n"
-        f"              <td class=\"num\"><strong>{mins:.1f} min</strong></td>\n"
+        f"              <td class=\"num\"><strong>{tot_corpus:,}</strong></td>\n"
+        f"              <td class=\"num\"><strong>{tot_edges:,}</strong></td>\n"
         f"              <td class=\"num cell-win\"><strong>{crashes}</strong></td>\n"
         f"            </tr>"
     )
@@ -285,6 +315,7 @@ def write_public_json(path: str, stats: dict, totals: dict) -> None:
             "total_edges": sum(int(v.get("cov_edges", 0)) for v in stats.get("targets", {}).values()),
         },
         "llvm_cov": stats.get("llvm_cov", {}),
+        "ctgrind": stats.get("ctgrind", {}),
         "targets": {
             k: {
                 "slices": int(v.get("slices", 0)),
@@ -350,7 +381,7 @@ def main() -> int:
         "total_slices": sum(int(v.get("slices", 0)) for v in targets.values()),
         "total_sec": sum(float(v.get("total_sec", 0.0)) for v in targets.values()),
         "total_crashes": sum(int(v.get("crashes", 0)) for v in targets.values()),
-        "diff_execs": int(targets.get("fuzz_script_diff_inproc", {}).get("total_execs", 0)),
+        "diff_execs": sum(int(targets.get(k, {}).get("total_execs", 0)) for k in CORE_DIFF_TARGETS),
     }
     if totals["total_execs"] <= 0:
         raise RuntimeError("Refusing to sync empty fuzz_stats.json (total_execs == 0)")

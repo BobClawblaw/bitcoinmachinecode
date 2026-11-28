@@ -773,7 +773,9 @@ sc_split_lambda:
     lea  rdx, [rbp-0x50]
     call sc_sub
 
-    ; ---- permanent identity check: LAMBDA*r2 + r1 == k ----
+    ; ---- permanent identity check: LAMBDA*r2 + r1 == k (branchless CT) ----
+    ; Must be branchless so ctgrind / Valgrind Memcheck verifies zero
+    ; secret-dependent control flow when called from point_scalar_mul_glv*_ct.
     lea  rdi, [rbp-0x50]
     lea  rsi, [LAMBDA_LIMBS]
     mov  rdx, r13
@@ -783,22 +785,22 @@ sc_split_lambda:
     mov  rdx, r12
     call sc_add
     mov  rax, [rbp-0x50+0]
-    cmp  rax, [r14+0]
-    jne  .bad
-    mov  rax, [rbp-0x50+8]
-    cmp  rax, [r14+8]
-    jne  .bad
-    mov  rax, [rbp-0x50+16]
-    cmp  rax, [r14+16]
-    jne  .bad
-    mov  rax, [rbp-0x50+24]
-    cmp  rax, [r14+24]
-    jne  .bad
-    mov  eax, 1
-    jmp  .out
-.bad:
-    xor  eax, eax
-.out:
+    xor  rax, [r14+0]
+    mov  rcx, [rbp-0x50+8]
+    xor  rcx, [r14+8]
+    or   rax, rcx
+    mov  rcx, [rbp-0x50+16]
+    xor  rcx, [r14+16]
+    or   rax, rcx
+    mov  rcx, [rbp-0x50+24]
+    xor  rcx, [r14+24]
+    or   rax, rcx
+    ; Branchless is_zero(rax): bit 63 of (rax | -rax) is 1 iff rax != 0.
+    mov  rcx, rax
+    neg  rcx
+    or   rax, rcx
+    shr  rax, 63
+    xor  eax, 1
     add  rsp, 0xa8
     pop  r15
     pop  r14

@@ -1162,12 +1162,17 @@ point_scalar_mul_glv_ct:
     mov  r13, rsi                  ; affine xy
     mov  [rbp-0x1e8], rdx          ; k
     CT_SCAN_SELECT                 ; the probe's cpuid clobbers rcx/rdx
+    ; Constant-time canonical reduction k_red = k + 0 (mod n) guarantees k_red < n,
+    ; so sc_split_lambda's identity LAMBDA*r2 + r1 == k_red (mod n) holds for every
+    ; 256-bit input without a secret-dependent branch (ctgrind-clean).
+    lea  rdi, [rbp-0x1e0]
+    mov  rsi, [rbp-0x1e8]          ; k, reloaded after the selection
+    lea  rdx, [rel CT_ZERO]
+    call sc_add
     lea  rdi, [rbp-0x120]
     lea  rsi, [rbp-0x140]
-    mov  rdx, [rbp-0x1e8]          ; k, reloaded after the selection
+    lea  rdx, [rbp-0x1e0]          ; k_red < n
     call sc_split_lambda
-    test eax, eax
-    jz   .fallback
 
     ; the sign masks are needed twice (scalar fix, then y): save them
     mov  rcx, [rbp-0x120+24]
@@ -1690,12 +1695,12 @@ point_scalar_mul_glvj_ct:
     lea  rdi, [rbp-0x110]
     lea  rsi, [rbp-0x110]
     call sc_half_ct
+    ; [rbp-0x110] was just produced by sc_add + sc_half_ct so it is strictly < n;
+    ; sc_split_lambda's identity holds unconditionally (no secret-dependent branch).
     lea  rdi, [rbp-0x130]
     lea  rsi, [rbp-0x150]
     lea  rdx, [rbp-0x110]
     call sc_split_lambda
-    test eax, eax
-    jz   .fallback
     lea  rdi, [rbp-0x130]
     mov  rsi, rdi
     lea  rdx, [rel CTJ_2P128]

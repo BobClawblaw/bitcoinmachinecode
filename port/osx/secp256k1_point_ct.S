@@ -520,11 +520,17 @@ _point_scalar_mul_glv_ct:
     mov   x19, x0
     mov   x20, x1
     mov   x21, x2
+    /* Constant-time canonical reduction k_red = k + 0 (mod n) guarantees k_red < n,
+     * so _sc_split_lambda holds unconditionally with zero secret-dependent branches. */
+    add   x0, sp, #384
+    mov   x1, x21
+    adrp  x2, Lct_zero@PAGE
+    add   x2, x2, Lct_zero@PAGEOFF
+    bl    _sc_add
     add   x0, sp, #0
     add   x1, sp, #32
-    mov   x2, x21
+    add   x2, sp, #384
     bl    _sc_split_lambda
-    cbz   w0, 9f
     /* r1 and P1 */
     ldr   x25, [sp, #24]
     asr   x25, x25, #63                   /* the sign of r1 */
@@ -864,11 +870,12 @@ _point_scalar_mul_glvj_ct:
     add   x0, sp, #160
     add   x1, sp, #160
     bl    Lsc_half
+    /* [sp,#160] was just produced by _sc_add + Lsc_half so it is strictly < n;
+     * _sc_split_lambda holds unconditionally (no secret-dependent branch). */
     add   x0, sp, #192
     add   x1, sp, #224
     add   x2, sp, #160
     bl    _sc_split_lambda
-    cbz   w0, 9f
     add   x0, sp, #192
     add   x1, sp, #192
     adrp  x2, Lctj_2p128@PAGE

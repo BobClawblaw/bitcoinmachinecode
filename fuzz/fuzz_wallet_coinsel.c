@@ -21,11 +21,12 @@ extern long wallet_bnb_select(const unsigned long long* eff, const long long* fe
 
 static void verify_selection(const wcs_u64* eff, int n, wcs_u64 target,
                              const int* pick, long npick, const char* algo) {
-    if (npick < 0 || npick > n) {
+    /* BnB returns 0 on no-solution; SRD and Knapsack return -1 on insufficient funds. */
+    if (npick == -1 || npick == 0) return;
+    if (npick < -1 || npick > n) {
         fprintf(stderr, "COINSEL INVARIANT FAIL (%s): bad npick=%ld n=%d\n", algo, npick, n);
         abort();
     }
-    if (npick == 0) return;
     unsigned char seen[256] = {0};
     unsigned __int128 sum = 0;
     for (long i = 0; i < npick; i++) {
