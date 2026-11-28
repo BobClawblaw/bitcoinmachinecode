@@ -5,26 +5,26 @@ for Bitcoin Machine Code (`bmc`), complementing [`docs/PARITY_ATTESTATION.md`](.
 
 ## Latest Cumulative Snapshot
 
-- **Updated (UTC):** `2026-11-28T14:59:49Z`
+- **Updated (UTC):** `2026-11-28T20:41:56Z`
 - **Campaign Start (UTC):** `2026-11-28T06:43:09Z`
 - **Commit Verified:** `b923b7fa` (`v0.2.0`)
 - **Runner Platform:** `Linux x86_64` (`bmc-fuzz.service`, `Nice=19`, `IOSchedulingClass=idle`)
 - **Differential Oracle:** `Bitcoin Core v31.1 (in-process libbitcoin_consensus.a)`
-- **Total Mutated Executions:** **69.68B (69,675,348,224)** across **247** completed slices (**8.23 fuzz-hours**)
-- **In-Process Core v31.1 Script Differential Executions:** **8.42B (8,424,522,752)** (0 mismatches)
+- **Total Mutated Executions:** **117.59B (117,593,774,848)** across **418** completed slices (**13.93 fuzz-hours**)
+- **In-Process Core v31.1 Script Differential Executions:** **14.82B (14,824,604,672)** (0 mismatches)
 - **Unresolved Crashes / Mismatches:** **0**
 
 ### Per-Target Cumulative Breakdown
 
 | Target | Surface Under Test | Slices | Total Executions | Avg Rate | Fuzz Time | Crashes |
 |---|---|---:|---:|---:|---:|---:|
-| `fuzz_tx_asm` | x86-64 NASM (`bitcoin_tx.asm`) | 36 | 26,273,153,024 | 6.08M/s | 72.0 min | 0 |
-| `fuzz_script_asm` | x86-64 NASM (`bitcoin_interp.asm`) | 36 | 7,444,492,032 | 1.72M/s | 72.0 min | 0 |
-| `fuzz_cons_asm` | x86-64 NASM (`bitcoin_cons.asm`) | 36 | 21,948,739,840 | 5.08M/s | 72.0 min | 0 |
-| `fuzz_miniscript` | C (`miniscript.c`) + ASan/UBSan | 36 | 2,417,606,400 | 559.6k/s | 72.0 min | 0 |
-| `fuzz_wallet_addr` | C + asm (`wallet_core.c`, `bech32`) + ASan/UBSan | 36 | 2,738,105,600 | 633.8k/s | 72.0 min | 0 |
-| `fuzz_rpc_json` | C (`rpc_json.c`) + ASan/UBSan | 34 | 428,728,576 | 105.1k/s | 68.0 min | 0 |
-| `fuzz_script_diff_inproc` | x86-64 NASM vs Bitcoin Core v31.1 (`EvalScript`) | 33 | 8,424,522,752 | 2.13M/s | 66.0 min | 0 |
+| `fuzz_tx_asm` | x86-64 NASM (`bitcoin_tx.asm`) | 61 | 44,496,819,200 | 6.08M/s | 122.0 min | 0 |
+| `fuzz_script_asm` | x86-64 NASM (`bitcoin_interp.asm`) | 60 | 12,397,852,672 | 1.72M/s | 120.0 min | 0 |
+| `fuzz_cons_asm` | x86-64 NASM (`bitcoin_cons.asm`) | 60 | 36,567,502,080 | 5.08M/s | 120.0 min | 0 |
+| `fuzz_miniscript` | C (`miniscript.c`) + ASan/UBSan | 60 | 4,004,500,736 | 556.2k/s | 120.0 min | 0 |
+| `fuzz_wallet_addr` | C + asm (`wallet_core.c`, `bech32`) + ASan/UBSan | 60 | 4,559,585,280 | 633.3k/s | 120.0 min | 0 |
+| `fuzz_rpc_json` | C (`rpc_json.c`) + ASan/UBSan | 59 | 742,910,208 | 104.9k/s | 118.0 min | 0 |
+| `fuzz_script_diff_inproc` | x86-64 NASM vs Bitcoin Core v31.1 (`EvalScript`) | 58 | 14,824,604,672 | 2.13M/s | 116.0 min | 0 |
 
 ## Defects Caught & Resolved by Fuzzing / Static Auditors
 
