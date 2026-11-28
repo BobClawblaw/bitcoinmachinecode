@@ -39,6 +39,7 @@
   <nav id="sidebar" class="sidebar" aria-label="Documentation navigation">
     <div class="nav-section">Documentation</div>
     <a class="nav-link active" href="index.html">Overview &amp; Quick Start</a>
+    <a class="nav-link" href="gui.html">Desktop GUI (<code>bmc-gui</code>)</a>
     <a class="nav-link" href="architecture.html">Architecture &amp; Internals</a>
     <a class="nav-link" href="consensus-parity.html">Consensus &amp; Core Parity</a>
     <a class="nav-link" href="operations.html">Operations, P2P &amp; RPC</a>
@@ -49,6 +50,7 @@
 
     <div class="nav-section">On This Page</div>
     <a class="nav-link nav-sub" href="#highlights">Key Capabilities</a>
+    <a class="nav-link nav-sub" href="#desktop-gui">Desktop GUI (bmc-gui)</a>
     <a class="nav-link nav-sub" href="#topology">System Topology</a>
     <a class="nav-link nav-sub" href="#platforms">Multi-Platform Builds</a>
     <a class="nav-link nav-sub" href="#quickstart">Quick Start &amp; systemd</a>
@@ -68,12 +70,12 @@
         </p>
         <div class="hero-actions">
           <a class="btn-primary" href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.2.0" target="_blank" rel="noopener">Download v0.2.0 + GUI</a>
+          <a class="btn-secondary" href="gui.html">Desktop GUI Screenshots</a>
           <a class="btn-secondary" href="#quickstart">Quick Start</a>
           <a class="btn-secondary" href="assessment.html">Full Technical Assessment</a>
           <a class="btn-secondary" href="security-audit.html">2026-11-27 Audit Report</a>
           <a class="btn-secondary" href="benchmarks.html">Core v31.1 Benchmarks</a>
           <a class="btn-secondary" href="fuzzing.html">Continuous Fuzzing</a>
-          <a class="btn-secondary" href="architecture.html">Architecture Deep Dive</a>
         </div>
       </section>
 
@@ -157,6 +159,58 @@
             and native <code>addrindex</code> are built as sorted runs + bounded tails <em>during</em> IBD. An in-process Esplora facade
             (<code>bmc.esploraport</code>) powers an unpatched <code>mempool.space</code> instance directly.
           </p>
+        </div>
+      </div>
+
+      <h2 id="desktop-gui">Native Desktop GUI (<code>bmc-gui</code>)</h2>
+      <p>
+        Bundled in all <code>v0.2.0</code> release archives for macOS Apple Silicon, Linux x86-64, and Windows x86-64:
+        a pure native Rust <code>egui</code>/<code>eframe</code> desktop wallet and node console (~4.8 MB stripped, zero Electron/WebView)
+        designed for <strong>Watch-Only + Hardware Signer (PSBT/HWI)</strong> workflows. Switch tabs below or click any screenshot to zoom
+        (<a href="gui.html">full walkthrough &rarr;</a>).
+      </p>
+      <div class="gui-showcase" data-gui-tabs>
+        <div class="gui-tabs" role="tablist" aria-label="bmc-gui screens">
+          <button class="gui-tab active" type="button" data-target="overview">Overview</button>
+          <button class="gui-tab" type="button" data-target="receive">Receive &amp; QR</button>
+          <button class="gui-tab" type="button" data-target="send">Send &amp; Coin Control</button>
+          <button class="gui-tab" type="button" data-target="psbt">Hardware &amp; PSBT</button>
+          <button class="gui-tab" type="button" data-target="node">Node &amp; Peers</button>
+        </div>
+        <div class="gui-panel active" data-panel="overview">
+          <img src="assets/gui-overview.png" alt="bmc-gui Overview screen showing watch-only vault balance, mainnet sync progress, live fee estimates, and recent transactions" loading="lazy" data-lightbox>
+          <div class="gui-caption">
+            <span><strong>Overview</strong> &mdash; Watch-only balance, mempool unconfirmed funds, live <code>estimatesmartfee</code>, and USB hardware signer status.</span>
+            <a href="gui.html#overview-screen">Details &rarr;</a>
+          </div>
+        </div>
+        <div class="gui-panel" data-panel="receive">
+          <img src="assets/gui-receive.png" alt="bmc-gui Receive and QR screen showing BIP84 address, BIP21 QR code, and hardware wallet verification" loading="lazy" data-lightbox>
+          <div class="gui-caption">
+            <span><strong>Receive &amp; QR</strong> &mdash; Non-reusing BIP44/49/84/86 addresses, native BIP21 QR code, and <code>walletdisplayaddress</code> device verification.</span>
+            <a href="gui.html#receive-screen">Details &rarr;</a>
+          </div>
+        </div>
+        <div class="gui-panel" data-panel="send">
+          <img src="assets/gui-send.png" alt="bmc-gui Send and Coin Control screen with Taproot address validation and manual UTXO selection" loading="lazy" data-lightbox>
+          <div class="gui-caption">
+            <span><strong>Send &amp; Coin Control</strong> &mdash; Live Taproot/SegWit address validation, fee presets, PSBT v0/v2 selector, and manual UTXO Coin Control.</span>
+            <a href="gui.html#send-screen">Details &rarr;</a>
+          </div>
+        </div>
+        <div class="gui-panel" data-panel="psbt">
+          <img src="assets/gui-psbt.png" alt="bmc-gui Hardware Signer and PSBT Workbench showing Coldcard Mk4 HWI signer and decoded PSBT" loading="lazy" data-lightbox>
+          <div class="gui-caption">
+            <span><strong>Hardware &amp; PSBT Workbench</strong> &mdash; USB HWI <code>signtx</code>, air-gapped <code>.psbt</code>/QR export, decode/analyze, combine, finalize, and broadcast.</span>
+            <a href="gui.html#psbt-screen">Details &rarr;</a>
+          </div>
+        </div>
+        <div class="gui-panel" data-panel="node">
+          <img src="assets/gui-node.png" alt="bmc-gui Node and Connection screen showing local cookie settings, BIP324 v2 peers, and synced indexes" loading="lazy" data-lightbox>
+          <div class="gui-caption">
+            <span><strong>Node &amp; Connection</strong> &mdash; Saved <code>.cookie</code> / RPC config, BIP324 v2 encrypted peers, and all 5 zero-delay indexes.</span>
+            <a href="gui.html#node-screen">Details &rarr;</a>
+          </div>
         </div>
       </div>
 

@@ -545,6 +545,96 @@ td.cell-tie {
 .bar-core { background: linear-gradient(90deg, #475569, #64748b); }
 .bar-green { background: linear-gradient(90deg, #16a34a, #22c55e); }
 
+/* GUI Screenshot Showcase & Lightbox */
+.gui-showcase {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px;
+  margin: 18px 0 28px;
+  box-shadow: var(--shadow);
+}
+.gui-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.gui-tab {
+  background: var(--bg-elev);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 13px;
+  font-size: 13.5px;
+  font-weight: 600;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  transition: border-color 0.14s, color 0.14s, background 0.14s;
+}
+.gui-tab:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.gui-tab.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(247, 147, 26, 0.45);
+}
+.gui-panel { display: none; }
+.gui-panel.active { display: block; }
+.gui-shot-card {
+  margin: 16px 0 26px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+  box-shadow: var(--shadow);
+}
+.gui-panel img,
+.gui-shot-card img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  cursor: zoom-in;
+}
+.gui-caption,
+.gui-shot-card figcaption {
+  margin-top: 10px;
+  font-size: 13.5px;
+  color: var(--text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gui-note {
+  font-size: 13.5px;
+  color: var(--text-muted);
+  margin: 10px 0 20px;
+}
+.lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(7, 10, 16, 0.88);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 9999;
+  cursor: zoom-out;
+}
+.lightbox-backdrop.open { display: flex; }
+.lightbox-backdrop img {
+  max-width: 96vw;
+  max-height: 92vh;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
+}
+
 /* Footer */
 .footer {
   margin-top: 64px;

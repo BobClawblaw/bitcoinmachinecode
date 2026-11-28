@@ -88,4 +88,44 @@
     });
     applyFilter();
   });
+
+  // Interactive GUI screenshot tabs
+  document.querySelectorAll('[data-gui-tabs]').forEach(function (box) {
+    var tabs = box.querySelectorAll('.gui-tab');
+    var panels = box.querySelectorAll('.gui-panel');
+    tabs.forEach(function (tab) {
+      tab.addEventListener('click', function () {
+        var target = tab.getAttribute('data-target');
+        tabs.forEach(function (t) { t.classList.toggle('active', t === tab); });
+        panels.forEach(function (p) {
+          p.classList.toggle('active', p.getAttribute('data-panel') === target);
+        });
+      });
+    });
+  });
+
+  // Click-to-zoom lightbox for GUI screenshots
+  var shots = document.querySelectorAll('img[data-lightbox]');
+  if (shots.length) {
+    var overlay = document.createElement('div');
+    overlay.className = 'lightbox-backdrop';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-label', 'Enlarged screenshot');
+    var fullImg = document.createElement('img');
+    overlay.appendChild(fullImg);
+    document.body.appendChild(overlay);
+    shots.forEach(function (img) {
+      img.addEventListener('click', function () {
+        fullImg.src = img.currentSrc || img.src;
+        fullImg.alt = img.alt || '';
+        overlay.classList.add('open');
+      });
+    });
+    overlay.addEventListener('click', function () {
+      overlay.classList.remove('open');
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') overlay.classList.remove('open');
+    });
+  }
 })();

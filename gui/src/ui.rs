@@ -8,12 +8,116 @@ use std::collections::HashSet;
 use std::fs;
 use std::time::{Duration, Instant};
 
-const BTC_ORANGE: Color32 = Color32::from_rgb(247, 147, 26);
-const GREEN: Color32 = Color32::from_rgb(63, 185, 80);
-const RED: Color32 = Color32::from_rgb(248, 81, 73);
-const AMBER: Color32 = Color32::from_rgb(210, 153, 34);
-const BLUE: Color32 = Color32::from_rgb(88, 166, 255);
-const PURPLE: Color32 = Color32::from_rgb(188, 140, 255);
+const BTC_ORANGE: Color32 = Color32::from_rgb(242, 146, 32);
+const GREEN: Color32 = Color32::from_rgb(74, 194, 107);
+const RED: Color32 = Color32::from_rgb(235, 96, 90);
+const AMBER: Color32 = Color32::from_rgb(222, 166, 62);
+const BLUE: Color32 = Color32::from_rgb(104, 168, 240);
+const PURPLE: Color32 = Color32::from_rgb(176, 142, 242);
+
+fn bmc_dark_visuals() -> egui::Visuals {
+    let mut v = egui::Visuals::dark();
+    let canvas = Color32::from_rgb(15, 19, 27);      // #0f131b calm deep slate
+    let panel = Color32::from_rgb(19, 24, 34);       // #131822 sidebar/topbar
+    let card_bg = Color32::from_rgb(23, 29, 42);     // #171d2a card fill
+    let input_bg = Color32::from_rgb(16, 21, 31);    // #10151f soft dark input
+    let btn_bg = Color32::from_rgb(30, 38, 54);      // #1e2636 calm slate button
+    let btn_hover = Color32::from_rgb(40, 50, 70);   // #283246 hover
+    let border = Color32::from_rgb(38, 48, 68);      // #263044 subtle hairline
+    let border_hi = Color32::from_rgb(58, 72, 99);   // #3a4863 hover border
+    let ink = Color32::from_rgb(226, 232, 242);      // #e2e8f2 soft crisp white
+    let ink_muted = Color32::from_rgb(148, 163, 184);// #94a3b8 calm muted slate
+
+    v.override_text_color = Some(ink);
+    v.panel_fill = canvas;
+    v.window_fill = card_bg;
+    v.faint_bg_color = Color32::from_rgb(20, 25, 36);
+    v.extreme_bg_color = input_bg;
+    v.code_bg_color = input_bg;
+    v.hyperlink_color = BLUE;
+    v.warn_fg_color = AMBER;
+    v.error_fg_color = RED;
+
+    v.selection.bg_fill = Color32::from_rgba_unmultiplied(242, 146, 32, 42);
+    v.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(242, 146, 32, 160));
+
+    v.widgets.noninteractive.bg_fill = panel;
+    v.widgets.noninteractive.weak_bg_fill = card_bg;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, ink_muted);
+    v.widgets.noninteractive.rounding = Rounding::same(6.0);
+
+    v.widgets.inactive.bg_fill = btn_bg;
+    v.widgets.inactive.weak_bg_fill = btn_bg;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, ink);
+    v.widgets.inactive.rounding = Rounding::same(6.0);
+
+    v.widgets.hovered.bg_fill = btn_hover;
+    v.widgets.hovered.weak_bg_fill = btn_hover;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, border_hi);
+    v.widgets.hovered.fg_stroke = Stroke::new(1.2_f32, Color32::WHITE);
+    v.widgets.hovered.rounding = Rounding::same(6.0);
+
+    v.widgets.active.bg_fill = Color32::from_rgb(48, 60, 84);
+    v.widgets.active.weak_bg_fill = Color32::from_rgb(48, 60, 84);
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, BTC_ORANGE);
+    v.widgets.active.fg_stroke = Stroke::new(1.2_f32, Color32::WHITE);
+    v.widgets.active.rounding = Rounding::same(6.0);
+
+    v.widgets.open.bg_fill = btn_hover;
+    v.widgets.open.weak_bg_fill = btn_hover;
+    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, border_hi);
+    v.widgets.open.fg_stroke = Stroke::new(1.0_f32, ink);
+
+    v.window_stroke = Stroke::new(1.0_f32, border);
+    v.window_rounding = Rounding::same(10.0);
+    v
+}
+
+fn bmc_light_visuals() -> egui::Visuals {
+    let mut v = egui::Visuals::light();
+    let canvas = Color32::from_rgb(246, 248, 251);   // #f6f8fb soft paper
+    let card_bg = Color32::from_rgb(255, 255, 255);  // #ffffff clean card
+    let input_bg = Color32::from_rgb(241, 245, 249); // #f1f5f9 soft input
+    let btn_bg = Color32::from_rgb(238, 242, 247);
+    let btn_hover = Color32::from_rgb(226, 232, 240);
+    let border = Color32::from_rgb(218, 226, 236);
+    let ink = Color32::from_rgb(22, 30, 46);
+    let ink_muted = Color32::from_rgb(86, 101, 122);
+
+    v.override_text_color = Some(ink);
+    v.panel_fill = canvas;
+    v.window_fill = card_bg;
+    v.faint_bg_color = Color32::from_rgb(241, 245, 249);
+    v.extreme_bg_color = input_bg;
+    v.code_bg_color = input_bg;
+
+    v.selection.bg_fill = Color32::from_rgba_unmultiplied(217, 119, 6, 28);
+    v.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(217, 119, 6, 140));
+
+    v.widgets.noninteractive.bg_fill = card_bg;
+    v.widgets.noninteractive.weak_bg_fill = card_bg;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, ink_muted);
+    v.widgets.noninteractive.rounding = Rounding::same(6.0);
+
+    v.widgets.inactive.bg_fill = btn_bg;
+    v.widgets.inactive.weak_bg_fill = btn_bg;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, ink);
+    v.widgets.inactive.rounding = Rounding::same(6.0);
+
+    v.widgets.hovered.bg_fill = btn_hover;
+    v.widgets.hovered.weak_bg_fill = btn_hover;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(180, 194, 212));
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, ink);
+    v.widgets.hovered.rounding = Rounding::same(6.0);
+
+    v.window_stroke = Stroke::new(1.0_f32, border);
+    v.window_rounding = Rounding::same(10.0);
+    v
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -263,24 +367,42 @@ impl BmcApp {
     }
 
     fn render_topbar(&mut self, ctx: &egui::Context) {
+        let top_bg = if self.dark_mode {
+            Color32::from_rgb(19, 24, 34)
+        } else {
+            Color32::from_rgb(255, 255, 255)
+        };
+        let top_border = if self.dark_mode {
+            Color32::from_rgb(34, 44, 62)
+        } else {
+            Color32::from_rgb(220, 227, 236)
+        };
         egui::TopBottomPanel::top("topbar")
-            .exact_height(46.0)
+            .exact_height(50.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(top_bg)
+                    .stroke(Stroke::new(1.0_f32, top_border))
+                    .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
+            )
             .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     egui::Frame::none()
                         .fill(BTC_ORANGE)
-                        .rounding(Rounding::same(6.0))
-                        .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                        .rounding(Rounding::same(7.0))
+                        .inner_margin(egui::Margin::symmetric(8.0, 4.0))
                         .show(ui, |ui| {
                             ui.label(
                                 RichText::new("bmc")
                                     .color(Color32::WHITE)
                                     .strong()
-                                    .monospace(),
+                                    .monospace()
+                                    .size(13.0),
                             );
                         });
-                    ui.label(RichText::new("Bitcoin Machine Code").strong().size(16.0));
+                    ui.label(RichText::new("Bitcoin Machine Code").strong().size(15.5));
+                    ui.add_space(4.0);
 
                     let chain_name = if self.node.chain.is_empty() {
                         self.cfg.chain.display_name().to_string()
@@ -292,25 +414,17 @@ impl BmcApp {
                     badge(ui, &chain_name, self.chain_badge_color());
 
                     if self.node.connected {
-                        badge(
-                            ui,
-                            &format!("Height {}", self.node.blocks),
-                            GREEN,
-                        );
-                        badge(
-                            ui,
-                            &format!("{} peers", self.node.connections),
-                            BLUE,
-                        );
+                        badge(ui, &format!("Height {}", self.node.blocks), GREEN);
+                        badge(ui, &format!("{} peers", self.node.connections), BLUE);
                     } else {
                         badge(ui, "DISCONNECTED", RED);
                     }
 
                     if self.wallet.loaded {
                         let posture = if self.wallet.watch_only {
-                            format!("WATCH-ONLY: {}", self.wallet.name)
+                            format!("WATCH-ONLY · {}", self.wallet.name)
                         } else {
-                            format!("HOT WALLET: {}", self.wallet.name)
+                            format!("HOT WALLET · {}", self.wallet.name)
                         };
                         badge(
                             ui,
@@ -320,7 +434,6 @@ impl BmcApp {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(6.0);
                         if ui
                             .button(if self.dark_mode { "Light" } else { "Dark" })
                             .clicked()
@@ -337,13 +450,28 @@ impl BmcApp {
     }
 
     fn render_sidebar(&mut self, ctx: &egui::Context) {
+        let side_bg = if self.dark_mode {
+            Color32::from_rgb(18, 23, 33)
+        } else {
+            Color32::from_rgb(252, 253, 255)
+        };
+        let side_border = if self.dark_mode {
+            Color32::from_rgb(34, 44, 62)
+        } else {
+            Color32::from_rgb(220, 227, 236)
+        };
         egui::SidePanel::left("sidebar")
             .resizable(false)
-            .exact_width(196.0)
+            .exact_width(204.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(side_bg)
+                    .stroke(Stroke::new(1.0_f32, side_border))
+                    .inner_margin(egui::Margin::symmetric(12.0, 14.0)),
+            )
             .show(ctx, |ui| {
-                ui.add_space(10.0);
                 ui.label(RichText::new("NAVIGATION").small().weak().strong());
-                ui.add_space(4.0);
+                ui.add_space(6.0);
 
                 let items = [
                     (Tab::Overview, "Overview"),
@@ -357,33 +485,58 @@ impl BmcApp {
 
                 for (tab, label) in items {
                     let selected = self.tab == tab;
+                    let fill = if selected {
+                        Color32::from_rgba_unmultiplied(242, 146, 32, if self.dark_mode { 32 } else { 26 })
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let stroke = if selected {
+                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(242, 146, 32, 95))
+                    } else {
+                        Stroke::NONE
+                    };
                     let text = if selected {
                         RichText::new(label).strong().color(BTC_ORANGE)
                     } else {
                         RichText::new(label)
                     };
-                    if ui
-                        .add_sized([178.0, 32.0], egui::SelectableLabel::new(selected, text))
-                        .clicked()
-                    {
+                    let btn = egui::Button::new(text)
+                        .fill(fill)
+                        .stroke(stroke)
+                        .rounding(Rounding::same(7.0))
+                        .min_size(Vec2::new(178.0, 32.0));
+                    if ui.add(btn).clicked() {
                         self.tab = tab;
                     }
+                    ui.add_space(2.0);
                 }
 
-                ui.add_space(16.0);
+                ui.add_space(14.0);
                 ui.separator();
                 ui.add_space(8.0);
                 ui.label(RichText::new("CUSTODY POSTURE").small().weak().strong());
                 ui.add_space(4.0);
                 if self.wallet.loaded && self.wallet.watch_only {
-                    ui.colored_label(
-                        GREEN,
-                        "Watch-only mode active.\nKeys stay off-host on your hardware signer (PSBT/HWI).",
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Watch-only mode active.\nKeys stay off-host on your hardware signer (PSBT/HWI).",
+                            )
+                            .color(GREEN)
+                            .small(),
+                        )
+                        .wrap(),
                     );
                 } else {
-                    ui.colored_label(
-                        AMBER,
-                        "Watch-only + Hardware Signer (PSBT) is strongly recommended for real BTC. Hot wallets are experimental.",
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Watch-only + Hardware Signer (PSBT) is strongly recommended for real BTC. Hot wallets are experimental.",
+                            )
+                            .color(AMBER)
+                            .small(),
+                        )
+                        .wrap(),
                     );
                 }
             });
@@ -480,8 +633,14 @@ impl BmcApp {
         ui.columns(2, |cols| {
             card(&mut cols[0], "Node Sync & Network", |ui| {
                 let frac = (self.node.progress as f32).clamp(0.0, 1.0);
+                let bar_fill = if self.node.ibd {
+                    Color32::from_rgb(190, 114, 24)
+                } else {
+                    Color32::from_rgb(36, 118, 66)
+                };
                 ui.add(
                     egui::ProgressBar::new(frac)
+                        .fill(bar_fill)
                         .text(format!(
                             "{:.2}% — Block {} / {} {}",
                             frac * 100.0,
@@ -643,8 +802,13 @@ impl BmcApp {
                         });
                     }
                     if let Some((ok, msg)) = &self.recv_device_status {
-                        ui.add_space(4.0);
-                        ui.colored_label(if *ok { GREEN } else { RED }, msg);
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(msg).color(if *ok { GREEN } else { RED }).small(),
+                            )
+                            .wrap(),
+                        );
                     }
                 }
             });
@@ -1343,8 +1507,9 @@ impl BmcApp {
                 if let Ok(p) = self.port_text.trim().parse::<u16>() {
                     self.cfg.port = p;
                 }
+                let _ = self.cfg.save();
                 let _ = self.bridge.tx.send(WorkerCmd::UpdateConfig(self.cfg.clone()));
-                self.set_toast(true, format!("Connecting to {}:{}...", self.cfg.host, self.cfg.port));
+                self.set_toast(true, format!("Saved & connecting to {}:{}...", self.cfg.host, self.cfg.port));
             }
         });
 
@@ -1403,9 +1568,9 @@ impl BmcApp {
 impl eframe::App for BmcApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.set_visuals(if self.dark_mode {
-            egui::Visuals::dark()
+            bmc_dark_visuals()
         } else {
-            egui::Visuals::light()
+            bmc_light_visuals()
         });
 
         self.drain_events();
@@ -1419,35 +1584,48 @@ impl eframe::App for BmcApp {
         self.render_topbar(ctx);
         self.render_sidebar(ctx);
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if let Some((ok, msg, ts)) = self.toast.clone() {
-                if ts.elapsed() < Duration::from_secs(12) {
-                    callout(ui, if ok { GREEN } else { RED }, if ok { "Status" } else { "Error" }, &msg);
-                } else {
-                    self.toast = None;
+        let content_bg = if self.dark_mode {
+            Color32::from_rgb(14, 18, 26)
+        } else {
+            Color32::from_rgb(246, 248, 251)
+        };
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(content_bg)
+                    .inner_margin(egui::Margin::symmetric(20.0, 16.0)),
+            )
+            .show(ctx, |ui| {
+                if let Some((ok, msg, ts)) = self.toast.clone() {
+                    if ts.elapsed() < Duration::from_secs(12) {
+                        callout(ui, if ok { GREEN } else { RED }, if ok { "Status" } else { "Error" }, &msg);
+                    } else {
+                        self.toast = None;
+                    }
                 }
-            }
 
-            egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
-                Tab::Overview => self.render_overview(ui),
-                Tab::Receive => self.render_receive(ui),
-                Tab::Send => self.render_send(ui),
-                Tab::Psbt => self.render_psbt(ui),
-                Tab::History => self.render_history(ui),
-                Tab::Wallets => self.render_wallets(ui),
-                Tab::Node => self.render_node(ui),
+                egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
+                    Tab::Overview => self.render_overview(ui),
+                    Tab::Receive => self.render_receive(ui),
+                    Tab::Send => self.render_send(ui),
+                    Tab::Psbt => self.render_psbt(ui),
+                    Tab::History => self.render_history(ui),
+                    Tab::Wallets => self.render_wallets(ui),
+                    Tab::Node => self.render_node(ui),
+                });
             });
-        });
     }
 }
 
 fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
-    let bg = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 36);
+    let dark = ui.visuals().dark_mode;
+    let bg = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), if dark { 26 } else { 22 });
+    let stroke_col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), if dark { 85 } else { 110 });
     egui::Frame::none()
         .fill(bg)
-        .stroke(Stroke::new(1.0_f32, color))
-        .rounding(Rounding::same(5.0))
-        .inner_margin(egui::Margin::symmetric(7.0, 2.0))
+        .stroke(Stroke::new(1.0_f32, stroke_col))
+        .rounding(Rounding::same(999.0))
+        .inner_margin(egui::Margin::symmetric(9.0, 3.0))
         .show(ui, |ui| {
             ui.label(RichText::new(text).color(color).strong().small().monospace());
         });
@@ -1457,49 +1635,78 @@ fn primary_btn(ui: &mut egui::Ui, label: &str) -> egui::Response {
     ui.add(
         egui::Button::new(RichText::new(label).color(Color32::WHITE).strong())
             .fill(BTC_ORANGE)
-            .rounding(Rounding::same(6.0))
-            .min_size(Vec2::new(0.0, 28.0)),
+            .stroke(Stroke::NONE)
+            .rounding(Rounding::same(7.0))
+            .min_size(Vec2::new(0.0, 30.0)),
     )
 }
 
 fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::group(ui.style())
-        .rounding(Rounding::same(8.0))
-        .inner_margin(egui::Margin::same(12.0))
+    let dark = ui.visuals().dark_mode;
+    let fill = if dark {
+        Color32::from_rgb(22, 28, 41)
+    } else {
+        Color32::WHITE
+    };
+    let stroke = if dark {
+        Stroke::new(1.0_f32, Color32::from_rgb(38, 48, 68))
+    } else {
+        Stroke::new(1.0_f32, Color32::from_rgb(218, 226, 236))
+    };
+    egui::Frame::none()
+        .fill(fill)
+        .stroke(stroke)
+        .rounding(Rounding::same(10.0))
+        .inner_margin(egui::Margin::same(14.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(title).strong().size(14.5));
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             body(ui);
         });
 }
 
 fn metric_card(ui: &mut egui::Ui, title: &str, value: &str, sub: &str, accent: Color32) {
-    egui::Frame::group(ui.style())
-        .rounding(Rounding::same(8.0))
-        .inner_margin(egui::Margin::same(12.0))
+    let dark = ui.visuals().dark_mode;
+    let fill = if dark {
+        Color32::from_rgb(22, 28, 41)
+    } else {
+        Color32::WHITE
+    };
+    let stroke = if dark {
+        Stroke::new(1.0_f32, Color32::from_rgb(38, 48, 68))
+    } else {
+        Stroke::new(1.0_f32, Color32::from_rgb(218, 226, 236))
+    };
+    egui::Frame::none()
+        .fill(fill)
+        .stroke(stroke)
+        .rounding(Rounding::same(10.0))
+        .inner_margin(egui::Margin::same(14.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(title).small().weak().strong());
-            ui.add_space(4.0);
-            ui.label(RichText::new(value).color(accent).strong().monospace().size(18.0));
+            ui.add_space(5.0);
+            ui.label(RichText::new(value).color(accent).strong().monospace().size(18.5));
+            ui.add_space(2.0);
             ui.weak(sub);
         });
 }
 
 fn callout(ui: &mut egui::Ui, color: Color32, title: &str, msg: &str) {
-    let bg = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26);
+    let bg = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 22);
+    let border = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 100);
     egui::Frame::none()
         .fill(bg)
-        .stroke(Stroke::new(1.2_f32, color))
-        .rounding(Rounding::same(7.0))
-        .inner_margin(egui::Margin::same(10.0))
+        .stroke(Stroke::new(1.0_f32, border))
+        .rounding(Rounding::same(8.0))
+        .inner_margin(egui::Margin::same(12.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(title).color(color).strong());
-            ui.label(msg);
+            ui.add(egui::Label::new(msg).wrap());
         });
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 }
 
 fn short_str(s: &str, max: usize) -> String {

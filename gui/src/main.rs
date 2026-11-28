@@ -10,7 +10,7 @@ use crate::ui::BmcApp;
 use eframe::egui;
 
 fn parse_cli_config() -> RpcConfig {
-    let mut cfg = RpcConfig::default();
+    let mut cfg = RpcConfig::load_or_default();
     let args: Vec<String> = std::env::args().skip(1).collect();
     for arg in args {
         if let Some(v) = arg.strip_prefix("--datadir=") {

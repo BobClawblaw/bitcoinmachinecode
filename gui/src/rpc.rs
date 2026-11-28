@@ -1,12 +1,13 @@
 //! Native JSON-RPC 2.0 client for `bmcbitcoind` with `.cookie` auto-discovery.
 
 use base64::Engine as _;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Chain {
     Main,
     Signet,
@@ -76,6 +77,65 @@ impl Default for RpcConfig {
             password: String::new(),
             timeout_secs: 30,
         }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedRpcConfig {
+    host: String,
+    port: u16,
+    chain: Chain,
+    datadir: String,
+    use_cookie: bool,
+    username: String,
+}
+
+impl RpcConfig {
+    pub fn config_path() -> Option<PathBuf> {
+        if let Ok(home) = std::env::var("HOME") {
+            return Some(Path::new(&home).join(".bmc").join("gui_config.json"));
+        }
+        if let Ok(app) = std::env::var("APPDATA") {
+            return Some(Path::new(&app).join("bmc").join("gui_config.json"));
+        }
+        None
+    }
+
+    pub fn load_or_default() -> Self {
+        let mut cfg = Self::default();
+        if let Some(path) = Self::config_path() {
+            if let Ok(raw) = fs::read_to_string(&path) {
+                if let Ok(saved) = serde_json::from_str::<SavedRpcConfig>(&raw) {
+                    cfg.host = saved.host;
+                    cfg.port = saved.port;
+                    cfg.chain = saved.chain;
+                    cfg.datadir = saved.datadir;
+                    cfg.use_cookie = saved.use_cookie;
+                    cfg.username = saved.username;
+                }
+            }
+        }
+        cfg
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let Some(path) = Self::config_path() else {
+            return Err("No home directory available for saving config".to_string());
+        };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Cannot create config dir: {}", e))?;
+        }
+        let saved = SavedRpcConfig {
+            host: self.host.clone(),
+            port: self.port,
+            chain: self.chain.clone(),
+            datadir: self.datadir.clone(),
+            use_cookie: self.use_cookie,
+            username: self.username.clone(),
+        };
+        let json = serde_json::to_string_pretty(&saved)
+            .map_err(|e| format!("Serialize config failed: {}", e))?;
+        fs::write(&path, json).map_err(|e| format!("Write config failed: {}", e))
     }
 }
 
