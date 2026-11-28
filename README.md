@@ -2,7 +2,7 @@
 
 [![Bitcoin Machine Code](site/assets/social-card.png)](https://bobclawblaw.github.io/bitcoinmachinecode/)
 
-> **Documentation site:** https://bobclawblaw.github.io/bitcoinmachinecode/ &nbsp;|&nbsp; **Latest Security Audit & Remediation Report (2026-11-27):** [`docs/audits/REMEDIATION_REPORT_2026-11-27.md`](docs/audits/REMEDIATION_REPORT_2026-11-27.md) ([web edition](https://bobclawblaw.github.io/bitcoinmachinecode/security-audit.html))
+> **Documentation site:** https://bobclawblaw.github.io/bitcoinmachinecode/ &nbsp;|&nbsp; **Full Technical Assessment vs Core (2026-11-27):** [`docs/reports/PROJECT_ASSESSMENT_2026-11-27.md`](docs/reports/PROJECT_ASSESSMENT_2026-11-27.md) ([web edition](https://bobclawblaw.github.io/bitcoinmachinecode/assessment.html)) &nbsp;|&nbsp; **Latest Security Audit & Remediation Report:** [`docs/audits/REMEDIATION_REPORT_2026-11-27.md`](docs/audits/REMEDIATION_REPORT_2026-11-27.md) ([web edition](https://bobclawblaw.github.io/bitcoinmachinecode/security-audit.html))
 
 Bitcoin Machine Code (`bmc`) is a full validating Bitcoin node for Linux on
 x86-64 and macOS on Apple silicon (Darwin, arm64), written in hand-authored
