@@ -2,7 +2,7 @@
 
 [![Bitcoin Machine Code](site/assets/social-card.png)](https://bobclawblaw.github.io/bitcoinmachinecode/)
 
-> **Release [`v0.2.0`](https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.2.0)** (Linux x86-64, macOS ARM64, Windows x86-64 + Native GUI) &nbsp;|&nbsp; **Docs:** https://bobclawblaw.github.io/bitcoinmachinecode/ &nbsp;|&nbsp; **Desktop GUI:** [screenshots & guide](https://bobclawblaw.github.io/bitcoinmachinecode/gui.html) &nbsp;|&nbsp; **Continuous Fuzzing (`123.82B+`):** [live ledger](https://bobclawblaw.github.io/bitcoinmachinecode/fuzzing.html) &nbsp;|&nbsp; **Technical Assessment:** [web edition](https://bobclawblaw.github.io/bitcoinmachinecode/assessment.html) &nbsp;|&nbsp; **2026-11-27 Security Audit:** [web edition](https://bobclawblaw.github.io/bitcoinmachinecode/security-audit.html)
+> **Release [`v0.2.1`](https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.2.1)** (Bitcoin Core `v32.1` Parity &middot; Linux x86-64, macOS ARM64, Windows x86-64 + Native GUI) &nbsp;|&nbsp; **Docs:** https://bobclawblaw.github.io/bitcoinmachinecode/ &nbsp;|&nbsp; **Desktop GUI:** [screenshots & guide](https://bobclawblaw.github.io/bitcoinmachinecode/gui.html) &nbsp;|&nbsp; **Continuous Fuzzing (`143.62B+`):** [live ledger](https://bobclawblaw.github.io/bitcoinmachinecode/fuzzing.html) &nbsp;|&nbsp; **Technical Assessment:** [web edition](https://bobclawblaw.github.io/bitcoinmachinecode/assessment.html) &nbsp;|&nbsp; **2026-11-27 Security Audit:** [web edition](https://bobclawblaw.github.io/bitcoinmachinecode/security-audit.html)
 
 Bitcoin Machine Code (`bmc`) is a full validating Bitcoin node for Linux on
 x86-64 and macOS on Apple silicon (Darwin, arm64), written in hand-authored
@@ -587,7 +587,7 @@ log echoes the resolved values.
   `docs/CORE_DIVERGENCES.md`); `getzmqnotifications` lists the endpoints.
   Subscribers that observe a sequence gap resynchronise via RPC, as with
   Core.
-- Wire identity: user agent `/BitcoinMachineCode:0.2.0/`, protocol version
+- Wire identity: user agent `/BitcoinMachineCode:0.2.1/`, protocol version
   70016, defined once in `asm/version.inc`.
 
 ## Differences from Bitcoin Core

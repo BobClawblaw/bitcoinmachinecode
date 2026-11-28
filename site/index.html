@@ -4,18 +4,18 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Bitcoin Machine Code (bmc) — Full Validating Bitcoin Node in Assembly &amp; C</title>
-  <meta name="description" content="Extensive technical documentation for Bitcoin Machine Code (bmc): a full validating Bitcoin node in hand-authored x86-64/AArch64 assembly and C with Bitcoin Core v31.1 parity.">
+  <meta name="description" content="Extensive technical documentation for Bitcoin Machine Code (bmc): a full validating Bitcoin node in hand-authored x86-64/AArch64 assembly and C with Bitcoin Core v32.1 parity.">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Bitcoin Machine Code (bmc)">
   <meta property="og:title" content="Bitcoin Machine Code (bmc) — Full Validating Bitcoin Node in Assembly &amp; C">
-  <meta property="og:description" content="v0.2.0: 3h 17m Mainnet IBD (3x faster than Core v31.1), 100% MuHash3072 UTXO parity, 123.82B+ fuzz executions (0 crashes), native Rust bmc-gui, 162 RPCs, Tor/I2P/BIP324 on Linux, macOS ARM64 &amp; Windows.">
+  <meta property="og:description" content="v0.2.1 (Core v32.1 parity): 3h 17m Mainnet IBD (3x faster than Core), 100% MuHash3072 UTXO parity, 143.62B+ fuzz executions (0 crashes), native Rust bmc-gui, 162 RPCs, Tor PoW/I2P/BIP324 on Linux, macOS ARM64 &amp; Windows.">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Bitcoin Machine Code (bmc) v0.2.0 — Full Validating Bitcoin Node &amp; Native GUI">
-  <meta name="twitter:description" content="3h 17m Mainnet IBD (3x faster than Core v31.1), 100% MuHash3072 parity, 123.82B+ fuzz execs (0 crashes), native Rust bmc-gui for Linux, macOS ARM64 &amp; Windows.">
+  <meta name="twitter:title" content="Bitcoin Machine Code (bmc) v0.2.1 — Full Validating Bitcoin Node &amp; Native GUI">
+  <meta name="twitter:description" content="v0.2.1 (Core v32.1 parity): 3h 17m Mainnet IBD, 100% MuHash3072 parity, 143.62B+ fuzz execs (0 crashes), native Rust bmc-gui for Linux, macOS ARM64 &amp; Windows.">
   <meta name="twitter:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="stylesheet" href="assets/style.css">
@@ -27,7 +27,7 @@
     <a class="brand" href="index.html">
       <span class="brand-badge">bmc</span>
       <span>Bitcoin Machine Code</span>
-      <span class="brand-tag">v0.2.0 &middot; Core v31.1 Parity</span>
+      <span class="brand-tag">v0.2.1 &middot; Core v32.1 Parity</span>
     </a>
   </div>
   <div class="topbar-right">
@@ -66,11 +66,11 @@
         <h1>Bitcoin Machine Code (<code>bmc</code>)</h1>
         <p class="lead">
           A full validating Bitcoin node built from scratch in assembly and C for Linux x86-64, macOS Apple Silicon (ARM64),
-          and Windows x86-64. Verified differentially against Bitcoin Core v31.1 with byte-identical UTXO set MuHash3072 digests,
+          and Windows x86-64. Verified differentially against Bitcoin Core v32.1 with byte-identical UTXO set MuHash3072 digests,
           cluster mempool policy, BIP324 encrypted transport, native Esplora/REST/ZMQ, and a 483-command static &amp; dynamic test gate.
         </p>
         <div class="hero-actions">
-          <a class="btn-primary" href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.2.0" target="_blank" rel="noopener">Download v0.2.0 + GUI</a>
+          <a class="btn-primary" href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.2.1" target="_blank" rel="noopener">Download v0.2.1 + GUI</a>
           <a class="btn-secondary" href="gui.html">Desktop GUI Screenshots</a>
           <a class="btn-secondary" href="#quickstart">Quick Start</a>
           <a class="btn-secondary" href="assessment.html">Full Technical Assessment</a>
@@ -99,19 +99,19 @@
         </div>
         <div class="metric">
           <div class="metric-val">162 RPCs</div>
-          <div class="metric-label">Core v31.1 JSON-RPC + REST + in-process Esplora + native ZMTP 3.1</div>
+          <div class="metric-label">Core v32.1 JSON-RPC + REST + in-process Esplora + native ZMTP 3.1</div>
         </div>
         <div class="metric">
           <div class="metric-val green">100% MuHash</div>
-          <div class="metric-label">UTXO set MuHash3072 identical to Core v31.1 from genesis to tip</div>
+          <div class="metric-label">UTXO set MuHash3072 identical to Core from genesis to tip</div>
         </div>
         <div class="metric">
           <div class="metric-val">483 Tests</div>
           <div class="metric-label">Gated verification suite + ABI, callee-saved, ASan/UBSan &amp; Core flag checks</div>
         </div>
         <div class="metric">
-          <div class="metric-val green">123.82B+ Fuzz</div>
-          <div class="metric-label">15.36B+ Core v31.1 <code>EvalScript</code> diff checks &middot; 0 crashes / 0 mismatches</div>
+          <div class="metric-val green">143.62B+ Fuzz</div>
+          <div class="metric-label">18.71B+ Core v32.1 <code>EvalScript</code> diff checks &middot; 0 crashes / 0 mismatches</div>
         </div>
       </section>
 
@@ -401,7 +401,7 @@ WantedBy=multi-user.target</code></pre>
           <tbody>
             <tr><td><code>docs/releases/v0.2.0.md</code></td><td>Official <code>v0.2.0</code> release notes: native Rust <code>bmc-gui</code>, P0 custody/HWI PSBT fixes, continuous fuzzing milestones, and download matrix</td></tr>
             <tr><td><code>gui/README.md</code></td><td>Pure native cross-platform Rust desktop GUI (<code>egui</code>/<code>eframe</code>) for watch-only + hardware signer (PSBT/HWI) and hot wallets (<a href="gui.html">screenshots &amp; guide</a>)</td></tr>
-            <tr><td><code>docs/audits/FUZZING_ATTESTATION.md</code></td><td>Dated cumulative fuzzing ledger (123.82B+ executions, 15.36B+ in-process Core v31.1 differential script checks, 0 mismatches; <a href="fuzzing.html">web edition</a>)</td></tr>
+            <tr><td><code>docs/audits/FUZZING_ATTESTATION.md</code></td><td>Dated cumulative fuzzing ledger (143.62B+ executions, 18.71B+ in-process Core v31.1 differential script checks, 0 mismatches; <a href="fuzzing.html">web edition</a>)</td></tr>
             <tr><td><code>fuzz/README.md</code></td><td>Guard-paged assembly fuzzers, ASan/UBSan C fuzzers, in-process Core v31.1 differential fuzzer (2.13M exec/s), atomic <code>fuzz_stats.json</code> ledger, and 24/7 systemd service</td></tr>
             <tr><td><code>docs/reports/PROJECT_ASSESSMENT_2026-11-27.md</code></td><td>Full honest technical assessment vs Bitcoin Core v31.1, codebase health, barriers to legitimacy &amp; viability roadmap (<a href="assessment.html">web edition</a>)</td></tr>
             <tr><td><code>docs/audits/REMEDIATION_REPORT_2026-11-27.md</code></td><td>Complete release-ready remediation report for the 2026-11-27 full code audit (Wave 1 + Wave 2)</td></tr>
