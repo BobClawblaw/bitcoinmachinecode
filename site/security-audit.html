@@ -186,8 +186,9 @@
         </table>
       </div>
 
-      <h2 id="history">Security Audit History</h2>
+      <h2 id="history">Security Audit &amp; Hardening History</h2>
       <ul>
+        <li><strong>2026-11-28 (<code>v0.1.0</code>):</strong> Shipped assembly-first continuous hardening infrastructure &mdash; AArch64 static ABI/syscall auditor (<code>scripts/arm64_abi_audit.py</code>), checked assembly cursor macros (<code>asm/macros_safe.inc</code>, <code>port/osx/macros_safe.inc</code>), dual-arch consensus spec codegen (<code>scripts/gen_consensus_inc.py</code>), 7-target guard-paged assembly + ASan/UBSan C + <strong>2.06M exec/s in-process Core v31.1 differential script fuzzer</strong> (<code>fuzz/</code>, running 24/7 via <code>bmc-fuzz.service</code>), and cross-platform GitHub Actions CI + checksummed 3-platform release pipeline. Immediately caught and fixed <strong>2 additional real ARM64 assembly bugs</strong> in <code>port/osx/bitcoin_tx.S</code> (transient 8-byte SP misalignment + remote <code>0xff</code> CompactSize <code>x9</code>-clobber <code>SIGSEGV</code>).</li>
         <li><strong>2026-11-27:</strong> Full 8-track code audit (258 files / 363k LOC) &amp; Wave 1 + Wave 2 remediation (15/15 CRITICAL, 21/21 HIGH, 12 MEDIUM fixed; regression suite <code>asm/tests/test_audit_2026_11_27.c</code>).</li>
         <li><strong>2026-10-23:</strong> Security review &amp; formal verification across 4 areas (9 HIGH, 18 MEDIUM, 36 LOW fixed in PRs #424&ndash;#435; verified by from-genesis MuHash parity sync at height 972,848).</li>
         <li><strong>2026-09-03:</strong> Full codebase audit &amp; remediation (<code>docs/audits/AUDIT_2026-09-03_REMEDIATION.md</code>).</li>

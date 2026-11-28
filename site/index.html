@@ -26,7 +26,7 @@
     <a class="brand" href="index.html">
       <span class="brand-badge">bmc</span>
       <span>Bitcoin Machine Code</span>
-      <span class="brand-tag">Core v31.1 Parity</span>
+      <span class="brand-tag">v0.1.0 &middot; Core v31.1 Parity</span>
     </a>
   </div>
   <div class="topbar-right">
@@ -66,7 +66,8 @@
           cluster mempool policy, BIP324 encrypted transport, native Esplora/REST/ZMQ, and a 483-command static &amp; dynamic test gate.
         </p>
         <div class="hero-actions">
-          <a class="btn-primary" href="#quickstart">Quick Start</a>
+          <a class="btn-primary" href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.1.0" target="_blank" rel="noopener">Download v0.1.0</a>
+          <a class="btn-secondary" href="#quickstart">Quick Start</a>
           <a class="btn-secondary" href="assessment.html">Full Technical Assessment</a>
           <a class="btn-secondary" href="security-audit.html">2026-11-27 Audit Report</a>
           <a class="btn-secondary" href="benchmarks.html">Core v31.1 Benchmarks</a>
@@ -228,38 +229,46 @@
         </svg>
       </div>
 
-      <h2 id="platforms">Multi-Platform Builds (Single <code>main</code> Tree)</h2>
+      <h2 id="platforms">Prebuilt <code>v0.1.0</code> Releases &amp; Multi-Platform Builds</h2>
       <p>
-        All three native targets share the exact same C orchestration, RPC, wallet, and mempool codebase and build directly from <code>main</code>.
+        Official <a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.1.0" target="_blank" rel="noopener"><strong><code>v0.1.0</code> release archives</strong></a>
+        (wire identity <code>/BitcoinMachineCode:0.1.0/</code>) are automatically built, verified, and checksummed by GitHub Actions
+        (<code>.github/workflows/release.yml</code>) for all three native platforms from a single <code>main</code> tree.
+        Each ~2.2&ndash;2.4 MB archive bundles <code>bmcbitcoind</code>, <code>bmc_cli</code>, <code>bmc_wallet_cli</code>, all 5 runtime index helpers,
+        <code>config/bitcoin.sample.conf</code>, <code>README.md</code>, and <code>LICENSE</code>.
       </p>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>Platform</th>
+              <th><code>v0.1.0</code> Release Download &amp; Size</th>
               <th>Assembly Backend</th>
-              <th>Toolchain</th>
-              <th>Build &amp; Test Commands</th>
+              <th>Build &amp; Test From Source</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <td><strong>Linux x86-64</strong> (Primary)</td>
+              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.1.0/bmc-v0.1.0-linux-x86_64.tar.gz" target="_blank" rel="noopener"><code>bmc-v0.1.0-linux-x86_64.tar.gz</code></a> (2.18 MB)</td>
               <td>NASM ELF64 (<code>asm/*.asm</code>, SysV ABI, optional SHA-NI / AVX2 / CUDA)</td>
-              <td><code>nasm</code>, <code>gcc</code>, GNU <code>ld</code>, GNU <code>make</code> &ge; 4.0, <code>python3</code></td>
               <td><code>make -C asm runtime</code><br><code>make -C asm test</code></td>
             </tr>
             <tr>
               <td><strong>macOS Apple Silicon</strong> (Darwin ARM64)</td>
+              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.1.0/bmc-v0.1.0-macos-arm64.tar.gz" target="_blank" rel="noopener"><code>bmc-v0.1.0-macos-arm64.tar.gz</code></a> (2.44 MB)</td>
               <td>AArch64 Mach-O (<code>port/osx/*.S</code>, libc-linked, <code>F_FULLFSYNC</code>)</td>
-              <td>Apple <code>clang</code> (<code>cc -arch arm64</code>), <code>python3</code></td>
               <td><code>port/osx/build_daemon.sh</code><br><code>port/osx/run_tests.sh</code></td>
             </tr>
             <tr>
               <td><strong>Windows 10/11 x86-64</strong></td>
+              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.1.0/bmc-v0.1.0-windows-x86_64.zip" target="_blank" rel="noopener"><code>bmc-v0.1.0-windows-x86_64.zip</code></a> (2.36 MB)</td>
               <td>Same <code>asm/*.asm</code> (<code>-f win64</code>) + <code>port/win/winsys/</code> Linux syscall layer</td>
-              <td>LLVM <code>clang</code> + <code>lld-link</code>, <code>nasm</code>, Windows SDK, <code>python3</code></td>
               <td><code>python port\win\build.py daemon:bmcbitcoind</code><br><code>python port\win\run_tests.py</code></td>
+            </tr>
+            <tr>
+              <td><strong>Checksums</strong></td>
+              <td colspan="3"><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.1.0/SHA256SUMS.txt" target="_blank" rel="noopener"><code>SHA256SUMS.txt</code></a> &mdash; verify with <code>sha256sum -c SHA256SUMS.txt</code> (or <code>shasum -a 256 -c SHA256SUMS.txt</code> on macOS)</td>
             </tr>
           </tbody>
         </table>
@@ -321,6 +330,8 @@ WantedBy=multi-user.target</code></pre>
             <tr><th>Document</th><th>Scope</th></tr>
           </thead>
           <tbody>
+            <tr><td><code>docs/releases/v0.1.0.md</code></td><td>Official <code>v0.1.0</code> release notes, platform download matrix, and verification instructions</td></tr>
+            <tr><td><code>fuzz/README.md</code></td><td>Guard-paged assembly fuzzers, ASan/UBSan C fuzzers, in-process Core v31.1 differential fuzzer (2.06M exec/s), and 24/7 systemd service</td></tr>
             <tr><td><code>docs/reports/PROJECT_ASSESSMENT_2026-11-27.md</code></td><td>Full honest technical assessment vs Bitcoin Core v31.1, codebase health, barriers to legitimacy &amp; viability roadmap (<a href="assessment.html">web edition</a>)</td></tr>
             <tr><td><code>docs/audits/REMEDIATION_REPORT_2026-11-27.md</code></td><td>Complete release-ready remediation report for the 2026-11-27 full code audit (Wave 1 + Wave 2)</td></tr>
             <tr><td><code>docs/audits/CODE_AUDIT_2026-11-27.md</code></td><td>Original 8-track static code audit report and finding inventory</td></tr>
