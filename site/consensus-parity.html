@@ -117,6 +117,7 @@
             <tr><th>Date (UTC)</th><th>Height</th><th>UTXO Count</th><th>MuHash3072 Prefix</th><th>Milestone</th></tr>
           </thead>
           <tbody>
+            <tr><td>2026-11-28</td><td class="num">977,993</td><td class="num">162,539,913</td><td><code>2fb8d471d06986eb</code></td><td><strong><code>v0.2.1</code> vs. Bitcoin Core v32.1</strong> live mainnet oracle (<code>20,118,501.09791503 BTC</code>, exact 64-hex match)</td></tr>
             <tr><td>2026-10-24</td><td class="num">972,848</td><td class="num">exact match</td><td><code>identical to Core v31.1</code></td><td>Post-2026-10-23 security review &amp; formal verification full from-genesis sync</td></tr>
             <tr><td>2026-10-10</td><td class="num">970,710</td><td class="num">exact match</td><td><code>identical to Core v31.1</code></td><td>Release benchmark Run 46 (3h 17m 55s IBD + all indexes)</td></tr>
             <tr><td>2026-09-30</td><td class="num">969,273</td><td class="num">exact match</td><td><code>25640fa6c830242c</code></td><td>Core-matched defaults IBD capstone</td></tr>
@@ -127,9 +128,9 @@
         </table>
       </div>
 
-      <h2 id="mempool">3. Core v31.1 Cluster Mempool &amp; Relay Policy</h2>
+      <h2 id="mempool">3. Core v32.1 Cluster Mempool &amp; Relay Policy</h2>
       <ul>
-        <li><strong>Cluster Limits &amp; Linearization:</strong> Enforces Core v31.1 cluster limits (<code>limitclustercount=64</code>, <code>limitclustersize=101 kvB</code>) with optimal cluster linearization (<code>mempool_cluster.c</code>, verified across 3,000 randomized DAGs). <code>getblocktemplate</code> assembles candidate blocks in whole linearization chunk feerate order.</li>
+        <li><strong>Cluster Limits &amp; Linearization:</strong> Enforces Core v32.1 cluster limits (<code>limitclustercount=64</code>, <code>limitclustersize=101 kvB</code>) with optimal cluster linearization (<code>mempool_cluster.c</code>, verified across 3,000 randomized DAGs). <code>getblocktemplate</code> assembles candidate blocks in whole linearization chunk feerate order.</li>
         <li><strong>Full RBF:</strong> Unconditional full replace-by-fee with the 100-candidate cap, rules 3 &amp; 4, and post-replacement feerate-diagram improvement verification.</li>
         <li><strong>TRUC (BIP431 v3) &amp; Ephemeral Dust:</strong> Enforces v3 topology constraints, sibling eviction, and 0-fee ephemeral-dust sweep rules across both single-tx and multi-tx package contexts.</li>
         <li><strong>Atomic Package Admission:</strong> Both <code>submitpackage</code> and P2P 1-parent-1-child (1p1c) relay evaluate packages over an in-memory parent overlay, verify aggregate feerate and package RBF, and roll back any committed members in reverse order if a subsequent member fails during Pass-2 commit.</li>
@@ -148,7 +149,7 @@
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Area</th><th>Bitcoin Machine Code (<code>bmc</code>)</th><th>Bitcoin Core v31.1</th></tr>
+            <tr><th>Area</th><th>Bitcoin Machine Code (<code>bmc</code>)</th><th>Bitcoin Core v32.1</th></tr>
           </thead>
           <tbody>
             <tr><td><strong>Datadir Format</strong></td><td>Custom monotonic framed archive + custom LSM UTXO store (not interchangeable with Core datadirs)</td><td>Arrival-order <code>blk*.dat</code> + LevelDB chainstate</td></tr>
