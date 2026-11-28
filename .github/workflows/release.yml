@@ -131,11 +131,10 @@ jobs:
             daemon:bmc_build_txospender_index `
             daemon:bmc_build_addr_hist `
             daemon:bmc_build_coinstats_hist `
-            daemon:bmc_merge_index_runs `
-            test:test_rpc_node `
-            test:test_audit_2026_11_27
-          .\port\win\out\bin\test_rpc_node.exe
-          .\port\win\out\bin\test_audit_2026_11_27.exe
+            daemon:bmc_merge_index_runs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python port/win/run_tests.py --no-port --only test_rpc_node,test_audit_2026_11_27
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package Windows x86-64 zip
         shell: pwsh
