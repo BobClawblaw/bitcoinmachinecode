@@ -24,7 +24,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install toolchain
-        run: sudo apt-get update && sudo apt-get install -y nasm gcc g++ make python3
+        run: sudo apt-get update && sudo apt-get install -y nasm gcc g++ make python3 libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev
 
       - name: Run static auditors
         run: |
@@ -33,12 +33,14 @@ jobs:
           python3 scripts/abi_stack_audit.py --asmdir asm --external-only --check
           python3 scripts/abi_callee_saved_audit.py --asmdir asm --check
 
-      - name: Build Linux x86-64 runtime & CLI binaries
+      - name: Build Linux x86-64 runtime, CLI, wallet tests & native Rust GUI
         run: |
           make -C asm runtime daemon/bmc_wallet_cli
-          make -C asm tests/test_rpc_node tests/test_audit_2026_11_27
+          make -C asm tests/test_rpc_node tests/test_audit_2026_11_27 tests/test_wallet_scan tests/test_rpc_signer tests/test_rpc_wallet_ops
           ./asm/tests/test_rpc_node
           ./asm/tests/test_audit_2026_11_27
+          (cd asm && ./tests/test_wallet_scan && ./tests/test_rpc_signer && ./tests/test_rpc_wallet_ops)
+          (cd gui && cargo test && cargo build --release)
 
       - name: Package Linux x86-64 tarball
         env:
@@ -46,7 +48,7 @@ jobs:
         run: |
           PKG="bmc-${TAG}-linux-x86_64"
           mkdir -p "dist/${PKG}/bin"
-          cp asm/daemon/bmcbitcoind asm/daemon/bmc_cli asm/daemon/bmc_wallet_cli "dist/${PKG}/bin/"
+          cp asm/daemon/bmcbitcoind asm/daemon/bmc_cli asm/daemon/bmc_wallet_cli gui/target/release/bmc-gui "dist/${PKG}/bin/"
           for h in $(make -C asm --no-print-directory print-runtime-helpers); do
             cp "asm/daemon/${h}" "dist/${PKG}/bin/"
           done
@@ -74,12 +76,13 @@ jobs:
           python3 scripts/gen_consensus_inc.py --check
           python3 scripts/arm64_abi_audit.py --check
 
-      - name: Build macOS ARM64 hardened daemon, tools & wallet CLI
+      - name: Build macOS ARM64 hardened daemon, tools, wallet CLI & native Rust GUI
         run: |
           bash port/osx/build_daemon.sh
           bash port/osx/build_tools.sh
           bash port/osx/build_wallet_cli.sh
-          bash port/osx/run_tests.sh --no-build test_rpc_node test_audit_2026_11_27
+          bash port/osx/run_tests.sh --no-build test_rpc_node test_audit_2026_11_27 test_wallet_scan test_rpc_signer test_rpc_wallet_ops
+          (cd gui && cargo test && cargo build --release)
 
       - name: Package macOS ARM64 tarball
         env:
@@ -87,7 +90,7 @@ jobs:
         run: |
           PKG="bmc-${TAG}-macos-arm64"
           mkdir -p "dist/${PKG}/bin"
-          cp port/osx/daemon_out/bmcbitcoind port/osx/daemon_out/bmc_wallet_cli "dist/${PKG}/bin/"
+          cp port/osx/daemon_out/bmcbitcoind port/osx/daemon_out/bmc_wallet_cli gui/target/release/bmc-gui "dist/${PKG}/bin/"
           for b in asm/daemon/bmc_*; do
             [ -f "$b" ] && [ -x "$b" ] && cp "$b" "dist/${PKG}/bin/"
           done
@@ -138,6 +141,12 @@ jobs:
             Get-Content port\win\out\test-results.txt
           }
           if ($rc -ne 0) { exit $rc }
+          Push-Location gui
+          cargo test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
 
       - name: Package Windows x86-64 zip
         shell: pwsh
@@ -160,6 +169,7 @@ jobs:
           foreach ($b in $BINS) {
             Copy-Item "port\win\out\bin\$b" "$DIR\bin\" -Force
           }
+          Copy-Item "gui\target\release\bmc-gui.exe" "$DIR\bin\" -Force
           Copy-Item "config\bitcoin.sample.conf", "README.md", "LICENSE" "$DIR\" -Force
           Compress-Archive -Path $DIR -DestinationPath "dist\$PKG.zip" -Force
           Get-Item "dist\$PKG.zip" | Format-Table Name, Length
