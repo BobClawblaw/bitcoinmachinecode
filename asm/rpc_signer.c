@@ -244,13 +244,15 @@ static rj_val* signer_run(const char* args, long* ec, const char** em){
         *ec = -1; *em = "Error: restart bitcoind with -signer=<cmd>";
         return NULL;
     }
-    size_t cmdcap = strlen(g_signer_cmd) + strlen(args) + 4;
-    if (cmdcap > 512u * 1024u){
+    size_t clen = strlen(g_signer_cmd), alen = strlen(args);
+    if (clen > 512u * 1024u || alen > 512u * 1024u || clen + alen + 4 > 512u * 1024u){
         *ec = -1; *em = "signer command too long"; return NULL;
     }
-    char* cmd = (char*)malloc(cmdcap);
+    char* cmd = (char*)malloc(clen + alen + 2);
     if (!cmd){ *ec = -1; *em = "out of memory"; return NULL; }
-    snprintf(cmd, cmdcap, "%s %s", g_signer_cmd, args);
+    memcpy(cmd, g_signer_cmd, clen);
+    cmd[clen] = ' ';
+    memcpy(cmd + clen + 1, args, alen + 1);
     char* out = (char*)malloc(SIGNER_MAX_OUT);
     if (!out){ free(cmd); *ec = -1; *em = "out of memory"; return NULL; }
     /* H-17: release g_exec_lock while waiting for the external signer process
@@ -427,11 +429,18 @@ int rpc_signer_signtx(const char* fingerprint, const char* psbt_b64,
             free(qp); *ec = -8; *em = "fingerprint too long"; return 0;
         }
     }
-    size_t argcap = strlen(qp) + strlen(qf) + 64;
-    char* args = (char*)malloc(argcap);
+    size_t qplen = strlen(qp), qflen = strlen(qf);
+    char* args = (char*)malloc(qplen + qflen + 32);
     if (!args){ free(qp); *ec = -7; *em = "out of memory"; return 0; }
-    if (qf[0]) snprintf(args, argcap, "--fingerprint %s signtx %s", qf, qp);
-    else       snprintf(args, argcap, "signtx %s", qp);
+    if (qflen){
+        memcpy(args, "--fingerprint ", 14);
+        memcpy(args + 14, qf, qflen);
+        memcpy(args + 14 + qflen, " signtx ", 8);
+        memcpy(args + 22 + qflen, qp, qplen + 1);
+    } else {
+        memcpy(args, "signtx ", 7);
+        memcpy(args + 7, qp, qplen + 1);
+    }
     free(qp);
 
     rj_val* v = signer_run(args, ec, em);
