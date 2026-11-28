@@ -78,9 +78,9 @@ static void run_one(uint8_t* script_ptr, size_t script_len,
         if (elen > 64) elen = 64;
         if (off + elen > stack_raw_len) elen = stack_raw_len - off;
         uint8_t* slot = g_main + st.main_sp * ELEM_SIZE;
-        uint64_t l64 = (uint64_t)elen;
-        memcpy(slot, &l64, 8);
-        if (elen) memcpy(slot + 8, stack_raw + off, elen);
+        uint32_t l32 = (uint32_t)elen;
+        memcpy(slot, &l32, 4);
+        if (elen) memcpy(slot + 4, stack_raw + off, elen);
         st.main_sp++;
         off += elen;
     }

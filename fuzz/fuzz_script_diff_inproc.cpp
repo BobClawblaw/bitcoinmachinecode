@@ -64,23 +64,11 @@ static void ensure_init() {
     }
 }
 
-/* Flag bitmask shared by both bmc script_eval and Core EvalScript */
-static constexpr uint32_t SHARED_FLAGS_MASK =
-    SCRIPT_VERIFY_P2SH |
-    SCRIPT_VERIFY_STRICTENC |
-    SCRIPT_VERIFY_DERSIG |
-    SCRIPT_VERIFY_LOW_S |
-    SCRIPT_VERIFY_NULLDUMMY |
-    SCRIPT_VERIFY_SIGPUSHONLY |
-    SCRIPT_VERIFY_MINIMALDATA |
-    SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS |
-    SCRIPT_VERIFY_CLEANSTACK |
-    SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY |
-    SCRIPT_VERIFY_CHECKSEQUENCEVERIFY |
-    SCRIPT_VERIFY_WITNESS |
-    SCRIPT_VERIFY_MINIMALIF |
-    SCRIPT_VERIFY_NULLFAIL |
-    SCRIPT_VERIFY_CONST_SCRIPTCODE;
+/* Exact flag bitmask implemented by both bmc script_eval and Core EvalScript:
+ * STRICTENC(1) DERSIG(2) LOW_S(3) NULLDUMMY(4) MINIMALDATA(6) CLTV(9) CSV(10) MINIMALIF(13) */
+static constexpr uint64_t SHARED_FLAGS_MASK =
+    (1ULL << 1) | (1ULL << 2) | (1ULL << 3) | (1ULL << 4) |
+    (1ULL << 6) | (1ULL << 9) | (1ULL << 10) | (1ULL << 13);
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     ensure_init();
@@ -92,9 +80,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     std::memcpy(&lt,        data + 8, 4);
     std::memcpy(&seq,       data + 12, 4);
 
-    uint64_t flags = (uint64_t)(raw_flags & SHARED_FLAGS_MASK);
+    uint64_t flags = (uint64_t)raw_flags & SHARED_FLAGS_MASK;
     int sigv = (data[16] & 1); /* 0 = BASE, 1 = WITNESS_V0 */
-    if (sigv == 1) flags |= SCRIPT_VERIFY_WITNESS;
 
     size_t st_len = data[17] & 0x3f;
     if (18 + st_len > size) st_len = size - 18;
@@ -127,9 +114,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         if (off + elen > st_len) elen = st_len - off;
         core_stack.emplace_back(st_raw + off, st_raw + off + elen);
         uint8_t* slot = g_main + bmc.main_sp * ELEM_SIZE;
-        uint64_t l64 = (uint64_t)elen;
-        std::memcpy(slot, &l64, 8);
-        if (elen) std::memcpy(slot + 8, st_raw + off, elen);
+        uint32_t l32 = (uint32_t)elen;
+        std::memcpy(slot, &l32, 4);
+        if (elen) std::memcpy(slot + 4, st_raw + off, elen);
         bmc.main_sp++;
         off += elen;
     }
@@ -163,10 +150,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         } else {
             for (size_t i = 0; i < core_stack.size(); i++) {
                 uint8_t* slot = g_main + i * ELEM_SIZE;
-                uint64_t blen = 0;
-                std::memcpy(&blen, slot, 8);
+                uint32_t blen = 0;
+                std::memcpy(&blen, slot, 4);
                 if (blen != core_stack[i].size() ||
-                    (blen > 0 && std::memcmp(slot + 8, core_stack[i].data(), blen) != 0)) {
+                    (blen > 0 && std::memcmp(slot + 4, core_stack[i].data(), blen) != 0)) {
                     mismatch = true;
                     break;
                 }
