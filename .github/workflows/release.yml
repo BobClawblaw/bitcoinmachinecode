@@ -110,15 +110,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install NASM (LLVM + Windows SDK preinstalled on runner)
+      - name: Install NASM & upgrade LLVM (port/win requires LLVM >= 21)
         shell: pwsh
         run: |
           choco install nasm -y --no-progress
-          if (-not (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
-            choco install llvm -y --no-progress
-          }
+          choco upgrade llvm -y --no-progress
           echo "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           echo "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "C:\Program Files\LLVM\bin\clang.exe" --version
 
       - name: Build Windows x86-64 runtime, CLI & verification tests
         shell: pwsh
@@ -133,8 +132,12 @@ jobs:
             daemon:bmc_build_coinstats_hist `
             daemon:bmc_merge_index_runs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python port/win/run_tests.py --no-port --only test_rpc_node,test_audit_2026_11_27
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python port/win/run_tests.py --no-port --only test_sha256,test_tx,test_rpc_node,test_audit_2026_11_27
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0 -and (Test-Path port\win\out\test-results.txt)) {
+            Get-Content port\win\out\test-results.txt
+          }
+          if ($rc -ne 0) { exit $rc }
 
       - name: Package Windows x86-64 zip
         shell: pwsh
