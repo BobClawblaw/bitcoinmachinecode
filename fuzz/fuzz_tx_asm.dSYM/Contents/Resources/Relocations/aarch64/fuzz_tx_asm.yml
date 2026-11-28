@@ -1,5 +1,0 @@
----
-triple:          'arm64-apple-darwin'
-binary-path:     fuzz_tx_asm
-relocations:     []
-...

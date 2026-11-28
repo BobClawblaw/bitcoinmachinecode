@@ -11,3 +11,4 @@ lf_*
 crashes/
 fuzz_continuous.log
 corpus/
+*.dSYM/
