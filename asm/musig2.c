@@ -166,6 +166,14 @@ int musig2_tweak(musig2_keyagg_t* ka, const unsigned char t[32], int is_xonly){
 void musig2_agg_xonly(unsigned char out[32], const musig2_keyagg_t* ka){ limbs_to_be32(out, ka->Qx); }
 void musig2_agg_plain(unsigned char out[33], const musig2_keyagg_t* ka){ pt_t Q; memcpy(Q.x, ka->Qx, 32); memcpy(Q.y, ka->Qy, 32); Q.inf = 0; pt_to_bytes(out, &Q); }
 
+static void musig2_wipe(void* p, size_t n){
+    volatile unsigned char* vp = (volatile unsigned char*)p;
+    while (n--) *vp++ = 0;
+}
+void musig2_secnonce_wipe(unsigned char secnonce[97]){
+    if (secnonce) musig2_wipe(secnonce, 97);
+}
+
 /* ---- nonces ---- */
 int musig2_nonce_gen(unsigned char secnonce[97], unsigned char pubnonce[66],
                      const unsigned char rand32[32], const unsigned char* sk,
@@ -173,10 +181,11 @@ int musig2_nonce_gen(unsigned char secnonce[97], unsigned char pubnonce[66],
                      const unsigned char* msg, unsigned long msglen,
                      const unsigned char* extra, unsigned long extralen){
     u8 rnd[32];
-    if (sk){ u8 h[32]; tagged(h, "MuSig/aux", rand32, 32); for (int i = 0; i < 32; i++) rnd[i] = sk[i] ^ h[i]; }
+    if (sk){ u8 h[32]; tagged(h, "MuSig/aux", rand32, 32); for (int i = 0; i < 32; i++) rnd[i] = sk[i] ^ h[i]; musig2_wipe(h, sizeof h); }
     else memcpy(rnd, rand32, 32);
-    if (msglen > 4096 || extralen > 1024) return 0;
-    static u8 buf[32 + 1 + 33 + 1 + 32 + 9 + 4096 + 4 + 1024 + 1];
+    if (msglen > 4096 || extralen > 1024){ musig2_wipe(rnd, sizeof rnd); return 0; }
+    /* H-18: stack buffer instead of static .bss (thread-safe + zeroed on return). */
+    u8 buf[32 + 1 + 33 + 1 + 32 + 9 + 4096 + 4 + 1024 + 1];
     unsigned long o = 0;
     memcpy(buf + o, rnd, 32); o += 32;
     buf[o++] = 33; memcpy(buf + o, pk, 33); o += 33;
@@ -186,19 +195,26 @@ int musig2_nonce_gen(unsigned char secnonce[97], unsigned char pubnonce[66],
     for (int i = 3; i >= 0; i--) buf[o++] = (u8)(extralen >> (8 * i));
     if (extra && extralen){ memcpy(buf + o, extra, extralen); o += extralen; }
     uint64_t k[2][4];
+    int ok = 1;
     for (int i = 0; i < 2; i++){
         buf[o] = (u8)i;
         u8 h[32]; tagged(h, "MuSig/nonce", buf, o + 1);
         hash_to_sc(k[i], h);
-        if (is_zero(k[i])) return 0;
+        musig2_wipe(h, sizeof h);
+        if (is_zero(k[i])){ ok = 0; break; }
     }
-    for (int i = 0; i < 2; i++){
-        pt_t R; pt_mul_g(&R, k[i]);
-        limbs_to_be32(secnonce + 32 * i, k[i]);
-        pt_to_bytes(pubnonce + 33 * i, &R);
+    if (ok){
+        for (int i = 0; i < 2; i++){
+            pt_t R; pt_mul_g(&R, k[i]);
+            limbs_to_be32(secnonce + 32 * i, k[i]);
+            pt_to_bytes(pubnonce + 33 * i, &R);
+        }
+        memcpy(secnonce + 64, pk, 33);
     }
-    memcpy(secnonce + 64, pk, 33);
-    return 1;
+    musig2_wipe(k, sizeof k);
+    musig2_wipe(buf, o + 1);
+    musig2_wipe(rnd, sizeof rnd);
+    return ok;
 }
 int musig2_pubnonce_valid(const unsigned char pn[66]){ pt_t a, b; return pt_from_bytes(&a, pn) && pt_from_bytes(&b, pn + 33); }
 int musig2_nonce_agg(unsigned char aggnonce[66], const unsigned char (*pns)[66], int n){
@@ -219,7 +235,7 @@ int musig2_session(musig2_session_t* s, const musig2_keyagg_t* ka,
     pt_t R1, R2; if (!pt_from_bytes_ext(&R1, aggnonce) || !pt_from_bytes_ext(&R2, aggnonce + 33)) return 0;
     if (msglen > 4096) return 0;
     u8 qx[32]; limbs_to_be32(qx, ka->Qx);
-    static u8 buf[66 + 32 + 4096];
+    u8 buf[66 + 32 + 4096];
     memcpy(buf, aggnonce, 66); memcpy(buf + 66, qx, 32); memcpy(buf + 98, msg, msglen);
     u8 h[32]; tagged(h, "MuSig/noncecoef", buf, 98 + msglen); hash_to_sc(s->b, h);
     pt_t bR2, R; pt_mul(&bR2, s->b, &R2); pt_add(&R, &R1, &bR2);
@@ -251,26 +267,35 @@ static int verify_internal(const uint64_t sc[4], const u8 pubnonce[66], const u8
 int musig2_partial_sign(unsigned char psig[32], const unsigned char secnonce[97],
                         const unsigned char sk[32], const musig2_keyagg_t* ka,
                         const musig2_session_t* s){
-    uint64_t k1[4], k2[4], d0[4];
-    if (!sc_from_be(k1, secnonce) || is_zero(k1) || !sc_from_be(k2, secnonce + 32) || is_zero(k2)) return 0;
-    if (!sc_from_be(d0, sk) || is_zero(d0)) return 0;
+    uint64_t k1[4] = {0}, k2[4] = {0}, d0[4] = {0};
+    uint64_t gg[4] = {0}, d[4] = {0}, bk2[4] = {0}, ea[4] = {0}, ead[4] = {0}, sum[4] = {0}, sc[4] = {0};
+    uint64_t kk[4] = {0};
+    int ok = 0;
+    if (!sc_from_be(k1, secnonce) || is_zero(k1) || !sc_from_be(k2, secnonce + 32) || is_zero(k2)) goto out;
+    if (!sc_from_be(d0, sk) || is_zero(d0)) goto out;
     pt_t R; memcpy(R.x, s->Rx, 32); memcpy(R.y, s->Ry, 32); R.inf = 0;
-    if (!has_even_y(&R)){ uint64_t t[4]; neg_n(t, k1); memcpy(k1, t, 32); neg_n(t, k2); memcpy(k2, t, 32); }
+    if (!has_even_y(&R)){ uint64_t t[4]; neg_n(t, k1); memcpy(k1, t, 32); neg_n(t, k2); memcpy(k2, t, 32); musig2_wipe(t, sizeof t); }
     pt_t P; pt_mul_g(&P, d0); u8 pk[33]; pt_to_bytes(pk, &P);
-    if (memcmp(pk, secnonce + 64, 33)) return 0;
-    uint64_t a[4]; if (!session_coeff(a, ka, pk)) return 0;
+    if (memcmp(pk, secnonce + 64, 33)) goto out;
+    uint64_t a[4]; if (!session_coeff(a, ka, pk)) goto out;
     pt_t Q; memcpy(Q.x, ka->Qx, 32); memcpy(Q.y, ka->Qy, 32); Q.inf = 0;
     uint64_t g[4]; if (has_even_y(&Q)) memcpy(g, ONE, 32); else neg_n(g, ONE);
-    uint64_t gg[4], d[4], bk2[4], ea[4], ead[4], sum[4], sc[4];
     sc_mul(gg, g, ka->gacc); sc_mul(d, gg, d0);
     sc_mul(bk2, s->b, k2); sc_mul(ea, s->e, a); sc_mul(ead, ea, d);
     sc_add(sum, k1, bk2); sc_add(sc, sum, ead);
     /* own pubnonce for the mandatory self-check */
-    u8 pn[66]; { uint64_t kk[4]; pt_t T; sc_from_be(kk, secnonce); pt_mul_g(&T, kk); pt_to_bytes(pn, &T);
+    u8 pn[66]; { pt_t T; sc_from_be(kk, secnonce); pt_mul_g(&T, kk); pt_to_bytes(pn, &T);
                  sc_from_be(kk, secnonce + 32); pt_mul_g(&T, kk); pt_to_bytes(pn + 33, &T); }
-    if (!verify_internal(sc, pn, pk, ka, s)) return 0;
+    if (!verify_internal(sc, pn, pk, ka, s)) goto out;
     limbs_to_be32(psig, sc);
-    return 1;
+    ok = 1;
+out:
+    /* H-18: wipe all secret nonce/key intermediates on every exit path. */
+    musig2_wipe(k1, sizeof k1); musig2_wipe(k2, sizeof k2); musig2_wipe(d0, sizeof d0);
+    musig2_wipe(gg, sizeof gg); musig2_wipe(d, sizeof d); musig2_wipe(bk2, sizeof bk2);
+    musig2_wipe(ead, sizeof ead); musig2_wipe(sum, sizeof sum); musig2_wipe(sc, sizeof sc);
+    musig2_wipe(kk, sizeof kk);
+    return ok;
 }
 int musig2_partial_sig_verify(const unsigned char psig[32], const unsigned char pubnonce[66],
                               const unsigned char pk[33], const musig2_keyagg_t* ka,

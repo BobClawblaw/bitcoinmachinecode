@@ -41,8 +41,9 @@ typedef unsigned long long u64c;
 long wallet_bnb_select(const u64c* eff, const long long* fee_delta, int n,
                        u64c target, u64c cost_of_change,
                        int* pick, int pickcap){
-    if (!eff || !pick || n < 0) return -1;
+    if (!eff || !pick || n < 0 || pickcap <= 0) return -1;
     if (n > WBNB_MAX_COINS) n = WBNB_MAX_COINS;   /* Core also bounds the set */
+    int max_depth = pickcap < WBNB_MAX_COINS ? pickcap : WBNB_MAX_COINS;
 
     u64c remaining = 0;
     for (int i = 0; i < n; i++){
@@ -73,7 +74,7 @@ long wallet_bnb_select(const u64c* eff, const long long* fee_delta, int n,
                 if (best_waste == 0) break;       /* perfect: cannot improve */
             }
             backtrack = 1;                        /* adding more only adds waste */
-        } else if (sum + remaining < target) backtrack = 1;       /* unreachable */
+        } else if (sum + remaining < target || depth >= max_depth) backtrack = 1;       /* unreachable or pickcap reached */
 
         if (backtrack){
             if (depth == 0) break;
@@ -105,12 +106,9 @@ long wallet_bnb_select(const u64c* eff, const long long* fee_delta, int n,
         sum += eff[i];
         if (fee_delta) fee_sum += fee_delta[i];
         i++;
-        if (depth >= (pickcap < WBNB_MAX_COINS ? pickcap : WBNB_MAX_COINS)){
-            /* cannot deepen: force the backtrack path next iteration */
-            if (sum < target) { /* treat as unreachable at this depth */ }
-        }
     }
     if (best_n == 0 || best_waste == (u64c)-1) return 0;
-    for (int k = 0; k < best_n && k < pickcap; k++) pick[k] = best[k];
+    if (best_n > pickcap) best_n = pickcap;
+    for (int k = 0; k < best_n; k++) pick[k] = best[k];
     return best_n;
 }

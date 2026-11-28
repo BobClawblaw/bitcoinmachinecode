@@ -548,11 +548,22 @@ static int txv_parse(const u8* tx, u64 txlen, u64* out_nin, const char** reason)
         /* grow the tables as inputs are actually parsed, so a claimed count
          * the bytes cannot back fails on truncation (as it always did) and
          * never sizes anything; every input that reaches here is real */
-        if (i >= g_txv_in_cap){
+        if (i >= g_txv_in_cap || i >= g_txv_results_cap){
             u64 c = g_txv_in_cap ? g_txv_in_cap * 2 : 4096;
-            txv_rawin_t* a = realloc(g_txv_in, c * sizeof *a); if (!a){ *reason = "out of memory"; return 0; }
-            txv_result_t* r = realloc(g_txv_results, c * sizeof *r); if (!r){ *reason = "out of memory"; return 0; }
-            g_txv_in = a; g_txv_in_cap = c; g_txv_results = r; g_txv_results_cap = c;
+            if (g_txv_results_cap > c) c = g_txv_results_cap;
+            if (c <= i) c = i + 1;
+            /* MED-01: commit each successful realloc immediately so a failure in
+             * the second never leaves the first pointer dangling after realloc moved it. */
+            if (c > g_txv_in_cap){
+                txv_rawin_t* a = realloc(g_txv_in, c * sizeof *a);
+                if (!a){ *reason = "out of memory"; return 0; }
+                g_txv_in = a; g_txv_in_cap = c;
+            }
+            if (c > g_txv_results_cap){
+                txv_result_t* r = realloc(g_txv_results, c * sizeof *r);
+                if (!r){ *reason = "out of memory"; return 0; }
+                g_txv_results = r; g_txv_results_cap = c;
+            }
         }
         g_txv_in[i].outpoint = p; p += 36;
         u64 sl = txv_rd_cs(&p, end, &ok); if(!ok){ *reason = "bad scriptSig varint"; return 0; }
@@ -1703,7 +1714,20 @@ static void* txvb_worker_loop(void* argp){
  * actually available (may be less than `need` if pthread_create ever
  * fails, matching txvb_verify_all's existing "finish inline" fallback
  * story for whatever didn't get a thread). */
+static pid_t g_txvb_pool_pid = 0;
+
 static int txvb_pool_ensure(int need){
+    /* MED-02: worker threads do not survive fork(). Reset pool state if our PID
+     * changed so a forked child spawns fresh workers instead of deadlocking on
+     * dead parent threads. */
+    pid_t me = getpid();
+    if (g_txvb_pool_pid != me){
+        g_txvb_pool_size = 0;
+        pthread_mutex_init(&g_txvb_done.lock, 0);
+        pthread_cond_init(&g_txvb_done.cv, 0);
+        g_txvb_done.count = 0;
+        g_txvb_pool_pid = me;
+    }
     while (g_txvb_pool_size < need){
         txvb_worker_slot_t* w = &g_txvb_pool[g_txvb_pool_size];
         pthread_mutex_init(&w->lock, 0);
@@ -1882,7 +1906,11 @@ static u64 txv_witness_sigops(int wver, unsigned long proglen, const u8* wit_las
  * flat entries. All reads are of data Phase 1 already bounded. */
 static u64 txv_sigop_cost_tx(const u8* tx, u64 txlen, const txvb_in_t* flat,
                              u64 lo, u64 hi, u64 flags){
-    u64 cost = (u64)tx_legacy_sigops(tx, (unsigned long)txlen) * 4ULL;   /* WITNESS_SCALE_FACTOR */
+    /* MED-03: tx_legacy_sigops returns -1 on malformed tx; fail closed above
+     * MAX_BLOCK_SIGOPS_COST (80000) instead of wrapping (u64)(-1) * 4. */
+    long leg = tx_legacy_sigops(tx, (unsigned long)txlen);
+    if (leg < 0) return 80001ULL;
+    u64 cost = (u64)leg * 4ULL;   /* WITNESS_SCALE_FACTOR */
     for (u64 gi = lo; gi < hi; gi++){
         const txvb_in_t* in = &flat[gi];
         const u8* spk = g_spk_pool.buf + in->spk_off;
@@ -2055,10 +2083,13 @@ int tx_verify_block_connect_all(const block_tx_t* txs, u64 ntx, long height,
         if (!p){ *reason = "out of memory"; *fail_tx_index = 0; return 0; }
         memset(g_tx_sigops, 0, ntx * sizeof(u64));
         g_tx_sigops_n = ntx;
-        g_tx_sigops[0] = (u64)tx_legacy_sigops(txs[0].ptr, (unsigned long)txs[0].len) * 4ULL;
+        long leg0 = tx_legacy_sigops(txs[0].ptr, (unsigned long)txs[0].len);
+        g_tx_sigops[0] = leg0 < 0 ? 80001ULL : (u64)leg0 * 4ULL;
         if (total_nin == 0){
-            for (u64 t=1; t<ntx; t++)
-                g_tx_sigops[t] = (u64)tx_legacy_sigops(txs[t].ptr, (unsigned long)txs[t].len) * 4ULL;
+            for (u64 t=1; t<ntx; t++){
+                long legt = tx_legacy_sigops(txs[t].ptr, (unsigned long)txs[t].len);
+                g_tx_sigops[t] = legt < 0 ? 80001ULL : (u64)legt * 4ULL;
+            }
             return 1;
         }
     }

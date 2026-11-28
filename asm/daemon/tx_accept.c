@@ -544,31 +544,47 @@ static long txacc_sigop_cost(void* mp_area, const u8* tx, unsigned long txlen){
     int segwit = (end - p >= 2 && p[0] == 0x00 && p[1] == 0x01);
     if (segwit) p += 2;
     u64 cc; u64 nin = txacc_varint(&p, end, &cc);   /* u64: txacc_varint stores 8 bytes through this pointer (was `unsigned`: a 4-byte local overwritten by 8 -- 2026-09-02) */ if (!cc || nin == 0 || nin > 100000) return -1;
-    struct { const u8* prev; u32 idx; const u8* ss; unsigned long ssl; } in[512];
-    if (nin > 512) return -1;                                     /* far above standardness */
+    typedef struct { const u8* prev; u32 idx; const u8* ss; unsigned long ssl; } txacc_in_t;
+    txacc_in_t in_stack[512];
+    const u8* wlast_stack[512]; unsigned long wlastl_stack[512];
+    txacc_in_t* in = in_stack;
+    const u8** wlast = wlast_stack;
+    unsigned long* wlastl = wlastl_stack;
+    /* H-12: dynamically grow past 512 inputs so large txs never fail open. */
+    if (nin > 512){
+        in = malloc((size_t)nin * sizeof *in);
+        wlast = malloc((size_t)nin * sizeof *wlast);
+        wlastl = malloc((size_t)nin * sizeof *wlastl);
+        if (!in || !wlast || !wlastl){
+            if (in != in_stack) free(in);
+            if (wlast != wlast_stack) free(wlast);
+            if (wlastl != wlastl_stack) free(wlastl);
+            return -1;
+        }
+    }
+    long ret = -1;
     for (u64 i = 0; i < nin; i++){
-        if ((unsigned long)(end - p) < 36) return -1;
+        if ((unsigned long)(end - p) < 36) goto done;
         in[i].prev = p; memcpy(&in[i].idx, p+32, 4); p += 36;
-        u64 sl = txacc_varint(&p, end, &cc); if (!cc || (u64)(end-p) < sl) return -1;
+        u64 sl = txacc_varint(&p, end, &cc); if (!cc || (u64)(end-p) < sl) goto done;
         in[i].ss = p; in[i].ssl = (unsigned long)sl; p += sl;
-        if ((unsigned long)(end - p) < 4) return -1;
+        if ((unsigned long)(end - p) < 4) goto done;
         p += 4;
     }
-    u64 nout = txacc_varint(&p, end, &cc); if (!cc) return -1;
+    u64 nout = txacc_varint(&p, end, &cc); if (!cc) goto done;
     for (u64 i = 0; i < nout; i++){
-        if ((unsigned long)(end - p) < 8) return -1;
+        if ((unsigned long)(end - p) < 8) goto done;
         p += 8;
-        u64 sl = txacc_varint(&p, end, &cc); if (!cc || (u64)(end-p) < sl) return -1;
+        u64 sl = txacc_varint(&p, end, &cc); if (!cc || (u64)(end-p) < sl) goto done;
         p += sl;
     }
     /* witness stacks: remember each input's LAST item (the witnessScript) */
-    const u8* wlast[512]; unsigned long wlastl[512];
     for (u64 i = 0; i < nin; i++){ wlast[i] = 0; wlastl[i] = 0; }
     if (segwit){
         for (u64 i = 0; i < nin; i++){
-            u64 nitem = txacc_varint(&p, end, &cc); if (!cc) return -1;
+            u64 nitem = txacc_varint(&p, end, &cc); if (!cc) goto done;
             for (u64 k = 0; k < nitem; k++){
-                u64 il = txacc_varint(&p, end, &cc); if (!cc || (u64)(end-p) < il) return -1;
+                u64 il = txacc_varint(&p, end, &cc); if (!cc || (u64)(end-p) < il) goto done;
                 wlast[i] = p; wlastl[i] = (unsigned long)il; p += il;
             }
         }
@@ -581,12 +597,12 @@ static long txacc_sigop_cost(void* mp_area, const u8* tx, unsigned long txlen){
      * transaction above, so -1 is unreachable here today -- which is exactly
      * why it must not be silently absorbed if that ever stops being true. */
     long legacy_sigops = tx_legacy_sigops(tx, txlen);
-    if (legacy_sigops < 0) return -1;
+    if (legacy_sigops < 0) goto done;
     long cost = legacy_sigops * 4;
     for (u64 i = 0; i < nin; i++){
         u64 v, h, cb; const u8* spk; unsigned long spkl;
         if (!txacc_resolve_verify(mp_area, in[i].prev, in[i].idx, &v, &h, &cb, &spk, &spkl))
-            return -1;
+            goto done;
         int is_p2sh = (spkl == 23 && spk[0] == 0xa9 && spk[1] == 0x14 && spk[22] == 0x87);
         const u8* red = 0; unsigned long redl = 0;
         if (is_p2sh && in[i].ssl &&
@@ -602,7 +618,12 @@ static long txacc_sigop_cost(void* mp_area, const u8* tx, unsigned long txlen){
             cost += sgc_witness_sigops(wver, ws + 2, ws[1], wlast[i], wlastl[i]);
         }
     }
-    return cost;
+    ret = cost;
+done:
+    if (in != in_stack) free(in);
+    if (wlast != wlast_stack) free(wlast);
+    if (wlastl != wlastl_stack) free(wlastl);
+    return ret;
 }
 
 /* ---- Core v30/v31 sigop and witness standardness (policy, mempool-only) ----
@@ -651,29 +672,37 @@ const char* txacc_witness_standard(void* mp_area, const u8* tx, unsigned long tx
     int segwit = (end - p >= 2 && p[0] == 0x00 && p[1] == 0x01);
     if (!segwit) return 0;
     p += 2;
-    u64 cc; u64 nin = txacc_varint(&p, end, &cc);   /* u64: txacc_varint stores 8 bytes through this pointer (was `unsigned`: a 4-byte local overwritten by 8 -- 2026-09-02) */ if (!cc || nin == 0 || nin > 512) return 0;
-    struct { const u8* prev; u32 idx; const u8* ss; unsigned long ssl; } in[512];
+    u64 cc; u64 nin = txacc_varint(&p, end, &cc);   /* u64: txacc_varint stores 8 bytes through this pointer (was `unsigned`: a 4-byte local overwritten by 8 -- 2026-09-02) */ if (!cc || nin == 0 || nin > 100000) return 0;
+    typedef struct { const u8* prev; u32 idx; const u8* ss; unsigned long ssl; } txacc_win_t;
+    txacc_win_t in_stack[512];
+    txacc_win_t* in = in_stack;
+    /* H-12: dynamically grow past 512 inputs so large txs cannot bypass witness policy. */
+    if (nin > 512){
+        in = malloc((size_t)nin * sizeof *in);
+        if (!in) return "bad-witness-nonstandard";
+    }
+    const char* rej = 0;
     for (u64 i = 0; i < nin; i++){
-        if ((unsigned long)(end - p) < 36) return 0;
+        if ((unsigned long)(end - p) < 36) goto wdone;
         in[i].prev = p; memcpy(&in[i].idx, p+32, 4); p += 36;
-        u64 sl = txacc_varint(&p, end, &cc); if (!cc || (u64)(end-p) < sl) return 0;
+        u64 sl = txacc_varint(&p, end, &cc); if (!cc || (u64)(end-p) < sl) goto wdone;
         in[i].ss = p; in[i].ssl = (unsigned long)sl; p += sl;
-        if ((unsigned long)(end - p) < 4) return 0;
+        if ((unsigned long)(end - p) < 4) goto wdone;
         p += 4;
     }
-    u64 nout = txacc_varint(&p, end, &cc); if (!cc) return 0;
+    u64 nout = txacc_varint(&p, end, &cc); if (!cc) goto wdone;
     for (u64 i = 0; i < nout; i++){
-        if ((unsigned long)(end - p) < 8) return 0;
+        if ((unsigned long)(end - p) < 8) goto wdone;
         p += 8;
-        u64 sl = txacc_varint(&p, end, &cc); if (!cc || (u64)(end-p) < sl) return 0;
+        u64 sl = txacc_varint(&p, end, &cc); if (!cc || (u64)(end-p) < sl) goto wdone;
         p += sl;
     }
     for (u64 i = 0; i < nin; i++){
-        u64 nitem = txacc_varint(&p, end, &cc); if (!cc) return 0;
+        u64 nitem = txacc_varint(&p, end, &cc); if (!cc) goto wdone;
         unsigned long len_last = 0, max_excl_last = 0, max_excl_last2 = 0;
         u8 last_first = 0;
         for (u64 k = 0; k < nitem; k++){
-            u64 il = txacc_varint(&p, end, &cc); if (!cc || (u64)(end-p) < il) return 0;
+            u64 il = txacc_varint(&p, end, &cc); if (!cc || (u64)(end-p) < il) goto wdone;
             if (k + 1 < nitem && (unsigned long)il > max_excl_last)  max_excl_last  = (unsigned long)il;
             if (k + 2 < nitem && (unsigned long)il > max_excl_last2) max_excl_last2 = (unsigned long)il;
             if (k + 1 == nitem){ len_last = (unsigned long)il; last_first = il ? p[0] : 0; }
@@ -690,29 +719,23 @@ const char* txacc_witness_standard(void* mp_area, const u8* tx, unsigned long tx
             if (sgc_last_push(in[i].ss, in[i].ssl, &red, &redl) && red){ ws = red; wsl = redl; }
         }
         if (wsl == 34 && ws[0] == 0x00 && ws[1] == 0x20){            /* P2WSH */
-            if (len_last > 3600)    return "bad-witness-nonstandard";  /* MAX_STANDARD_P2WSH_SCRIPT_SIZE */
-            if (nitem - 1 > 100)    return "bad-witness-nonstandard";  /* MAX_STANDARD_P2WSH_STACK_ITEMS */
-            if (max_excl_last > 80) return "bad-witness-nonstandard";  /* MAX_STANDARD_P2WSH_STACK_ITEM_SIZE */
+            if (len_last > 3600)    { rej = "bad-witness-nonstandard"; goto wdone; }
+            if (nitem - 1 > 100)    { rej = "bad-witness-nonstandard"; goto wdone; }
+            if (max_excl_last > 80) { rej = "bad-witness-nonstandard"; goto wdone; }
         } else if (!is_p2sh && spkl == 34 && spk[0] == 0x51 && spk[1] == 0x20){   /* P2TR */
-            /* Core policy.cpp IsWitnessStandard, taproot branch, verbatim:
-             * an annex (>= 2 items, last non-empty and starting 0x50) is
-             * nonstandard while no semantics are defined for it; a script
-             * path (>= 2 items after that) pops control block and script,
-             * and IF the leaf is tapscript (control[0] & 0xfe == 0xc0)
-             * every REMAINING item is capped at 80 bytes
-             * (MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE). Key path: no rule.
-             * Zero items is consensus-invalid; Core refuses it here too. */
-            if (nitem == 0) return "bad-witness-nonstandard";
+            if (nitem == 0) { rej = "bad-witness-nonstandard"; goto wdone; }
             if (nitem >= 2 && len_last > 0 && last_first == 0x50)
-                return "bad-witness-nonstandard";               /* annex */
+                { rej = "bad-witness-nonstandard"; goto wdone; }               /* annex */
             if (nitem >= 2){
-                if (len_last == 0) return "bad-witness-nonstandard"; /* empty control block */
+                if (len_last == 0) { rej = "bad-witness-nonstandard"; goto wdone; }
                 if ((last_first & 0xfe) == 0xc0 && max_excl_last2 > 80)
-                    return "bad-witness-nonstandard";
+                    { rej = "bad-witness-nonstandard"; goto wdone; }
             }
         }
     }
-    return 0;
+wdone:
+    if (in != in_stack) free(in);
+    return rej;
 }
 #include "../script_error_text.h"   /* Core's ScriptErrorString, generated from v31.1 */
 extern void sha256d(unsigned char out[32], const void* data, unsigned long len);
@@ -876,7 +899,6 @@ int tx_policy_init(void){
       unsigned ccount = g_cfg.limitclustercount > 0 ? (unsigned)g_cfg.limitclustercount : 64u;
       unsigned csize  = g_cfg.limitclustersize_kvb > 0 ? (unsigned)g_cfg.limitclustersize_kvb * 1000u : 101000u;
       mpool_policy_set_cluster_limits(g_pol, ccount, csize); }
-    g_pol_state_for_fees = g_pol_state;
     { extern void mpool_policy_set_confirmed_hook(void (*)(const unsigned char*));
       mpool_policy_set_confirmed_hook(txacc_note_confirmed); }
     { extern void mpool_policy_set_incremental(void*, unsigned long long);
@@ -905,6 +927,7 @@ int tx_policy_init(void){
          * it (NOT re-initing) is what keeps fee bookkeeping coherent across
          * the worker, inbound children, and the parent's RPC thread. */
         g_pol_state = mp_ext_polstate;
+        g_pol_state_for_fees = g_pol_state;   /* H-01: set AFTER g_pol_state is initialized */
         g_pol_ready = 1;
         return 1;
     }
@@ -912,6 +935,7 @@ int tx_policy_init(void){
     g_pol_state = malloc(sz);
     if (!g_pol_state){ fprintf(stderr, "[tx_accept] policy state malloc failed\n"); return 0; }
     mpool_policy_state_init(g_pol_state, TXACC_POLICY_STATE_N);
+    g_pol_state_for_fees = g_pol_state;       /* H-01: set AFTER g_pol_state is initialized */
     g_pol_ready = 1;
     return 1;
 }
@@ -1446,6 +1470,17 @@ long tx_accept_block_connect_h(void* mp_area, const unsigned char* block,
 long tx_accept_block_connect(void* mp_area, const unsigned char* block,
                              unsigned long blen){
     return tx_accept_block_connect_h(mp_area, block, blen, g_next_height);
+}
+
+/* CRIT-10: roll back a partially committed package member cleanly from both
+ * the policy graph and the structural mempool when a later member fails in
+ * Pass 2, preventing stranded 0-fee or ephemeral-dust parents. */
+void tx_accept_rollback_tx(void* mp_area, const unsigned char txid[32]){
+    extern long mpool_policy_remove_package(void* st, void* mp, const unsigned char txid[32]);
+    if (!g_pol_ready || !g_pol_state || !mp_area || !txid) return;
+    mp_lock_at(__func__);
+    mpool_policy_remove_package(g_pol_state, mp_area, txid);
+    mp_unlock();
 }
 
 /* serve_idx_topup: WEAK default. bitcoin_serve.asm calls this at the top of

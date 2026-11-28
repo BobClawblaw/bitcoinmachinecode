@@ -45,20 +45,13 @@ static volatile int g_rest_on = 0;
 
 /* ---- server state (single instance) ---- */
 static int  g_listen_fd = -1;
+static int  g_esp_fd = -1;
 
-/* DMN-6 (audit 2026-09-03): let a forked child drop the RPC listener.
- *
- * Every inbound serve child inherits it across fork(). After the parent exits
- * -- `bitcoin-cli stop` outside systemd, or a crash -- the socket stays bound
- * by those children, so the NEXT instance's rpc_server_start fails with
- * "bind() failed". That failure is deliberately non-fatal, so the new node
- * comes up with no RPC and no cookie: unstoppable by `stop`, and invisible to
- * monitoring, until the last old child happens to die.
- *
- * The child has no business serving RPC, so it closes the descriptor
- * outright. Called immediately after fork, beside the other listener closes. */
+/* DMN-6 (audit 2026-09-03) / H-11: let a forked child drop BOTH the JSON-RPC
+ * listener and the Esplora listener. */
 void rpc_server_close_listener_in_child(void){
     if (g_listen_fd >= 0){ close(g_listen_fd); g_listen_fd = -1; }
+    if (g_esp_fd >= 0){ close(g_esp_fd); g_esp_fd = -1; }
 }
 static volatile int g_run = 0;
 static pthread_t    g_thread;
@@ -289,6 +282,47 @@ static const char* find_header(const char* headers, size_t hlen,
     return NULL;
 }
 
+/* MED-09: strict HTTP framing parser for Content-Length / Transfer-Encoding.
+ * Returns:
+ *   1  if a single valid Content-Length in [0, RPC_REQ_MAX] was found (*out_cl set)
+ *   0  if no Content-Length header is present (and no Transfer-Encoding)
+ *  -1  if framing is invalid/ambiguous (Transfer-Encoding present, duplicate
+ *      Content-Length, negative/non-numeric/overflowing Content-Length, or > RPC_REQ_MAX). */
+static int parse_content_length(const char* headers, size_t hlen, size_t max_len, long* out_cl) {
+    const char* p = headers;
+    const char* end = headers + hlen;
+    int seen_cl = 0;
+    long cl_val = 0;
+    while (p < end) {
+        const char* le = memchr(p, '\r', (size_t)(end - p));
+        if (!le) le = end;
+        size_t linelen = (size_t)(le - p);
+        if (linelen >= 18 && strncasecmp(p, "Transfer-Encoding:", 18) == 0) {
+            return -1; /* reject chunked/TE to prevent HTTP request smuggling */
+        }
+        if (linelen >= 15 && strncasecmp(p, "Content-Length:", 15) == 0) {
+            if (seen_cl) return -1; /* reject duplicate Content-Length headers */
+            const char* v = p + 15;
+            while (v < le && (*v == ' ' || *v == '\t')) v++;
+            const char* vend = le;
+            while (vend > v && (vend[-1] == ' ' || vend[-1] == '\t')) vend--;
+            if (v >= vend) return -1;
+            unsigned long long acc = 0;
+            for (const char* q = v; q < vend; q++) {
+                if (*q < '0' || *q > '9') return -1;
+                acc = acc * 10ULL + (unsigned long long)(*q - '0');
+                if (acc > (unsigned long long)max_len) return -1;
+            }
+            seen_cl = 1;
+            cl_val = (long)acc;
+        }
+        if (le == end) break;
+        p = le + 2;
+    }
+    if (seen_cl && out_cl) *out_cl = cl_val;
+    return seen_cl;
+}
+
 /* ---- RPC cookie authentication (Core's default) --------------------------
  * A password in the config file is a long-lived shared secret that every
  * client needs a copy of. Core's default instead writes a fresh random
@@ -413,7 +447,9 @@ void rpc_cookie_remove(void) {
 static __thread char* g_last_auth_user;   /* bmc_osx: heap TLS scratch (BMC_TLS_BUF: freed at thread exit), not a Mach-O TLV array */
 static int auth_ok(const char* headers, size_t hlen,
                    const char* user, const char* pass) {
-    BMC_TLS_BUF(g_last_auth_user, 64);
+    /* H-04: match node_config.h rpcuser[256] so >=64-char usernames are never
+     * truncated before rpc_whitelist_check(). */
+    BMC_TLS_BUF(g_last_auth_user, 256);
     g_last_auth_user[0] = 0;
     const char* auth = find_header(headers, hlen, "Authorization", 13);
     if (!auth) return 0;
@@ -454,7 +490,7 @@ static int auth_ok(const char* headers, size_t hlen,
                        ct_eq((const unsigned char*)hex, 64, g_rpcauth[i].hash, 64);
         }
         ok = (by_pass | by_cookie | by_auth);
-        if (ok){ size_t n = ulen < 63 ? ulen : 63;
+        if (ok){ size_t n = ulen < 255 ? ulen : 255;
                  memcpy(g_last_auth_user, decoded, n); g_last_auth_user[n] = 0; }
     }
     free(decoded);
@@ -1459,11 +1495,15 @@ static void service_conn(int cfd) {
         }
         if (hdrend) {
             size_t hdrlen = (size_t)(hdrend - buf);
-            const char* clv = find_header(buf, hdrlen, "Content-Length", 14);
             long nv = -1;
-            if (clv) nv = strtol(clv, NULL, 10);
-            if (nv >= 0 && (long)(got - (hdrlen + 4)) >= nv) break;
-            if (nv < 0) break;
+            int clr = parse_content_length(buf, hdrlen, RPC_REQ_MAX, &nv);
+            if (clr < 0) {
+                const char* e = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+                (void)write_all(cfd, e, strlen(e));
+                free(buf); close(cfd); return;
+            }
+            if (clr == 1 && (long)(got - (hdrlen + 4)) >= nv) break;
+            if (clr == 0) break;
         }
     }
     if (got == 0) { free(buf); close(cfd); return; }
@@ -1564,7 +1604,8 @@ static void service_conn(int cfd) {
  * g_exec_lock the JSON-RPC path holds, so the handlers never run twice at
  * once. A fixed pool of threads serves the connections (RPC-21, below). */
 #include "rpc_esplora.h"
-static int g_esp_fd = -1;
+/* g_esp_fd declared near top of file beside g_listen_fd so
+ * rpc_server_close_listener_in_child() closes both across fork(). */
 /* RPC-21 (audit 2026-10-23): a FIXED pool of ESP_MAX_CONN threads, not a
  * detached thread per connection. Handlers keep per-thread heap scratch
  * (static __thread buffers malloc'd on first use: rpc_chain's undo tables,
@@ -1640,9 +1681,16 @@ static void esp_serve(int cfd){
             scanned = got;
         }
         if (hdrend){
-            const char* cl = find_header(buf, (size_t)(hdrend - buf), "Content-Length", 14);
-            long nv = cl ? strtol(cl, NULL, 10) : 0;
-            if ((long)(got - ((size_t)(hdrend - buf) + 4)) >= nv) break;
+            size_t hdrlen = (size_t)(hdrend - buf);
+            long nv = 0;
+            int clr = parse_content_length(buf, hdrlen, RPC_REQ_MAX, &nv);
+            if (clr < 0){
+                struct timespec tw0; clock_gettime(CLOCK_MONOTONIC, &tw0);
+                const char* e = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+                (void)esp_write_by(cfd, e, strlen(e), &tw0);
+                free(buf); close(cfd); return;
+            }
+            if ((long)(got - (hdrlen + 4)) >= nv) break;
         }
     }
     struct timespec tw; clock_gettime(CLOCK_MONOTONIC, &tw);      /* the write deadline starts with the response */
@@ -1718,6 +1766,7 @@ int rpc_esplora_start(const char* bind_addr, int port, char* errmsg, size_t errc
     if (!bind_addr || !*bind_addr) bind_addr = "127.0.0.1";
     if (inet_pton(AF_INET, bind_addr, &a.sin_addr) != 1){ snprintf(errmsg, errcap, "bmc.esplorabind=%s is not an IPv4 address", bind_addr); return -1; }
     int fd = socket(AF_INET, SOCK_STREAM, 0); if (fd < 0){ snprintf(errmsg, errcap, "socket: %s", strerror(errno)); return -1; }
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
     int one = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     if (bind(fd, (struct sockaddr*)&a, sizeof a) < 0){ snprintf(errmsg, errcap, "bind %s:%d: %s", bind_addr, port, strerror(errno)); close(fd); return -1; }
     if (listen(fd, 64) < 0){ snprintf(errmsg, errcap, "listen: %s", strerror(errno)); close(fd); return -1; }

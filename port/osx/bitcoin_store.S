@@ -495,6 +495,8 @@ _store_prune:
 2:  mov   x0, x19
     mov   w1, w21
     bl    _store_set_prune
+    cmp   x0, #0
+    b.le  Lpr_no                          /* CRIT-13: abort if prune.dat persist failed */
     add   w9, w20, #1
     cmp   w21, w9
     b.ne  4f
@@ -583,6 +585,15 @@ _store_prune:
     mov   x1, x25
     bl    _ftruncate
     tbnz  w0, #31, Lpr_no
+    /* CRIT-13: close boundary fd and reset cur_blk_fd = -1; update cur_file_pos if tip file */
+    ldr   w9, [x19, #28]
+    cmp   w22, w9
+    b.ne  91f
+    str   w25, [x19, #32]
+91: mov   w0, w23
+    bl    _close
+    mov   x9, #-1
+    str   x9, [x19]
 Lpr_ok:
     mov   x0, #1
     b     Lpr_ret
@@ -1042,6 +1053,13 @@ _store_truncate_to:
     bl    _pread
     cmp   x0, #48
     b.ne  Ltt_no
+    /* CRIT-12: refuse if boundary record is an all-zero hole (would wipe archive) */
+    ldp   x9, x10, [sp]
+    ldp   x11, x12, [sp, #16]
+    orr   x9, x9, x10
+    orr   x11, x11, x12
+    orr   x9, x9, x11
+    cbz   x9, Ltt_no
     ldr   w21, [sp, #32]
     ldur  x22, [sp, #36]
     ldr   x0, [x19, #8]

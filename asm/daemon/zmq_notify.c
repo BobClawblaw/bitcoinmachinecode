@@ -134,7 +134,14 @@ int zmqn_drain_sequence(void){
         /* the slot may have been lapped while it was read: publish only what
          * was still this slot's event after the copy */
         __atomic_thread_fence(__ATOMIC_ACQUIRE);   /* ARM64: the copy's loads complete before the re-check (an acquire LOAD does not hold back earlier loads) */
-        if (__atomic_load_n(&e->ready, __ATOMIC_ACQUIRE) != g_zs_cursor + 1) continue;
+        if (__atomic_load_n(&e->ready, __ATOMIC_ACQUIRE) != g_zs_cursor + 1){
+            /* H-21: slot was lapped while being copied -- advance cursor and
+             * account for the gap instead of stalling on the same slot forever. */
+            a->lost++;
+            zmqpub_skip("sequence", 1);
+            g_zs_cursor++;
+            continue;
+        }
         zmqpub_notify("sequence", body, blen);
         g_zs_cursor++; n++;
     }

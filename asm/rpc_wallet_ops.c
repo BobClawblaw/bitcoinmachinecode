@@ -33,6 +33,7 @@
  * and the declaration in rpc_node.h was dead -- a signature change on
  * either side would not have been caught. */
 #include "rpc_node.h"
+#include <fcntl.h>
 #include "daemon/chainparams.h"   /* extended-key version bytes per chain */
 #include "wallet_scan.h"
 #include <dirent.h>
@@ -649,6 +650,10 @@ static int wop_activate(const char* name, long* ec, const char** em){
     }
     if (is_default){ g_aw_state = 0; g_aw_name[0] = 0; }
     else { g_aw_state = 1; snprintf(g_aw_name, sizeof g_aw_name, "%s", name); }
+    /* H-18: wipe added HD xprvs before switching wallets so keys never bleed across wallets. */
+    { volatile unsigned char* vp = (volatile unsigned char*)g_hdk;
+      for (size_t zi = 0; zi < sizeof g_hdk; zi++) vp[zi] = 0;
+      g_hdk_n = 0; }
     wop_records_invalidate();
     wop_watch_keys_invalidate();
     return 1;
@@ -679,6 +684,9 @@ static int cmd_unloadwallet(const rj_val* params, long* ec, const char** em, rj_
         return wop_err(ec, em, -4, "wallet switching is unavailable: no seed installer registered");
     g_aw_install_seed(NULL);
     g_aw_state = 2; g_aw_name[0] = 0; g_aw_watchonly = 0;
+    { volatile unsigned char* vp = (volatile unsigned char*)g_hdk;
+      for (size_t zi = 0; zi < sizeof g_hdk; zi++) vp[zi] = 0;
+      g_hdk_n = 0; }
     wop_records_invalidate();
     wop_watch_keys_invalidate();
     rj_val* o = rj_obj();
@@ -1202,12 +1210,13 @@ static int cmd_addhdkey(const rj_val* params, const rpc_wallet* w,
                  ok = bip32_master(k, c, seed, 64) == 1; }
         memset(seed, 0, sizeof seed);
         if (!ok) return wop_err(ec, em, -4, "key generation failed");
-        unsigned char kd[33]; kd[0] = 0x00; memcpy(kd + 1, k, 32);
+        /* CRIT-06: bip32_extkey_serialize already writes ser[45]=0x00 for is_priv=1
+         * and copies keylen bytes into ser[46..77]; pass the 32-byte key directly. */
         unsigned char zfp[4] = {0,0,0,0};
-        bip32_extkey_serialize(ser, 1, 0, zfp, 0, c, kd, 33);
+        bip32_extkey_serialize(ser, 1, 0, zfp, 0, c, k, 32);
         wop_stamp_extkey_version(ser, 1);
         base58check_encode(xprv, ser, 78);
-        memset(k, 0, 32); memset(c, 0, 32); memset(kd, 0, 33);
+        memset(k, 0, 32); memset(c, 0, 32); memset(ser, 0, sizeof ser);
     }
 
     /* refuse a duplicate: adding the same key twice would double every
@@ -1605,13 +1614,15 @@ static int cmd_backupwallet(const rj_val* params, long* ec, const char** em, rj_
             "cannot carry -- pass a DIRECTORY as the destination so every file is copied");
     FILE* in = fopen(src, "rb");
     if (!in) return wop_err(ec, em, -4, "Cannot open the wallet file for reading");
-    FILE* o = fopen(out, "wb");
-    if (!o){ fclose(in); return wop_err(ec, em, -4, "Cannot open the backup destination for writing"); }
+    /* H-19: create wallet backups owner-only (0600) with O_NOFOLLOW + fsync. */
+    int ofd = open(out, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    FILE* o = ofd >= 0 ? fdopen(ofd, "wb") : NULL;
+    if (!o){ if (ofd >= 0) close(ofd); fclose(in); return wop_err(ec, em, -4, "Cannot open the backup destination for writing"); }
     char buf[16384]; size_t n; int bad = 0;
     while ((n = fread(buf, 1, sizeof buf, in)) > 0)
         if (fwrite(buf, 1, n, o) != n){ bad = 1; break; }
     if (ferror(in)) bad = 1;
-    if (fflush(o) != 0) bad = 1;
+    if (fflush(o) != 0 || fsync(fileno(o)) != 0) bad = 1;
     if (fclose(o) != 0) bad = 1;
     fclose(in);
     if (bad){ remove(out); return wop_err(ec, em, -4, "Backup failed while copying; destination removed"); }
@@ -1622,14 +1633,15 @@ static int cmd_backupwallet(const rj_val* params, long* ec, const char** em, rj_
         snprintf(kout, sizeof kout, "%s/%s", dest, WOP_HDKEYS_REL);
         FILE* ki = fopen(ksrc, "rb");
         if (!ki){ remove(out); return wop_err(ec, em, -4, "Cannot open walletkeys.dat for reading"); }
-        FILE* ko = fopen(kout, "wb");
-        if (!ko){ fclose(ki); remove(out);
+        int kfd = open(kout, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+        FILE* ko = kfd >= 0 ? fdopen(kfd, "wb") : NULL;
+        if (!ko){ if (kfd >= 0) close(kfd); fclose(ki); remove(out);
                   return wop_err(ec, em, -4, "Cannot write walletkeys.dat to the backup directory"); }
         char kb[16384]; size_t kn; int kbad = 0;
         while ((kn = fread(kb, 1, sizeof kb, ki)) > 0)
             if (fwrite(kb, 1, kn, ko) != kn){ kbad = 1; break; }
         if (ferror(ki)) kbad = 1;
-        if (fflush(ko) != 0) kbad = 1;
+        if (fflush(ko) != 0 || fsync(fileno(ko)) != 0) kbad = 1;
         if (fclose(ko) != 0) kbad = 1;
         fclose(ki);
         if (kbad){ remove(kout); remove(out);
@@ -3499,8 +3511,8 @@ static int cmd_fundrawtransaction(const rj_val* params, const rpc_wallet* w,
     const char* hex = wop_str_arg(params, 0);
     if (!hex) return wop_err(ec, em, -8, "fundrawtransaction requires a raw transaction");
     size_t hl = strlen(hex);
-    if ((hl & 1) || hl/2 < 10) return wop_err(ec, em, -22, "TX decode failed");
     static unsigned char tx[200000];
+    if ((hl & 1) || hl/2 < 10 || hl/2 > sizeof tx) return wop_err(ec, em, -22, "TX decode failed");
     for (size_t i = 0; i < hl/2; i++){
         int a = hex[i*2], b = hex[i*2+1];
         a = (a<='9')?a-'0':((a|32)-'a'+10);

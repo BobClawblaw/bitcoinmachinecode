@@ -1894,8 +1894,8 @@ node_serve_loop:
     jmp  .next
 
 .maybe_feefilter:
-    ; "feefilter": confirm cmd[4..7]=="ilt\0" (dword after "feef").
-    cmp  dword [s_cmd+4], 0x00746c69 ; "ilt\0"
+    ; "feefilter": confirm cmd[4..7]=="ilte" (dword after "feef").
+    cmp  dword [s_cmd+4], 0x65746c69 ; "ilte"
     jne  .next
     ; payload = int64 LE min-relay-feerate (sat/kB), 8 bytes. We skip relaying
     ; txs to this peer whose feerate is below it.
@@ -1986,6 +1986,10 @@ node_serve_loop:
     ; index = shift + diff
     mov  rax, [s_diffshift]
     add  rax, rdx
+    ; CRIT-01: reject indices >= 65536 before u16 store to prevent 16-bit wrap
+    ; into repeating large transactions.
+    cmp  rax, 0x10000
+    jae  .gbkt_viol
     ; store index (u16) in s_idxbuf[ idxn*2 ]. idxn < 512 is guaranteed: rcx
     ; entered <= 512 and decrements per store (Core rejects an index >=
     ; block.vtx.size() at reply time; block_tx_at below fails the same way).
@@ -1999,8 +2003,43 @@ node_serve_loop:
     jmp  .gbtx_idxloop
 .gbtx_parsed:
     ; ---- vector is well-formed; NOW look the block up ----
-    ; load the requested block by hash into sb_buf
-    ; node_serve_block_by_hash(st, hash, out, cap) -> len
+    ; H-08: use O(1) ht_idx lookup when available instead of scanning the entire
+    ; chain via node_serve_block_by_hash (~1 TB disk DoS per unknown hash).
+    ; Verify the loaded block's header hash matches pl_buf (STO-10 reorg safety).
+    mov  rdi, [s_htidx]
+    test rdi, rdi
+    jz   .gbtx_fallback_scan
+    lea  rsi, [pl_buf]
+    lea  rdx, [s_fh]
+    call idx_get
+    test rax, rax
+    jz   .next                 ; unknown hash -> answer nothing in O(1)
+    mov  rdi, [s_st]
+    mov  rsi, [s_fh]
+    lea  rdx, [sb_buf]
+    mov  rcx, (8<<20)
+    call node_serve_block
+    mov  [s_blen_spill], rax   ; block length (preserved)
+    test rax, rax
+    jle  .next
+    lea  rdi, [s_gdbh]
+    lea  rsi, [sb_buf]
+    call block_hash
+    mov  rax, [s_gdbh+0]
+    cmp  rax, [pl_buf+0]
+    jne  .next
+    mov  rax, [s_gdbh+8]
+    cmp  rax, [pl_buf+8]
+    jne  .next
+    mov  rax, [s_gdbh+16]
+    cmp  rax, [pl_buf+16]
+    jne  .next
+    mov  rax, [s_gdbh+24]
+    cmp  rax, [pl_buf+24]
+    jne  .next
+    jmp  .gbkt_build
+.gbtx_fallback_scan:
+    ; Fallback only when ht_idx is NULL (standalone unit tests with tiny stores).
     mov  rdi, [s_st]
     lea  rsi, [pl_buf]
     lea  rdx, [sb_buf]
@@ -2047,12 +2086,13 @@ node_serve_loop:
     lea  rdi, [bt_buf + rax]
     mov  rsi, [s_txptr]
     mov  rdx, [s_txlen]
-    ; NET-1: the append must fit bt_buf. dst and dst+n are both checked
-    ; (dst >= bt_buf is automatic; the n < 2^31 bound from block_tx_at makes
-    ; dst+n non-wrapping) before a single byte is written.
+    ; NET-1 / CRIT-01: compare the byte offset (s_p + s_txlen) against bt_buf
+    ; capacity (8 MiB), NOT against the absolute virtual address in s_btend.
+    cmp  rdx, (8<<20)
+    ja   .gbkt_done
     add  rax, rdx
-    lea  rcx, [s_btend]
-    cmp  rax, [rcx]
+    jc   .gbkt_done
+    cmp  rax, (8<<20)
     ja   .gbkt_done          ; would overrun the assembly buffer -> answer nothing
     push rbx
     push rbx                 ; 2nd push = padding: keep RSP 16-byte aligned

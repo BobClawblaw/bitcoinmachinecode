@@ -149,6 +149,8 @@ Lsh_final_d:
 /* CS rd, allow_ff: rd = compact size at [x21], x21 advanced; the extended
  * forms bounds-checked (end - q, signed, as the twin) ; scratch x9 */
 .macro CS rd, rw, allow_ff
+    cmp   x21, x20
+    b.hs  Ltx_fail
     ldrb  \rw, [x21], #1
     cmp   \rd, #0xfd
     b.lo  90f
@@ -196,7 +198,8 @@ Ltxid_of_span:
     ldrb  w10, [x21]
     ldrb  w11, [x21, #1]
     cbnz  w10, 1f
-    cbz   w11, 1f
+    cmp   w11, #1
+    b.ne  1f
     add   x21, x21, #2
     mov   x22, #6
 1:  mov   x23, #0                         /* nin (0 if it is never read) */
@@ -247,7 +250,7 @@ Ltx_body:
     b.hs  7f
     cmp   x21, x20
     b.hs  Ltx_fail
-    CS    x11, w11, 0                          /* item count: 0xfd/0xfe forms only */
+    CS    x11, w11, 1                          /* item count: all forms (0xff fails bounds) */
     mov   x27, #0
 6:  cmp   x27, x11
     b.hs  61f

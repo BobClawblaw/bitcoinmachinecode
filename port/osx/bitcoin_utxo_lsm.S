@@ -2958,15 +2958,21 @@ Lre_wal:
     bl    _lseek
     tbnz  x0, #63, Lre_walend
     b     9b
-11: add   x27, x27, #1                    /* DEL: a tombstone, while there is room */
+11: add   x27, x27, #1                    /* DEL: dedup tombstone; fail closed past tomb_cap (H-13) */
     mov   w0, w22
     add   x1, sp, #32
     mov   x2, #36
     bl    Lread_exact
     cbnz  x0, Lre_walend
+    mov   x0, x19
+    add   x1, sp, #32
+    bl    Ltomb_probe
+    ldr   x9, [x0]
+    cmn   x9, #1
+    b.ne  9b                              /* already tombstoned -> deduplicate */
     ldp   x9, x10, [x19, #72]             /* cap, n */
     cmp   x10, x9
-    b.hs  9b
+    b.hs  Lre_noc                         /* tomb_cap overflow -> fail reload, never resurrect UTXOs */
     ldr   x11, [x19, #64]
     mov   x12, #36
     madd  x11, x10, x12, x11
@@ -2976,10 +2982,6 @@ Lre_wal:
     stp   x12, x13, [x11, #16]
     ldr   w12, [sp, #64]
     str   w12, [x11, #32]
-    mov   x0, x19
-    mov   x1, x11
-    bl    Ltomb_probe
-    ldr   x10, [x19, #80]
     str   x10, [x0]
     add   x10, x10, #1
     str   x10, [x19, #80]

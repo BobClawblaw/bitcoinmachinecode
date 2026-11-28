@@ -559,7 +559,9 @@ int wallet_validate_address_ex(const char* str, int* type_, unsigned char* versi
                 unsigned char bytes[64];
                 long long bl = bech32_convert_bits(bytes, d5 + 1, n5 - 7, 5, 8, 0);
                 if (bl == 32) {
-                    if (prog) memcpy(prog, bytes, 32);
+                    /* CRIT-08: set *proglen = 32 so wallet_validate_address copies prog32. */
+                    if (prog && progcap >= 32) memcpy(prog, bytes, 32);
+                    if (proglen) *proglen = 32;
                     *type_ = WAL_ADDR_P2TR;
                     return 1;
                 }
@@ -575,7 +577,9 @@ int wallet_validate_address_ex(const char* str, int* type_, unsigned char* versi
                     return 1;
                 }
                 if (bl == 32) {                         /* P2WSH */
-                    if (prog) memcpy(prog, bytes, 32);
+                    /* CRIT-08: set *proglen = 32 so wallet_validate_address copies prog32. */
+                    if (prog && progcap >= 32) memcpy(prog, bytes, 32);
+                    if (proglen) *proglen = 32;
                     *type_ = WAL_ADDR_P2WSH;
                     return 1;
                 }
@@ -1294,12 +1298,22 @@ long wallet_signrawtx_withkeys(unsigned char* out_tx, long cap,
 
 /* Generate a fresh 128-bit (12-word) BIP39 mnemonic from /dev/urandom.
  * Returns 1 on success (out receives the mnemonic string), 0 on error. */
+static void wallet_core_wipe(void* p, size_t n){
+    volatile unsigned char* vp = (volatile unsigned char*)p;
+    while (n--) *vp++ = 0;
+}
 int  wallet_mnemonic_generate(char out[256]) {
     unsigned char ent[16];
     FILE* f = fopen("/dev/urandom", "rb");
-    if (!f || fread(ent, 1, 16, f) != 16) { if (f) fclose(f); return 0; }
+    if (!f || fread(ent, 1, 16, f) != 16) {
+        if (f) fclose(f);
+        wallet_core_wipe(ent, sizeof ent);
+        return 0;
+    }
     fclose(f);
-    return bip39_generate(out, ent, 128);
+    int r = bip39_generate(out, ent, 128);
+    wallet_core_wipe(ent, sizeof ent);
+    return r;
 }
 
 /* Derive the 64-byte BIP39 seed from a mnemonic + optional passphrase. */

@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Benchmarks &amp; QA Gate — Bitcoin Machine Code (bmc)</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div style="display:flex;align-items:center;gap:10px;">
+    <button id="menu-toggle" class="btn-icon menu-toggle" type="button">Menu</button>
+    <a class="brand" href="index.html">
+      <span class="brand-badge">bmc</span>
+      <span>Bitcoin Machine Code</span>
+      <span class="brand-tag">Benchmarks</span>
+    </a>
+  </div>
+  <div class="topbar-right">
+    <a class="btn-icon" href="https://github.com/BobClawblaw/bitcoinmachinecode" target="_blank" rel="noopener">GitHub</a>
+    <button id="theme-toggle" class="btn-icon" type="button">Light</button>
+  </div>
+</header>
+
+<div class="layout">
+  <nav id="sidebar" class="sidebar" aria-label="Documentation navigation">
+    <div class="nav-section">Documentation</div>
+    <a class="nav-link" href="index.html">Overview &amp; Quick Start</a>
+    <a class="nav-link" href="architecture.html">Architecture &amp; Internals</a>
+    <a class="nav-link" href="consensus-parity.html">Consensus &amp; Core Parity</a>
+    <a class="nav-link" href="operations.html">Operations, P2P &amp; RPC</a>
+    <a class="nav-link active" href="benchmarks.html">Benchmarks &amp; QA Gate</a>
+    <a class="nav-link" href="security-audit.html">Security &amp; 2026-11-27 Audit</a>
+
+    <div class="nav-section">On This Page</div>
+    <a class="nav-link nav-sub" href="#ibd-bench">Mainnet IBD vs Core v31.1</a>
+    <a class="nav-link nav-sub" href="#crypto-bench">secp256k1 Micro-Benchmarks</a>
+    <a class="nav-link nav-sub" href="#rpc-bench">RPC Serving &amp; Concurrency</a>
+    <a class="nav-link nav-sub" href="#qa-gate">483-Command QA &amp; Static Gate</a>
+  </nav>
+
+  <main class="content">
+    <div class="container">
+      <h1>Benchmarks &amp; Verification Gate</h1>
+      <p class="lead">
+        Head-to-head measurements against Bitcoin Core v31.1 on identical hardware (Ryzen 9 9950X3D, 16 cores, 123 GiB RAM, NVMe,
+        <code>dbcache=8192</code>, <code>txindex</code> + <code>coinstatsindex</code> + <code>blockfilterindex</code>) plus the full 483-command static &amp; dynamic QA gate.
+      </p>
+
+      <h2 id="ibd-bench">1. Mainnet Initial Block Download (Genesis to All Indexes at Tip)</h2>
+      <p>
+        Both nodes synced from genesis over the live Bitcoin mainnet with Core's default <code>assumevalid=938343</code>,
+        10 download peers, and a 1,024-block window. Finish line is when every enabled index reaches the tip, verified MuHash3072-identical to Core v31.1.
+      </p>
+
+      <div class="diagram-box">
+        <div style="font-weight:700;margin-bottom:14px;font-size:14px;">Mainnet IBD Wall-Clock Time (Lower is Better)</div>
+        <div class="bar-row">
+          <span><strong>bmc Run 46</strong> (default)</span>
+          <div class="bar-track"><div class="bar-fill bar-bmc" style="width:33.5%;">3h 17m 55s (3.0&times; faster)</div></div>
+          <span class="num">3:17:55</span>
+        </div>
+        <div class="bar-row">
+          <span><strong>bmc assumevalid=0</strong></span>
+          <div class="bar-track"><div class="bar-fill bar-green" style="width:74.8%;">8h 00m (every script verified)</div></div>
+          <span class="num">8:00:00</span>
+        </div>
+        <div class="bar-row">
+          <span><strong>Core v31.1</strong> Rerun #7</span>
+          <div class="bar-track"><div class="bar-fill bar-core" style="width:92.0%;">9h 50m 04s</div></div>
+          <span class="num">9:50:04</span>
+        </div>
+        <div class="bar-row">
+          <span><strong>Core v31.1</strong> Rerun #6</span>
+          <div class="bar-track"><div class="bar-fill bar-core" style="width:100%;">10h 42m 05s</div></div>
+          <span class="num">10:42:05</span>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Milestone</th>
+              <th class="num">Core v31.1 #7</th>
+              <th class="num">bmc Run 41</th>
+              <th class="num">bmc Run 46 (Release)</th>
+              <th class="num">bmc 46 / Core #7</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>Headers &rarr; Block 1</td><td class="num">0:45</td><td class="num">0:48</td><td class="num"><strong>0:34</strong></td><td class="num">0.76&times;</td></tr>
+            <tr><td>Height 100,000</td><td class="num">2:06</td><td class="num">1:35</td><td class="num"><strong>1:22</strong></td><td class="num">0.65&times;</td></tr>
+            <tr><td>Height 300,000</td><td class="num">15:30</td><td class="num">6:57</td><td class="num"><strong>6:35</strong></td><td class="num">0.43&times;</td></tr>
+            <tr><td>Height 500,000</td><td class="num">1:43:30</td><td class="num">44:25</td><td class="num"><strong>40:49</strong></td><td class="num">0.39&times;</td></tr>
+            <tr><td>Height 800,000</td><td class="num">5:54:00</td><td class="num">2:15:53</td><td class="num"><strong>2:03:21</strong></td><td class="num">0.35&times;</td></tr>
+            <tr><td>Height 900,000</td><td class="num">8:13:37</td><td class="num">3:10:02</td><td class="num"><strong>2:44:26</strong></td><td class="num">0.33&times;</td></tr>
+            <tr><td><strong>All indexes at tip</strong></td><td class="num"><strong>9:50:04</strong></td><td class="num"><strong>3:48:22</strong></td><td class="num"><strong>3:17:55</strong></td><td class="num"><strong>0.34&times; (3.0&times; faster)</strong></td></tr>
+            <tr><td>Total CPU consumed</td><td class="num">13h 15m</td><td class="num">7h 39m</td><td class="num"><strong>7h 13m</strong></td><td class="num">0.54&times;</td></tr>
+            <tr><td>Heap peak / mean</td><td class="num">12.0 / 10.0 GB</td><td class="num">&mdash;</td><td class="num"><strong>13.3 / 8.2 GB</strong></td><td class="num">parity</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="crypto-bench">2. Per-Core secp256k1 Verification Benchmarks</h2>
+      <p>
+        Hand-written x86-64 secp256k1 assembly (safegcd modular inversion, addition-chain square roots, GLV wNAF scalar multiplication)
+        matches <code>libsecp256k1</code> on a single core:
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Primitive</th><th class="num">bmc (x86-64 asm)</th><th class="num">libsecp256k1 (Core)</th><th>Verification Oracle</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>ECDSA verify (1 core)</td><td class="num"><strong>20.2 &micro;s</strong></td><td class="num">21.0 &micro;s</td><td>Core vectors + randomized differential</td></tr>
+            <tr><td>BIP340 Schnorr verify (1 core)</td><td class="num"><strong>22.3 &micro;s</strong></td><td class="num">22.0 &micro;s</td><td>BIP340 vectors + frozen ref + randomized differential</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="rpc-bench">3. Post-Sync RPC Serving &amp; Concurrency</h2>
+      <p>Best-of-5 loopback RPC latency at matched mainnet height (fixed-workload rows independent of mempool size):</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>RPC Call</th><th class="num">bmc</th><th class="num">Core v31.1</th><th>Comparison</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>getblock 900000 1</code></td><td class="num"><strong>3 ms</strong></td><td class="num">5 ms</td><td>1.7&times; faster</td></tr>
+            <tr><td><code>getblock 900000 2</code></td><td class="num"><strong>31 ms</strong></td><td class="num">53 ms</td><td>1.7&times; faster</td></tr>
+            <tr><td><code>gettxoutsetinfo muhash</code></td><td class="num">4 ms</td><td class="num">4 ms</td><td>Parity</td></tr>
+            <tr><td><code>getchaintips</code></td><td class="num"><strong>2 ms</strong></td><td class="num">97 ms</td><td>48&times; faster</td></tr>
+            <tr><td>32 concurrent <code>getpeerinfo</code></td><td class="num"><strong>8 ms</strong></td><td class="num">10 ms</td><td>Lock-free FAST lane</td></tr>
+            <tr><td>32 concurrent <code>getblockchaininfo</code></td><td class="num"><strong>7 ms</strong></td><td class="num">8 ms</td><td>Lock-free FAST lane</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="qa-gate">4. Static Audits &amp; 483-Command QA Gate</h2>
+      <p>
+        Every merge to <code>main</code> must pass the full static &amp; dynamic gate on both Linux x86-64 (<code>make -C asm test</code>)
+        and macOS Apple Silicon (<code>port/osx/run_tests.sh</code>), audited by <code>make gate-log-check</code>:
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Check</th><th>Tool / Target</th><th>What It Guarantees</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>abi-check</code></td><td><code>scripts/abi_stack_audit.py --external-only --check</code></td><td>Every C-to-asm call honours SysV 16-byte stack alignment (0 external violations across 482 functions).</td></tr>
+            <tr><td><code>callee-saved-check</code></td><td><code>scripts/abi_callee_saved_audit.py --check</code></td><td>Zero callee-saved register leaks (<code>rbx/rbp/r12-r15</code>) across all 482 functions.</td></tr>
+            <tr><td><code>prereq-check</code></td><td><code>scripts/makefile_prereq_audit.py --check</code></td><td>Every Makefile recipe (629 rules) declares every object/binary it consumes (GNU Make &ge; 4.0 enforced).</td></tr>
+            <tr><td><code>runlist-check</code></td><td><code>scripts/makefile_runlist_audit.py</code></td><td>All 487 test sources are either gated (474) or explicitly declared manual (13).</td></tr>
+            <tr><td><code>link-check</code></td><td><code>make -C asm link-check</code></td><td>Every rule links every object defining symbols referenced by its sources.</td></tr>
+            <tr><td><code>san-check</code></td><td><code>make -C asm san-check</code></td><td>AddressSanitizer + UndefinedBehaviorSanitizer passes on core parsers, mempool, script, and wallet modules.</td></tr>
+            <tr><td><code>script-flags-check</code></td><td><code>validation/gen_script_flags.py</code></td><td>Script activation heights &amp; exception hashes match Bitcoin Core v31.1 source verbatim.</td></tr>
+            <tr><td><code>log-literal-check</code></td><td><code>scripts/log_literal_len_check.py</code></td><td>Every counted write/log literal matches its exact byte length.</td></tr>
+            <tr><td><code>gate-log-check</code></td><td><code>make -C asm gate-log-check LOG=...</code></td><td>Verifies <code>make</code> exited 0, all 483 gated tests executed, and zero failure markers appeared.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <footer class="footer">
+        <span><a href="operations.html">&larr; Operations, P2P &amp; RPC</a></span>
+        <span><a href="security-audit.html">Next: Security &amp; 2026-11-27 Audit Report &rarr;</a></span>
+      </footer>
+    </div>
+  </main>
+</div>
+<script src="assets/app.js"></script>
+</body>
+</html>

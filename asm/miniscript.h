@@ -60,9 +60,10 @@ enum { MS_AVAIL_NO = 0, MS_AVAIL_YES = 1, MS_AVAIL_MAYBE = 2 };
 
 typedef struct {
     uint8_t  frag;
-    uint8_t  nsubs;              /* 0..3, or the thresh arity when > 3 lives in subs_off */
     uint8_t  datalen;            /* 20 or 32 for the hash fragments */
     uint8_t  dup;                /* duplicate-key state: 0 unknown, 1 none, 2 duplicates */
+    uint8_t  _pad;
+    uint32_t nsubs;              /* CRIT-11: full 32-bit arity so Tapscript thresh(>255) never wraps */
     uint32_t k;                  /* older/after value, multi/thresh threshold */
     int32_t  nkeys, keys_off;    /* key ids: tree->keys[keys_off .. +nkeys) */
     int32_t  subs_off;           /* child node indices: tree->subs[subs_off .. +nsubs) */

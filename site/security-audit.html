@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Security &amp; 2026-11-27 Audit Remediation Report — Bitcoin Machine Code (bmc)</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div style="display:flex;align-items:center;gap:10px;">
+    <button id="menu-toggle" class="btn-icon menu-toggle" type="button">Menu</button>
+    <a class="brand" href="index.html">
+      <span class="brand-badge">bmc</span>
+      <span>Bitcoin Machine Code</span>
+      <span class="brand-tag">Security Audit</span>
+    </a>
+  </div>
+  <div class="topbar-right">
+    <a class="btn-icon" href="https://github.com/BobClawblaw/bitcoinmachinecode" target="_blank" rel="noopener">GitHub</a>
+    <button id="theme-toggle" class="btn-icon" type="button">Light</button>
+  </div>
+</header>
+
+<div class="layout">
+  <nav id="sidebar" class="sidebar" aria-label="Documentation navigation">
+    <div class="nav-section">Documentation</div>
+    <a class="nav-link" href="index.html">Overview &amp; Quick Start</a>
+    <a class="nav-link" href="architecture.html">Architecture &amp; Internals</a>
+    <a class="nav-link" href="consensus-parity.html">Consensus &amp; Core Parity</a>
+    <a class="nav-link" href="operations.html">Operations, P2P &amp; RPC</a>
+    <a class="nav-link" href="benchmarks.html">Benchmarks &amp; QA Gate</a>
+    <a class="nav-link active" href="security-audit.html">Security &amp; 2026-11-27 Audit</a>
+
+    <div class="nav-section">On This Page</div>
+    <a class="nav-link nav-sub" href="#exec-summary">Executive Summary</a>
+    <a class="nav-link nav-sub" href="#ledger">Complete Remediation Ledger</a>
+    <a class="nav-link nav-sub" href="#verification">Cross-Platform Verification</a>
+    <a class="nav-link nav-sub" href="#history">Audit History</a>
+    <a class="nav-link nav-sub" href="#disclosure">Vulnerability Disclosure</a>
+  </nav>
+
+  <main class="content">
+    <div class="container">
+      <h1>Security &amp; 2026-11-27 Full Audit Remediation Report</h1>
+      <p class="lead">
+        Complete engineering record of the 2026-11-27 full 8-track code audit (~363,183 LOC / 258 files reviewed) and the
+        Wave 1 + Wave 2 remediation campaign resolving <strong>15/15 CRITICAL</strong>, <strong>21/21 HIGH</strong>, and
+        <strong>12 high-impact MEDIUM</strong> defects across Linux x86-64, macOS Apple Silicon (ARM64), and CUDA.
+      </p>
+
+      <section id="exec-summary" class="metrics">
+        <div class="metric">
+          <div class="metric-val green">15 / 15</div>
+          <div class="metric-label">CRITICAL defects fixed &amp; regression-tested</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val green">21 / 21</div>
+          <div class="metric-label">HIGH finding groups fixed across x86-64, ARM64 &amp; CUDA</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val accent">12 Fixed</div>
+          <div class="metric-label">High-impact MEDIUM consensus, HTTP, P2P &amp; storage fixes</div>
+        </div>
+        <div class="metric">
+          <div class="metric-val green">483 / 483</div>
+          <div class="metric-label">Linux x86-64 gate + ASan/UBSan + macOS ARM64 gate PASS</div>
+        </div>
+      </section>
+
+      <div class="callout ok">
+        <div class="callout-title">Hardening Highlights (Wave 1 + Wave 2)</div>
+        <ul>
+          <li><strong>Zero remote memory-safety bugs left from the audit:</strong> Fixed inbound <code>getblocktxn</code> <code>.bss</code> overflow (CRIT-01), <code>script_asm()</code> heap overflow (CRIT-03), <code>node_fetch_headers</code> stack overflow on x86-64/ARM64 (CRIT-04), <code>cons_verify</code> 1 MiB stack overlap (CRIT-02), PSBT/raw-tx bounds overflows (CRIT-05), and uninitialized-stack <code>munmap</code>/<code>close</code> on macOS (CRIT-07, H-15).</li>
+          <li><strong>Consensus, Funds &amp; Mempool Integrity:</strong> Fixed P2TR/P2WSH <code>prog32</code> zero-length bug (CRIT-08), <code>addhdkey</code> xprv corruption &amp; BnB overrun (CRIT-06), mempool duplicate-input / <code>MAX_MONEY</code> checks (CRIT-09), atomic multi-tx package rollback + ephemeral-dust lookup (CRIT-10), Miniscript <code>thresh(&gt;255)</code> (CRIT-11), live fee estimation &amp; BIP133 <code>feefilter</code> wiring (H-01, H-02), and contextual <code>bad-version</code>/BIP94 enforcement on submitted/pushed blocks (H-06).</li>
+          <li><strong>DoS, Privacy &amp; Concurrency:</strong> Replaced O(N) chain scan in <code>getblocktxn</code> with O(1) <code>ht_idx</code> lookup + hash verification (H-08), eliminated Tor/proxy clearnet leaks in <code>addr_gather_from</code> &amp; added full SOCKS5 stream isolation (H-10), hardened HTTP framing against request smuggling (MED-09), yielded <code>g_exec_lock</code> + enforced 30s process-group timeout on external signers (H-17), and eliminated multithreaded data races in RPC, Esplora, and MuSig2 (H-16, H-18, MED-10).</li>
+          <li><strong>Storage Durability &amp; Process Safety:</strong> Protected <code>store_truncate_to</code> against boundary holes (CRIT-12), fixed <code>store_prune</code> fd mismatch (CRIT-13), deduplicated &amp; fail-closed WAL tombstone reload (H-13), added on-disk tail truncation on reorg (H-14), added Darwin <code>F_FULLFSYNC</code> barriers &amp; hardened macOS compiler flags (H-20), and replaced unsafe <code>SIGCHLD=SIG_IGN</code> <code>waitpid()</code> calls with pipe synchronization (CRIT-14, CRIT-15).</li>
+        </ul>
+      </div>
+
+      <h2 id="ledger">Complete 2026-11-27 Remediation Ledger</h2>
+      <p>Filter by severity or search by finding ID, file, or subsystem:</p>
+
+      <div data-filter-table="audit-table">
+        <div class="filter-bar">
+          <input class="filter-input" type="search" placeholder="Search findings (e.g. CRIT-01, H-08, macOS, mempool, Tor, MuSig2)...">
+          <button class="filter-pill active" type="button" data-tag="all">All</button>
+          <button class="filter-pill" type="button" data-tag="critical">Critical (15)</button>
+          <button class="filter-pill" type="button" data-tag="high">High (21)</button>
+          <button class="filter-pill" type="button" data-tag="medium">Medium (12)</button>
+          <span class="filter-count" style="font-size:13px;color:var(--text-muted);"></span>
+        </div>
+
+        <div class="table-wrap">
+          <table id="audit-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Severity</th>
+                <th>Wave</th>
+                <th>Component &amp; Files</th>
+                <th>Defect &amp; Remediation Summary</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              <!-- CRITICALS -->
+              <tr data-sev="critical"><td><code>CRIT-01</code></td><td><span class="badge b-crit">CRITICAL</span></td><td>Wave 1</td><td><code>asm/bitcoin_serve.asm</code>, <code>port/osx/bitcoin_serve.S</code></td><td>Inbound <code>getblocktxn</code> compared byte offset against virtual address and truncated indices to 16 bits. Fixed bounds check against 8 MiB capacity with overflow guard and rejected indices &ge; <code>0x10000</code>.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="critical"><td><code>CRIT-02</code></td><td><span class="badge b-crit">CRITICAL</span></td><td>Wave 1</td><td><code>asm/bitcoin_cons.asm</code></td><td><code>cons_verify</code> 1 MiB stack buffer overlapped locals and saved <code>rbx</code>. Realigned frame reservation so the 1 MiB scratch sits cleanly below all locals with 16-byte stack alignment.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="critical"><td><code>CRIT-03</code></td><td><span class="badge b-crit">CRITICAL</span></td><td>Wave 1</td><td><code>asm/rpc_chain.c</code></td><td>Heap overflow &amp; <code>size_t</code> underflow via unchecked <code>snprintf</code> truncation in <code>script_asm()</code>. Replaced with checked dynamic buffer growth before every append.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="critical"><td><code>CRIT-04</code></td><td><span class="badge b-crit">CRITICAL</span></td><td>Wave 1</td><td><code>asm/bitcoind.asm</code>, <code>port/osx/bitcoind.S</code></td><td>Stack buffer overflow in <code>node_fetch_headers</code> for multi-hash locators (&ge;3 hashes on ARM64, &ge;8 on x86-64). Expanded buffer to &ge;1152 bytes and capped locator count &le; 32.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="critical"><td><code>CRIT-05</code></td><td><span class="badge b-crit">CRITICAL</span></td><td>Wave 1</td><td><code>asm/rpc_commands.c</code>, <code>asm/rpc_wallet_ops.c</code></td><td>Stack/<code>.bss</code> overflows and OOB reads in <code>psbt_decode_common</code>, <code>cmd_fundrawtransaction</code>, <code>cmd_signrawtransactionwithkey</code>, and <code>psbt_process</code>. Enforced strict key/tx length bounds everywhere.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="critical"><td><code>CRIT-06</code></td><td><span class="badge b-crit">CRITICAL</span></td><td>Wave 1</td><td><code>asm/rpc_wallet_ops.c</code>, <code>asm/bitcoin_bip32.asm</code>, <code>port/osx/bitcoin_bip32.S</code>, <code>asm/wallet_bnb.c</code></td><td><code>cmd_addhdkey</code> passed 33-byte key to <code>bip32_extkey_serialize</code> overflowing <code>ser[78]</code> and corrupting xprvs; <code>wallet_bnb_select</code> overran <code>pickcap</code>. Fixed caller, clamped priv keylen &le; 32, and enforced BnB backtrack at depth limit.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="critical"><td><code>CRIT-07</code></td><td><span class="badge b-crit">CRITICAL</span></td><td>Wave 1</td><td><code>port/osx/bitcoin_idxscan.S</code>, <code>port/osx/bitcoind.S</code>, <code>port/osx/node_log.S</code></td><td>Uninitialized stack read &amp; arbitrary <code>close()</code> on <code>openat</code> failure plus Darwin <code>svc #0x80</code> carry-flag bug in <code>_idxscan_progress</code>. Fixed error branches and carry-flag checks.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="critical"><td><code>CRIT-08</code></td><td><span class="badge b-crit">CRITICAL</span></td><td>Wave 1</td><td><code>asm/wallet_core.c</code></td><td><code>wallet_validate_address_ex</code> omitted <code>*proglen = 32</code> for P2TR and P2WSH, leaving caller's <code>prog32</code> uninitialized. Set <code>*proglen = 32</code> with capacity check on both paths.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="critical"><td><code>CRIT-09</code></td><td><span class="badge b-crit">CRITICAL</span></td><td>Wave 1</td><td><code>asm/bitcoin_mempool_policy.c</code></td><td>Mempool admission lacked duplicate-input and <code>MAX_MONEY</code> / output-sum overflow checks. Added strict duplicate prevout, non-null prevout, per-output &le; <code>MAX_MONEY</code>, and cumulative sum checks.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="critical"><td><code>CRIT-10</code></td><td><span class="badge b-crit">CRITICAL</span></td><td>Wave 1+2</td><td><code>asm/bitcoin_mempool_policy.c</code>, <code>asm/daemon/tx_accept.c</code>, <code>asm/daemon/tx_relay.c</code>, <code>asm/daemon/main.c</code></td><td>Ephemeral dust missed parents staged only in package overlay (Wave 1), and Pass-2 commits lacked rollback (Wave 2). Added package-overlay lookup and reverse-order rollback via <code>tx_accept_rollback_tx()</code>.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="critical"><td><code>CRIT-11</code></td><td><span class="badge b-crit">CRITICAL</span></td><td>Wave 1</td><td><code>asm/miniscript.h</code>, <code>asm/miniscript.c</code></td><td><code>ms_node_t.nsubs</code> truncated <code>thresh()</code> counts to <code>uint8_t</code>. Widened <code>nsubs</code> to <code>uint32_t</code> and validated bounds cleanly across Tapscript (&gt;255 subs).</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="critical"><td><code>CRIT-12</code></td><td><span class="badge b-crit">CRITICAL</span></td><td>Wave 1</td><td><code>asm/bitcoin_store.asm</code>, <code>port/osx/bitcoin_store.S</code></td><td><code>store_truncate_to</code> wiped the entire block archive when <code>target_height + 1</code> was an all-zero hole. Added hole detection rejecting truncation cleanly without modifying files.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="critical"><td><code>CRIT-13</code></td><td><span class="badge b-crit">CRITICAL</span></td><td>Wave 1</td><td><code>asm/bitcoin_store.asm</code>, <code>port/osx/bitcoin_store.S</code></td><td><code>store_prune</code> ignored <code>store_set_prune</code> failure and left <code>cur_blk_fd</code> mismatched with <code>cur_file_no</code>. Checked return and closed/reset <code>cur_blk_fd = -1</code> after compaction.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="critical"><td><code>CRIT-14</code></td><td><span class="badge b-crit">CRITICAL</span></td><td>Wave 1</td><td><code>asm/daemon/index_trail.c</code></td><td>Under <code>SIGCHLD=SIG_IGN</code>, <code>waitpid()</code> returned <code>ECHILD</code> which <code>reap()</code> treated as success, deleting live tails after crashed builders. Replaced with status pipe verification + target file existence check.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="critical"><td><code>CRIT-15</code></td><td><span class="badge b-crit">CRITICAL</span></td><td>Wave 1</td><td><code>asm/daemon/notify.c</code></td><td><code>notify_run()</code> called <code>waitpid()</code> under <code>SIGCHLD=SIG_IGN</code>, blocking the download worker until <em>all</em> children exited. Replaced with <code>CLOEXEC</code> pipe synchronization.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+
+              <!-- HIGHS -->
+              <tr data-sev="high"><td><code>H-01</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 1</td><td><code>asm/daemon/tx_accept.c</code></td><td><code>g_pol_state_for_fees</code> was assigned before <code>g_pol_state</code> initialized, permanently disabling live <code>estimatesmartfee</code> &amp; BIP133 <code>feefilter</code>. Fixed initialization order.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-02</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 1</td><td><code>asm/bitcoin_serve.asm</code>, <code>port/osx/bitcoin_serve.S</code></td><td>Inbound <code>feefilter</code> command compare matched <code>"ilt\0"</code> instead of <code>"ilte"</code>. Corrected compare on both architectures.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-03</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 1</td><td><code>asm/bitcoin_net.asm</code></td><td><code>p2p_read_core</code> clobbered <code>fd_read_full</code> return value, ignoring short reads. Preserved and checked return before accepting payload.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-04</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 1</td><td><code>asm/rpc_server.c</code></td><td>63-byte username truncation in <code>auth_ok()</code> bypassed <code>-rpcwhitelist</code> for &ge;64-char usernames. Widened TLS buffer to 256 bytes matching <code>rpcuser[256]</code>.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-05</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 1</td><td><code>asm/daemon/utxo_live.c</code>, <code>asm/daemon/blk_submit.c</code></td><td>Pointer-wrap OOB read in <code>val_read_tx</code> and block submission parser. Replaced pointer addition checks with overflow-free remaining-byte checks.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-06</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 1</td><td><code>asm/daemon/utxo_live.c</code></td><td>Submitted and pushed blocks bypassed contextual <code>bad-version</code> and BIP94 timewarp rules. Enforced <code>hdr_contextual_ok</code> and <code>hdr_timewarp_ok</code> across all apply paths.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-07</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 1</td><td><code>port/osx/bitcoin_cons.S</code></td><td>OOB read, non-<code>0x01</code> SegWit flag acceptance, and <code>0xff</code> witness count bug on ARM64. Brought into strict parity with x86-64 and Core.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-08</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 2</td><td><code>asm/bitcoin_serve.asm</code>, <code>port/osx/bitcoin_serve.S</code></td><td>Unauthenticated <code>getblocktxn</code> called <code>node_serve_block_by_hash</code> (full-chain ~1 TB disk scan per unknown hash). Switched to O(1) <code>ht_idx</code> lookup + STO-10 header-hash verification.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-09</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 1</td><td><code>asm/bitcoind.asm</code>, <code>port/osx/bitcoind.S</code></td><td>Unchecked <code>-1</code> return from <code>p2p_headers_count</code> in <code>node_sync_multi</code>. Added signed <code>&lt; 0</code> rejection on both architectures.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-10</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 2</td><td><code>asm/daemon/addr_ingest.c</code>, <code>asm/daemon/dialer.c</code></td><td><code>addr_gather_from()</code> bypassed <code>-proxy</code>/<code>-onlynet</code> (clearnet IP leak), and proxied IPv6/CJDNS/DNS dials omitted SOCKS5 stream isolation. Routed through <code>dialer_connect</code> and enforced <code>dialer_isolation_creds</code> on all proxied paths.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-11</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 1</td><td><code>asm/rpc_server.c</code>, <code>asm/daemon/main.c</code></td><td>Stale BIP324 v2 cipher state on fd reuse and leaked Esplora/RPC listener FDs across <code>fork()</code>. Added <code>bmc_v2_close</code> on teardown, <code>FD_CLOEXEC</code>, and child close of <code>g_esp_fd</code>.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-12</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 1</td><td><code>asm/daemon/tx_accept.c</code></td><td>Hard-coded 512-input cap failed open in <code>txacc_sigop_cost</code> and <code>txacc_witness_standard</code>. Replaced with dynamic allocation supporting arbitrarily many inputs.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-13</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 2</td><td><code>asm/bitcoin_utxo_lsm.asm</code>, <code>port/osx/bitcoin_utxo_lsm.S</code></td><td><code>utxo_lsm_reload</code> appended duplicate WAL tombstones and silently dropped/aborted past <code>tomb_cap</code> (resurrecting spent UTXOs). Added probe-first deduplication and fail-closed <code>-1</code> return on overflow.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-14</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 1+2</td><td><code>asm/daemon/bfilter_index.c</code>, <code>asm/daemon/tx_index_tail.c</code>, <code>asm/daemon/txosp_tail.c</code></td><td>Reorg closed bfilter fd before truncating (Wave 1), and <code>txindex.tail</code> / <code>txospender.tail</code> left stale post-reorg records on disk (Wave 2). Added atomic on-disk tail truncation on reorg and boot.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-15</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 2</td><td><code>port/osx/bitcoin_store_fast.S</code></td><td><code>_store_map_init</code> / <code>_store_map_close</code> called <code>munmap()</code> on uninitialized slots without checking <code>MAP_MAGIC</code>. Added <code>MAP_MAGIC</code> verification before unmapping.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-16</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 1+2</td><td><code>asm/rest.c</code>, <code>asm/rpc_chain.c</code>, <code>asm/rpc_node.c</code></td><td>Fixed unauth <code>POST /rest/getutxos.hex</code> 4.5 MB/req leak (Wave 1); eliminated data races in <code>opname()</code> (const table), <code>g_pri[]</code> (<code>g_pri_mu</code> mutex + snapshot), and <code>cmd_abortprivatebroadcast</code> (stack buffer).</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-17</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 2</td><td><code>asm/rpc_signer.c</code>, <code>asm/rpc_signer.h</code></td><td>External signer blocked indefinitely while holding exclusive <code>g_exec_lock</code>. Yielded <code>g_exec_lock</code> under dedicated <code>g_signer_mu</code>, isolated signer in own process group, and enforced 30s <code>poll()</code> timeout + <code>SIGTERM</code>/<code>SIGKILL</code> cleanup.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-18</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 1+2</td><td><code>asm/rpc_wallet_ops.c</code>, <code>asm/musig2.c</code>, <code>asm/musig2.h</code>, <code>asm/wallet_core.c</code></td><td>Wiped <code>g_hdk</code> on wallet switch/unload (Wave 1); moved MuSig2 buffers off static <code>.bss</code> onto stack, wiped all MuSig2/BIP39 secret intermediates, and added <code>musig2_secnonce_wipe()</code> (Wave 2).</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-19</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 1</td><td><code>asm/rpc_commands.c</code>, <code>asm/bip32_ckdpub.c</code>, <code>asm/wallet_msgsign.c</code>, <code>asm/rpc_wallet_ops.c</code></td><td>Fixed BIP143 <code>SIGHASH_SINGLE</code> bug, <code>msg_digest</code> stack overflow, CRY-2 borrow-wrap &amp; <code>x==p</code> checks, and enforced <code>0600</code> <code>O_NOFOLLOW</code> + <code>fsync</code> on wallet backups.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-20</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 1+2</td><td><code>port/osx/bitcoind.S</code>, <code>port/osx/build_*.sh</code>, <code>port/osx/run_tests.sh</code>, <code>asm/cuda/*.cu</code>, <code>asm/bmc_fsync.h</code></td><td>Fixed ARM64 IBD slot aliasing, added <code>-fstack-protector-strong -D_FORTIFY_SOURCE=2</code>, <code>set -o pipefail</code>, CUDA BIP340/SHA256 bounds/math fixes (Wave 1), and Darwin <code>F_FULLFSYNC</code> durability helper (Wave 2).</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="high"><td><code>H-21</code></td><td><span class="badge b-high">HIGH</span></td><td>Wave 1+2</td><td><code>asm/daemon/node_config.c</code>, <code>asm/daemon/zmq_notify.c</code>, <code>asm/daemon/main.c</code></td><td>Rejected out-of-range <code>par=</code> values, advanced lapped ZMQ sequence cursors (Wave 1), and invoked <code>zmqpub_close()</code> on worker shutdown (Wave 2).</td><td><span class="badge b-pass">FIXED</span></td></tr>
+
+              <!-- MEDIUMS -->
+              <tr data-sev="medium"><td><code>MED-01</code></td><td><span class="badge b-med">MEDIUM</span></td><td>Wave 2</td><td><code>asm/daemon/tx_verify.c</code></td><td>Fixed dangling <code>g_txv_in</code> pointer if first <code>realloc()</code> succeeded and second failed by committing each capacity update atomically.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="medium"><td><code>MED-02</code></td><td><span class="badge b-med">MEDIUM</span></td><td>Wave 2</td><td><code>asm/daemon/tx_verify.c</code></td><td>Added fork-PID guard in <code>txvb_pool_ensure()</code> so forked children spawn fresh script-verify threads instead of deadlocking on dead parent handles.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="medium"><td><code>MED-03</code></td><td><span class="badge b-med">MEDIUM</span></td><td>Wave 2</td><td><code>asm/daemon/tx_verify.c</code></td><td>Guarded <code>tx_legacy_sigops() &lt; 0</code> against unsigned <code>(u64)(-1) * 4</code> wrap, failing closed above <code>MAX_BLOCK_SIGOPS_COST</code>.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="medium"><td><code>MED-04</code></td><td><span class="badge b-med">MEDIUM</span></td><td>Wave 2</td><td><code>asm/daemon/mempool_cfg.c</code></td><td><code>mp_lock_at()</code> now fails loudly and aborts on non-<code>EOWNERDEAD</code> mutex errors (<code>ENOTRECOVERABLE</code>/<code>EINVAL</code>) instead of running unprotected.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="medium"><td><code>MED-05</code></td><td><span class="badge b-med">MEDIUM</span></td><td>Wave 2</td><td><code>asm/daemon/fee_estimator.c</code></td><td>Fixed unsigned bin underflow when <code>height &lt; confct</code> on early blocks, and added <code>isfinite()</code> + non-negative validation when loading <code>fee_estimates.dat</code>.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="medium"><td><code>MED-07</code></td><td><span class="badge b-med">MEDIUM</span></td><td>Wave 2</td><td><code>asm/daemon/banlist.c</code></td><td>Replaced fixed 64 KiB read buffer in <code>banlist_load()</code> with dynamic <code>fstat()</code> + <code>malloc()</code> (up to 16 MiB) so large banlists never truncate.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="medium"><td><code>MED-08</code></td><td><span class="badge b-med">MEDIUM</span></td><td>Wave 2</td><td><code>asm/daemon/cmpct_recv.c</code></td><td>Copied mempool-matched transactions into <code>S.pre</code> (8 MiB) inside <code>cmpct_recv_cmpctblock()</code> so pointers cannot dangle into compactable shared mempool blobs across <code>getblocktxn</code> round trips.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="medium"><td><code>MED-09</code></td><td><span class="badge b-med">MEDIUM</span></td><td>Wave 2</td><td><code>asm/rpc_server.c</code></td><td>Added strict <code>parse_content_length()</code> rejecting <code>Transfer-Encoding</code>, duplicate <code>Content-Length</code>, negative/non-numeric/oversize lengths with <code>400 Bad Request</code> on both RPC and Esplora listeners.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="medium"><td><code>MED-10</code></td><td><span class="badge b-med">MEDIUM</span></td><td>Wave 2</td><td><code>asm/rpc_esplora.c</code></td><td>Added <code>g_mp_refreshing</code> re-entrancy guard around <code>mp_refresh_locked()</code> across lock releases and NULL checks on all <code>realloc()</code> calls.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="medium"><td><code>MED-11</code></td><td><span class="badge b-med">MEDIUM</span></td><td>Wave 2</td><td><code>asm/utxo_lsm_mm.c</code></td><td>Registered a <code>pthread_key</code> destructor (<code>mm_thread_dtor</code>) to cleanly <code>munmap()</code> and <code>close()</code> per-thread LSM run cache slots on thread exit.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="medium"><td><code>MED-12</code></td><td><span class="badge b-med">MEDIUM</span></td><td>Wave 2</td><td><code>asm/daemon/main.c</code></td><td>Expanded four 162 KB <code>tx_txid</code> scratch buffers in the worker submit loop to 1 MiB so large valid transactions never fail txid hashing.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+              <tr data-sev="medium"><td><code>MED-13</code></td><td><span class="badge b-med">MEDIUM</span></td><td>Wave 2</td><td><code>scripts/makefile_prereq_audit.py</code></td><td>Auto-detects GNU Make &ge; 4.0 (<code>gmake</code> on macOS) and fails loudly instead of silently passing with 0 rules checked under GNU Make 3.81.</td><td><span class="badge b-pass">FIXED</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <h2 id="verification">Cross-Platform Verification Matrix</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Platform / Gate</th><th>Checks Executed</th><th>Result</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Static Auditors</strong></td><td><code>abi_stack_audit --external-only</code> (482 fns), <code>abi_callee_saved_audit</code> (482 fns), <code>makefile_prereq_audit</code> (629 rules), <code>makefile_runlist_audit</code> (487 sources / 474 gated), <code>log_literal_len_check</code></td><td><span class="badge b-pass">ALL PASS</span></td></tr>
+            <tr><td><strong>Linux x86-64 Full Gate</strong></td><td><code>make -C asm test</code> + <code>gate-log-check</code> at commit <code>025a5e16</code> (483 gated tests, ASan+UBSan <code>san-check</code>, <code>link-check</code>, <code>script-flags-check</code> vs Core v31.1, 16-check <code>test_audit_2026_11_27</code>)</td><td><span class="badge b-pass">483/483 PASS</span></td></tr>
+            <tr><td><strong>macOS Apple Silicon Gate</strong></td><td>Hardened <code>-Wall -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2</code> daemon + 18 tools + 6 helpers + <code>port/osx/run_tests.sh</code></td><td><span class="badge b-pass">455 PASS / 0 FAIL</span></td></tr>
+            <tr><td><strong>Live Mainnet Production Node</strong></td><td>Atomic deploy (commit <code>025a5e16</code>, <code>bmc_build_dirty: false</code>), synced at mainnet tip <code>977,862</code> (<code>warnings: []</code>), mempool loaded (12,905 txs, <code>optimal: true</code>), live <code>estimatesmartfee 6 = 0.00002226</code></td><td><span class="badge b-pass">VERIFIED LIVE</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="history">Security Audit History</h2>
+      <ul>
+        <li><strong>2026-11-27:</strong> Full 8-track code audit (258 files / 363k LOC) &amp; Wave 1 + Wave 2 remediation (15/15 CRITICAL, 21/21 HIGH, 12 MEDIUM fixed; regression suite <code>asm/tests/test_audit_2026_11_27.c</code>).</li>
+        <li><strong>2026-10-23:</strong> Security review &amp; formal verification across 4 areas (9 HIGH, 18 MEDIUM, 36 LOW fixed in PRs #424&ndash;#435; verified by from-genesis MuHash parity sync at height 972,848).</li>
+        <li><strong>2026-09-03:</strong> Full codebase audit &amp; remediation (<code>docs/audits/AUDIT_2026-09-03_REMEDIATION.md</code>).</li>
+        <li><strong>2026-08-29 &ndash; 2026-09-02:</strong> Initial security &amp; P2P/RPC hardening audits (<code>docs/audits/SECURITY_AUDIT_2026-08-29.md</code>, <code>SECURITY_AUDIT_2026-09-02.md</code>).</li>
+      </ul>
+
+      <h2 id="disclosure">Vulnerability Disclosure</h2>
+      <p>
+        Report security vulnerabilities privately via the repository's GitHub <strong>Security</strong> tab (&ldquo;Report a vulnerability&rdquo;).
+        Never post private keys, wallet files, seeds, <code>.cookie</code> credentials, or Tor/I2P keys in public issues or pull requests.
+        See <code>SECURITY.md</code> in the repository root for full scope and disclosure guidelines.
+      </p>
+
+      <footer class="footer">
+        <span><a href="benchmarks.html">&larr; Benchmarks &amp; QA Gate</a></span>
+        <span><a href="index.html">Back to Overview &uarr;</a></span>
+      </footer>
+    </div>
+  </main>
+</div>
+<script src="assets/app.js"></script>
+</body>
+</html>

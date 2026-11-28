@@ -326,8 +326,8 @@ static void r_getutxos(resp_t* r, const rpc_wallet* w, const char* uri, size_t u
     }
     if (blen == 0 && np == 0){ free(ops); rerr(r, 400, "Error: empty request"); return; }
     u8* raw = 0; long rawlen = 0;
-    if (rf == RF_HEX && blen){ raw = malloc(blen / 2 + 1); rawlen = unhex(body, raw, (long)blen / 2); if (rawlen < 0) rawlen = 0; }
-    else if (rf == RF_BIN && blen){ raw = malloc(blen); memcpy(raw, body, blen); rawlen = (long)blen; }
+    if (rf == RF_HEX && blen){ raw = malloc(blen / 2 + 1); if (raw){ rawlen = unhex(body, raw, (long)blen / 2); if (rawlen <= 0){ free(raw); raw = 0; rawlen = 0; } } }
+    else if (rf == RF_BIN && blen){ raw = malloc(blen); if (raw){ memcpy(raw, body, blen); rawlen = (long)blen; } }
     if ((rf == RF_HEX || rf == RF_BIN) && rawlen > 0){
         if (from_uri){ free(raw); free(ops); rerr(r, 400, "Combination of URI scheme inputs and raw post data is not allowed"); return; }
         /* Core's parse, as it actually runs (rest.cpp rest_getutxos): the body

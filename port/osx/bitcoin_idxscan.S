@@ -305,7 +305,7 @@ _idxscan_progress:
     mov  x2,#0
     mov x16, #463
     svc #0x80
-    b.cs .ip_flush
+    b.cs .ip_ret               /* CRIT-07: openat failed -> do not read uninit stack or close uninit x21 */
     mov  x21,x0                /* fd */
     mov  x0,x21
     mov  x1,#0
@@ -336,6 +336,7 @@ _idxscan_progress:
     mov  x3,x13
     mov x16, #153
     svc #0x80
+    b.cs .ip_flush             /* CRIT-07: Darwin svc #0x80 reports error in Carry with positive errno */
     cmp  x0,#0
     b.le .ip_flush
     udiv x25,x0,x9              /* full records read */

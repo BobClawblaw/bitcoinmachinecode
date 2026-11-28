@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Consensus &amp; Core v31.1 Parity — Bitcoin Machine Code (bmc)</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div style="display:flex;align-items:center;gap:10px;">
+    <button id="menu-toggle" class="btn-icon menu-toggle" type="button">Menu</button>
+    <a class="brand" href="index.html">
+      <span class="brand-badge">bmc</span>
+      <span>Bitcoin Machine Code</span>
+      <span class="brand-tag">Consensus</span>
+    </a>
+  </div>
+  <div class="topbar-right">
+    <a class="btn-icon" href="https://github.com/BobClawblaw/bitcoinmachinecode" target="_blank" rel="noopener">GitHub</a>
+    <button id="theme-toggle" class="btn-icon" type="button">Light</button>
+  </div>
+</header>
+
+<div class="layout">
+  <nav id="sidebar" class="sidebar" aria-label="Documentation navigation">
+    <div class="nav-section">Documentation</div>
+    <a class="nav-link" href="index.html">Overview &amp; Quick Start</a>
+    <a class="nav-link" href="architecture.html">Architecture &amp; Internals</a>
+    <a class="nav-link active" href="consensus-parity.html">Consensus &amp; Core Parity</a>
+    <a class="nav-link" href="operations.html">Operations, P2P &amp; RPC</a>
+    <a class="nav-link" href="benchmarks.html">Benchmarks &amp; QA Gate</a>
+    <a class="nav-link" href="security-audit.html">Security &amp; 2026-11-27 Audit</a>
+
+    <div class="nav-section">On This Page</div>
+    <a class="nav-link nav-sub" href="#consensus-rules">Consensus Rules Enforced</a>
+    <a class="nav-link nav-sub" href="#muhash">MuHash3072 Parity Ledger</a>
+    <a class="nav-link nav-sub" href="#mempool">Cluster Mempool &amp; Policy</a>
+    <a class="nav-link nav-sub" href="#fee-est">Block-Policy Fee Estimator</a>
+    <a class="nav-link nav-sub" href="#differences">Intentional Core Differences</a>
+  </nav>
+
+  <main class="content">
+    <div class="container">
+      <h1>Consensus, Mempool &amp; Core v31.1 Parity</h1>
+      <p class="lead">
+        Bitcoin Core v31.1 is the consensus and behavioral oracle for <code>bmc</code>. Every soft-fork activation,
+        script flag, UTXO set digest, and mempool policy rule is validated differentially against Core.
+      </p>
+
+      <h2 id="consensus-rules">1. Consensus Rules Enforced</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Rule / BIP</th><th>Implementation</th><th>Verification</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Header &amp; PoW Validation</strong></td>
+              <td><code>bad-diffbits</code> retarget schedule, MTP timestamp rules, <code>bad-version</code> (BIP34/66/65), BIP94 testnet4 timewarp rule (enforced across IBD, P2P push, and <code>submitblock</code>).</td>
+              <td><code>test_pow_rules</code>, <code>test_hdr_lowwork</code>, mainnet + testnet4 sync</td>
+            </tr>
+            <tr>
+              <td><strong>Script VM &amp; Flags</strong></td>
+              <td>Full Bitcoin Script interpreter in x86-64/ARM64 assembly. Activation heights and historical exception block hashes are auto-generated directly from Bitcoin Core v31.1 via <code>validation/gen_script_flags.py</code>.</td>
+              <td><code>script-flags-check</code>, <code>test_interp_core_vectors</code>, <code>test_verify_core_vectors</code></td>
+            </tr>
+            <tr>
+              <td><strong>SegWit v0 (BIP141/143/144)</strong></td>
+              <td>Strict BIP144 marker=<code>0x00</code> flag=<code>0x01</code> parsing, witness commitment verification on every block &amp; compact-block reconstruction, weight &le; 4,000,000, sigop cost &le; 80,000.</td>
+              <td><code>test_segwit_real</code>, <code>test_bip143_diff</code>, <code>test_witness_commitment</code></td>
+            </tr>
+            <tr>
+              <td><strong>Taproot (BIP340/341/342)</strong></td>
+              <td>Key-path Schnorr, script-path Tapscript (<code>OP_CHECKSIGADD</code>, validation weight budget, annex handling, leaf version <code>0xc0</code>), BIP341 sighash.</td>
+              <td><code>test_bip341_diff</code>, <code>test_taproot_block_diff</code>, <code>test_tapscript_interp</code></td>
+            </tr>
+            <tr>
+              <td><strong>UTXO &amp; Money Range</strong></td>
+              <td>BIP30 duplicate-coinbase check, 100-block coinbase maturity, duplicate-input check, <code>MAX_MONEY</code> (21M BTC) per-output and cumulative sum checks, provably unspendable output filtering.</td>
+              <td><code>test_money_range</code>, <code>test_bip30_daemon</code>, <code>test_audit_2026_11_27</code></td>
+            </tr>
+            <tr>
+              <td><strong>Signet (BIP325)</strong></td>
+              <td>Public and custom <code>signetchallenge</code> block-signature enforcement via the same script VM, with challenge-derived network magic.</td>
+              <td><code>test_signet_solution</code>, live signet nodes</td>
+            </tr>
+            <tr>
+              <td><strong>Reorgs &amp; Fork Choice</strong></td>
+              <td>Cumulative chainwork fork choice, full-chain <code>rev*.dat</code> undo disconnect/reconnect, crash-consistent rewind, and post-reorg mempool reconciliation.</td>
+              <td><code>test_reorg</code>, <code>test_undo_log</code>, <code>test_sto1_crash</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="muhash">2. MuHash3072 Parity Attestation Ledger</h2>
+      <p>
+        Consensus UTXO parity is proven by comparing <code>gettxoutsetinfo muhash &lt;height&gt;</code> between <code>bmc</code> and
+        Bitcoin Core at pinned heights. Identical 256-bit MuHash3072 digests and coin counts prove every coin created and spent since genesis matches Core entry-for-entry.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Date (UTC)</th><th>Height</th><th>UTXO Count</th><th>MuHash3072 Prefix</th><th>Milestone</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>2026-10-24</td><td class="num">972,848</td><td class="num">exact match</td><td><code>identical to Core v31.1</code></td><td>Post-2026-10-23 security review &amp; formal verification full from-genesis sync</td></tr>
+            <tr><td>2026-10-10</td><td class="num">970,710</td><td class="num">exact match</td><td><code>identical to Core v31.1</code></td><td>Release benchmark Run 46 (3h 17m 55s IBD + all indexes)</td></tr>
+            <tr><td>2026-09-30</td><td class="num">969,273</td><td class="num">exact match</td><td><code>25640fa6c830242c</code></td><td>Core-matched defaults IBD capstone</td></tr>
+            <tr><td>2026-09-28</td><td class="num">968,910</td><td class="num">165,238,604</td><td><code>c120bbaf14e37bdb</code></td><td>Safegcd MuHash inverse + AVX2 keystream (20,090,116.75 BTC)</td></tr>
+            <tr><td>2026-09-27</td><td class="num">968,821</td><td class="num">165,210,914</td><td><code>ee7594826ad13e65</code></td><td><code>assumevalid=0</code> full-script verification from genesis (8h 0m)</td></tr>
+            <tr><td>2026-09-25</td><td class="num">968,570</td><td class="num">165,271,852</td><td><code>6cc459ddaa38e1ad</code></td><td>macOS Apple Silicon (<code>arm64</code>) mainnet vs local Bitcoin Core</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="mempool">3. Core v31.1 Cluster Mempool &amp; Relay Policy</h2>
+      <ul>
+        <li><strong>Cluster Limits &amp; Linearization:</strong> Enforces Core v31.1 cluster limits (<code>limitclustercount=64</code>, <code>limitclustersize=101 kvB</code>) with optimal cluster linearization (<code>mempool_cluster.c</code>, verified across 3,000 randomized DAGs). <code>getblocktemplate</code> assembles candidate blocks in whole linearization chunk feerate order.</li>
+        <li><strong>Full RBF:</strong> Unconditional full replace-by-fee with the 100-candidate cap, rules 3 &amp; 4, and post-replacement feerate-diagram improvement verification.</li>
+        <li><strong>TRUC (BIP431 v3) &amp; Ephemeral Dust:</strong> Enforces v3 topology constraints, sibling eviction, and 0-fee ephemeral-dust sweep rules across both single-tx and multi-tx package contexts.</li>
+        <li><strong>Atomic Package Admission:</strong> Both <code>submitpackage</code> and P2P 1-parent-1-child (1p1c) relay evaluate packages over an in-memory parent overlay, verify aggregate feerate and package RBF, and roll back any committed members in reverse order if a subsequent member fails during Pass-2 commit.</li>
+        <li><strong>Input &amp; Standardness Enforcement:</strong> Rejects duplicate inputs, out-of-range outputs, overflowed output sums, non-standard witness versions, and oversize sigop/witness transactions (with dynamically sized buffers supporting &gt;512-input transactions).</li>
+      </ul>
+
+      <h2 id="fee-est">4. Block-Policy Fee Estimator</h2>
+      <p>
+        <code>asm/daemon/fee_estimator.c</code> is a direct C port of Bitcoin Core's <code>CBlockPolicyEstimator</code>:
+        three confirmation horizons (short 12&times;1, medium 24&times;2, long 42&times;24 blocks), 237 exponential feerate buckets
+        (<code>100</code> to <code>1e7</code> sat/kvB at 1.05&times; spacing), conservative &amp; economical estimation modes,
+        and atomic persistence to <code>fee_estimates.dat</code> (with strict finite/non-negative validation on load and <code>F_FULLFSYNC</code> on macOS).
+      </p>
+
+      <h2 id="differences">5. Intentional Differences from Bitcoin Core</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Area</th><th>Bitcoin Machine Code (<code>bmc</code>)</th><th>Bitcoin Core v31.1</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Datadir Format</strong></td><td>Custom monotonic framed archive + custom LSM UTXO store (not interchangeable with Core datadirs)</td><td>Arrival-order <code>blk*.dat</code> + LevelDB chainstate</td></tr>
+            <tr><td><strong>Binary Names</strong></td><td><code>bmcbitcoind</code>, <code>bmc_cli</code>, <code>bmc_rpcd</code>, <code>bmcbitcoind.pid</code> (coexists on same host with Core)</td><td><code>bitcoind</code>, <code>bitcoin-cli</code>, <code>bitcoind.pid</code></td></tr>
+            <tr><td><strong>Indexes</strong></td><td>Built incrementally as sorted runs during IBD; adds native <code>addrindex</code> and Esplora facade</td><td>Built via sequential index threads; no address index or Esplora</td></tr>
+            <tr><td><strong><code>gettxoutsetinfo</code></strong></td><td>Defaults to <code>muhash</code> (via <code>coinstatsindex</code>); <code>hash_serialized_3</code> explicitly refused</td><td>Supports <code>hash_serialized_3</code> and <code>muhash</code></td></tr>
+            <tr><td><strong>Legacy / Omitted</strong></td><td>Refuses deprecated testnet3; omits GUI, UPnP/NAT-PMP, BIP37 bloom filters, and <code>loadtxoutset</code> (export <code>dumptxoutset</code> works)</td><td>Includes Qt GUI, <code>loadtxoutset</code>, optional BIP37</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <footer class="footer">
+        <span><a href="architecture.html">&larr; Architecture &amp; Internals</a></span>
+        <span><a href="operations.html">Next: Operations, P2P &amp; RPC &rarr;</a></span>
+      </footer>
+    </div>
+  </main>
+</div>
+<script src="assets/app.js"></script>
+</body>
+</html>

@@ -4715,7 +4715,9 @@ static int dh_install_leg(const char* host, int fd, const dh_result_t* r){
         rpc_note_peer_socket(s, fd);
         return 1;
     }
-    if(mux_n_out >= MUX_MAX_OUT){ close(fd); return 0; }
+    /* H-11: tear down imported BIP324 v2 state before closing fd so a future
+     * socket reusing this fd never inherits a dead peer's cipher state. */
+    if(mux_n_out >= MUX_MAX_OUT){ bmc_v2_close(fd); close(fd); return 0; }
     snprintf(mux_out_host[mux_n_out], sizeof mux_out_host[mux_n_out], "%s", host);
     mux_out_fd[mux_n_out] = fd; leg_note_installed(mux_n_out);
     mux_out_kind[mux_n_out] = host_is_block_only(host) ? LEG_BLOCK_ONLY : LEG_FULL;   /* CC-4 */ mux_out_cmpct[mux_n_out] = 0;
@@ -9749,8 +9751,12 @@ static int txsub_package_accept(const unsigned char* const* txs, const unsigned 
       rbf = txacc_package_rbf_check(etx, elen, eid, n_eval, tot_fee, tot_vsize, efee[0], evs[0], why, sizeof why);
       if (rbf == 0){ TXSUB_PKG_MSG(why); return 0; } }
     /* commit (SubmitPackage) under the package feerate and, for a
-     * replacement, the package's fee and vsize */
+     * replacement, the package's fee and vsize. CRIT-10: track newly committed
+     * members and roll them back in reverse order if any subsequent member fails. */
+    extern void tx_accept_rollback_tx(void* mp_area, const unsigned char txid[32]) __attribute__((weak));
     int committed = 1;
+    unsigned char accepted[RPC_PKG_MAX];
+    memset(accepted, 0, sizeof accepted);
     mpol_package_fee_context(tot_fee, tot_vsize);
     mpol_package_context(etx, elen, eid, n_eval);
     txacc_package_overlay(etx, elen, eid, n_eval);
@@ -9759,6 +9765,7 @@ static int txsub_package_accept(const unsigned char* const* txs, const unsigned 
         int i = eval[k]; char r[128]; r[0] = 0; int relayed = 0;
         int rc = txsub_accept_and_relay(txsub_pool(), etx[k], elen[k], mux_out_fd, mux_n_out, r, sizeof r, &relayed);
         if (rc == 1){
+            accepted[k] = 1;
             st->pkg_result[i] = 2; st->pkg_reason[i][0] = 0; st->pkg_detail[i][0] = 0; st->pkg_fee[i] = efee[k]; st->pkg_vsize[i] = evs[k];
             walletnotify_tx(etx[k], (long)elen[k]);
             TXSUB_NOTE_REPLACED();
@@ -9766,6 +9773,7 @@ static int txsub_package_accept(const unsigned char* const* txs, const unsigned 
             st->pkg_result[i] = 0;
             snprintf((char*)st->pkg_reason[i], sizeof st->pkg_reason[i], "%s", r); snprintf((char*)st->pkg_detail[i], sizeof st->pkg_detail[i], "%s", tx_accept_last_detail());
             committed = 0;
+            break;
         }
     }
     /* ALWAYS cleared: a context left set would relax the floors (or the RBF
@@ -9774,6 +9782,16 @@ static int txsub_package_accept(const unsigned char* const* txs, const unsigned 
     txacc_package_overlay(NULL, NULL, NULL, 0);
     mpol_package_context(NULL, NULL, NULL, 0);
     mpol_package_fee_context(0, 0);
+    if (!committed && tx_accept_rollback_tx){
+        for (int k = n_eval - 1; k >= 0; k--){
+            if (!accepted[k]) continue;
+            tx_accept_rollback_tx(txsub_pool(), eid + k*32);
+            int i = eval[k];
+            st->pkg_result[i] = 0;
+            snprintf((char*)st->pkg_reason[i], sizeof st->pkg_reason[i], "package-commit-failed");
+            st->pkg_detail[i][0] = 0;
+        }
+    }
     #undef TXSUB_NOTE_REPLACED
     #undef TXSUB_PKG_MSG
     st->pkg_eff_fee = tot_fee; st->pkg_eff_vsize = tot_vsize;
@@ -11187,7 +11205,8 @@ static void serve_download_worker(const char* dir, const char* peers[], int pool
                                      unsigned long, unsigned long long*,
                                      unsigned long long*);
                     extern int tx_txid(unsigned char* out, const unsigned char* tx, unsigned long txlen, unsigned char* scratch, unsigned long scratchcap);
-                    static unsigned char tscratch[2000*81 + 8];
+                    /* MED-12: 1 MiB scratch (was 162 KB, failing tx_txid on large valid txs). */
+                    static unsigned char tscratch[1u << 20];
                     unsigned char tid[32];
                     unsigned long long fee = 0;
                     if(!tx_txid(tid, (const unsigned char*)g_node_status->tx_submit_buf, tlen,
@@ -11209,7 +11228,7 @@ static void serve_download_worker(const char* dir, const char* peers[], int pool
                          * first (its rejection is the RPC's), then queue -- never the mempool */
                         extern long tx_accept_test_reason(void*, const unsigned char*, const unsigned char*, unsigned long, char*, unsigned long, unsigned long long*, unsigned long long*);
                         extern int tx_txid(unsigned char* out, const unsigned char* tx, unsigned long txlen, unsigned char* scratch, unsigned long scratchcap);
-                        static unsigned char pscratch[2000*81 + 8]; unsigned char tid[32]; unsigned long long fee = 0;
+                        static unsigned char pscratch[1u << 20]; unsigned char tid[32]; unsigned long long fee = 0;
                         if(!tx_txid(tid, (const unsigned char*)g_node_status->tx_submit_buf, tlen, pscratch, sizeof pscratch)){ result = -22; snprintf(reason, sizeof reason, "TX decode failed"); }
                         else {
                             result = (int)tx_accept_test_reason(txsub_pool(), tid, (const unsigned char*)g_node_status->tx_submit_buf, tlen, reason, sizeof reason, &fee, NULL);
@@ -11243,7 +11262,7 @@ static void serve_download_worker(const char* dir, const char* peers[], int pool
                     if(result == 1 && sub_local){
                         extern int tx_txid(unsigned char* out, const unsigned char* tx, unsigned long txlen, unsigned char* scratch, unsigned long scratchcap);
                         extern int mempool_unbroadcast_add(const unsigned char txid[32]);
-                        static unsigned char uscratch[2000*81 + 8]; unsigned char tid[32];
+                        static unsigned char uscratch[1u << 20]; unsigned char tid[32];
                         if(tx_txid(tid, (const unsigned char*)g_node_status->tx_submit_buf, tlen, uscratch, sizeof uscratch))
                             (void)mempool_unbroadcast_add(tid);
                     }
@@ -11257,7 +11276,7 @@ static void serve_download_worker(const char* dir, const char* peers[], int pool
                     if(result == -27 && strstr(reason, "already-in-mempool")){
                         extern int tx_txid(unsigned char* out, const unsigned char* tx, unsigned long txlen, unsigned char* scratch, unsigned long scratchcap);
                         extern void txrelay_announce_own(const unsigned char txid[32]);
-                        static unsigned char ascratch[2000*81 + 8]; unsigned char tid[32]; unsigned long ml = 0;
+                        static unsigned char ascratch[1u << 20]; unsigned char tid[32]; unsigned long ml = 0;
                         if(tx_txid(tid, (const unsigned char*)g_node_status->tx_submit_buf, tlen, ascratch, sizeof ascratch) &&
                            mpool_get(txsub_pool(), tid, &ml)){
                             txrelay_announce_own(tid);
@@ -11476,6 +11495,9 @@ static void serve_download_worker(const char* dir, const char* peers[], int pool
              * persist coinstats.dat (bounded; a kill only costs a re-seed). */
             { extern void csi_worker_stop(void) __attribute__((weak));
               if (csi_worker_stop) csi_worker_stop(); }
+            /* H-21: shut down the ZMQ publisher thread/sockets cleanly on worker exit. */
+            { extern void zmqpub_close(void) __attribute__((weak));
+              if (zmqpub_close && zmqpub_active()) zmqpub_close(); }
             /* same rule as the serve parent's exit: no thread of this
              * process may be inside the mempool lock when _exit kills it */
             { extern int mp_quiesce(long) __attribute__((weak)); if (mp_quiesce) mp_quiesce(5000); }

@@ -79,8 +79,8 @@ static int msg_digest(unsigned char out32[32], const char* message) {
         /* BIP137 uses a varint message length; support up to 65535 for safety */
         if (mlen > 65535) return -1;
     }
-    /* prefix: 0x18 ++ "Bitcoin Signed Message:\n" ++ varint(mlen) ++ message */
-    unsigned char buf[16 + 2 + 65535];
+    /* prefix: 0x18 (1) ++ "Bitcoin Signed Message:\n" (24) ++ varint (<=3) ++ message (<=65535) */
+    unsigned char buf[32 + 65535];
     size_t n = 0;
     static const char prefix[] = "Bitcoin Signed Message:\n";
     buf[n++] = 0x18;
@@ -252,9 +252,12 @@ static void fe_neg(uint64_t r[4], const uint64_t a[4]) {
     unsigned long long bb = 0;
     for (int i = 0; i < 4; i++) {
         unsigned long long ai = a[i], pi = P_FE[i];
-        unsigned long long d = (pi - ai) - bb;
-        r[i] = (uint64_t)d;
-        bb = (pi < ai + bb) ? 1 : 0;
+        unsigned long long d1 = pi - ai;
+        unsigned long long b1 = (pi < ai) ? 1ULL : 0ULL;
+        unsigned long long d2 = d1 - bb;
+        unsigned long long b2 = (d1 < bb) ? 1ULL : 0ULL;
+        r[i] = (uint64_t)d2;
+        bb = b1 | b2;
     }
     if (bb) fe_set0(r);
 }

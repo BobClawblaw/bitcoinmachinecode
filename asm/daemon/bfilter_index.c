@@ -398,23 +398,53 @@ void bfi_on_block(void* store_buf, long h, const u8* blk, unsigned long blen){
 /* reorg: drop records above the new tip; the reconnected blocks re-append
  * through the choke point (bfi_on_block's gap close). */
 void bfi_on_truncate(long new_tip){
-    if (g_dfd < 0 || g_n <= new_tip + 1) return;
+    /* H-14: ixw_catchup_stop() closes g_ifd/g_dfd before reorg calls
+     * bfi_on_truncate(). When closed, operate directly on the on-disk files so
+     * BIP157 filter headers are still rolled back on reorg instead of no-oping. */
+    int own_fds = 0;
+    int ifd = g_ifd, dfd = g_dfd;
+    long cur_n = g_n;
+    if (dfd < 0){
+        cur_n = bfi_probe_count();
+        if (cur_n <= new_tip + 1) return;
+        ifd = open(BFI_IDX, O_RDWR);
+        dfd = open(BFI_DATA, O_RDWR);
+        if (ifd < 0 || dfd < 0){
+            if (ifd >= 0) close(ifd);
+            if (dfd >= 0) close(dfd);
+            return;
+        }
+        own_fds = 1;
+    } else if (cur_n <= new_tip + 1){
+        return;
+    }
     long keep = new_tip + 1;
-    u64 off; u32 len;
-    if (keep > 0 && bfi_read_rec(keep - 1, &off, &len, g_prev_header)){
-        if (ftruncate(g_ifd, BFI_HDR + keep * BFI_REC) == 0 &&
-            ftruncate(g_dfd, (long)(off + len)) == 0){
-            g_n = keep;
-            u8 cnt[8];
-            for (int i = 0; i < 8; i++) cnt[i] = (u8)((u64)g_n >> (8*i));
-            if (pwrite(g_ifd, cnt, 8, 8) == 8){
-                fprintf(stderr, "[bfilter] truncated to %ld records (reorg)\n", g_n);
-                return;
-            }
+    u64 off = 0; u32 len = 0;
+    u8 prev_h[32]; memset(prev_h, 0, sizeof prev_h);
+    int rec_ok = (keep == 0);
+    if (keep > 0){
+        u8 rec[BFI_REC];
+        if (pread(ifd, rec, BFI_REC, BFI_HDR + (keep - 1) * BFI_REC) == BFI_REC){
+            for (int i = 0; i < 8; i++) off |= (u64)rec[i] << (8*i);
+            for (int i = 0; i < 4; i++) len |= (u32)rec[8+i] << (8*i);
+            memcpy(prev_h, rec + 12, 32);
+            rec_ok = 1;
+        }
+    }
+    if (rec_ok &&
+        ftruncate(ifd, BFI_HDR + keep * BFI_REC) == 0 &&
+        ftruncate(dfd, (long)(off + len)) == 0){
+        u8 cnt[8];
+        for (int i = 0; i < 8; i++) cnt[i] = (u8)((u64)keep >> (8*i));
+        if (pwrite(ifd, cnt, 8, 8) == 8){
+            if (!own_fds){ g_n = keep; memcpy(g_prev_header, prev_h, 32); }
+            else { close(ifd); close(dfd); }
+            fprintf(stderr, "[bfilter] truncated to %ld records (reorg)\n", keep);
+            return;
         }
     }
     fprintf(stderr, "[bfilter] reorg truncate failed -- index closed\n");
-    bfi_close();
+    if (own_fds){ close(ifd); close(dfd); } else bfi_close();
 }
 
 int bfi_get_file(long h, u8* out, unsigned long cap, unsigned long* flen, u8 header[32]){

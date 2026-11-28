@@ -978,10 +978,11 @@ long node_config_load(const char* path){
         else if(!strcmp(key,"par")){
             /* Core -par: script-verification threads, the caller included.
              * 0 = auto, and NEGATIVE means "leave that many cores free", which
-             * is why the lower bound is not 0. Capped at Core's 15 workers +
-             * the caller in tx_verify.c (par_script_threads); the download
-             * count is bmc.catchupworkers, not this. */
-            t=clamp_int(IV,-64,64,key,&bad); if(t!=-1 || IV>=-64){ g_cfg.par=IV; applied++; } }
+             * is why the lower bound is not 0. H-21: check `bad` unchanged rather
+             * than `IV >= -64` so out-of-range positive values (e.g. par=9999)
+             * are rejected while valid par=-1 is still accepted. */
+            int prev_bad = bad;
+            t=clamp_int(IV,-64,64,key,&bad); if(bad == prev_bad){ g_cfg.par=t; applied++; } }
         else if(!strcmp(key,"maxreceivebuffer")){
             /* Core -maxreceivebuffer is in units of 1000 bytes. Bounds how
              * much a single peer can make us buffer for one message. */

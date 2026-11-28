@@ -708,6 +708,8 @@ store_prune:
     mov  rdi, r12
     mov  esi, [rbp-0x16c]
     call store_set_prune
+    test rax, rax
+    jle  .prfail             ; CRIT-13: do not delete blocks if prune.dat failed to persist
     ; ---- delete fully-pruned blk files ----
     ; If eff == tip+1 there is no retained block -> delete ALL files.
     mov  eax, [rbp-0x16c]
@@ -851,6 +853,18 @@ store_prune:
     syscall
     test rax, rax
     jl   .prfail
+    ; CRIT-13: close boundary fd and reset cur_blk_fd = -1 so future appends
+    ; never write tip blocks into first_retained_file. If the boundary file IS
+    ; cur_file_no, update cur_file_pos to new_off as well.
+    mov  eax, [rbp-0x170]
+    cmp  eax, [r12+28]
+    jne  .pr_not_tipfile
+    mov  [r12+32], r13d
+.pr_not_tipfile:
+    mov  rdi, rbx
+    mov  eax, 3              ; close
+    syscall
+    mov  qword [r12+0], -1
     mov  rax, 1
     jmp  .prdone
 .prune_all:
@@ -1804,6 +1818,14 @@ store_truncate_to:
     syscall
     cmp  rax, 48
     jne  .err
+    ; CRIT-12: refuse if boundary height (target_height+1) is an all-zero hole,
+    ; otherwise boundary_file_no=0 / data_pos=0 would wipe the entire archive.
+    mov  rax, [rbp-0x58]
+    or   rax, [rbp-0x50]
+    or   rax, [rbp-0x48]
+    or   rax, [rbp-0x40]
+    test rax, rax
+    jz   .err
     mov  r14d, [rbp-0x58+32]             ; boundary_file_no
     mov  r15, [rbp-0x58+36]                ; boundary_data_pos (u64)
 

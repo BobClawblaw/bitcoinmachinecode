@@ -941,14 +941,19 @@ static int txr_submit_1p1c(void* mp, const u8* parent, unsigned long plen,
       rbf = txacc_package_rbf_check(txs, lens, txids, 2, tot_fee, tot_vsize, pfee, pvs, why, sizeof why);
       if (rbf == 0) return 0; }
 
-    /* pass 2: commit with the package feerate in effect */
+    /* pass 2: commit with the package feerate in effect (CRIT-10: atomic
+     * rollback of earlier members if any later member fails to commit). */
+    extern void tx_accept_rollback_tx(void* mp_area, const unsigned char txid[32]) __attribute__((weak));
     int committed = 1;
+    int accepted[2] = { 0, 0 };
     mpol_package_fee_context(tot_fee, tot_vsize);
     mpol_package_context(txs, lens, txids, 2);
     txacc_package_overlay(txs, lens, txids, 2);
     if (rbf == 1) mpol_package_rbf_context(1);
-    for (int i = 0; i < 2; i++)
-        if (tx_accept_validate_p2p(mp, txids + i*32, txs[i], lens[i]) != 1) committed = 0;
+    for (int i = 0; i < 2; i++){
+        if (tx_accept_validate_p2p(mp, txids + i*32, txs[i], lens[i]) == 1) accepted[i] = 1;
+        else { committed = 0; break; }
+    }
     /* ALWAYS cleared, on every path: a fee context left set would relax the
      * floor for ordinary single-transaction relay, and an overlay left set
      * would let an unrelated transaction resolve against a package member. */
@@ -956,6 +961,10 @@ static int txr_submit_1p1c(void* mp, const u8* parent, unsigned long plen,
     txacc_package_overlay(NULL, NULL, NULL, 0);
     mpol_package_context(NULL, NULL, NULL, 0);
     mpol_package_fee_context(0, 0);
+    if (!committed && tx_accept_rollback_tx){
+        for (int i = 1; i >= 0; i--)
+            if (accepted[i]) tx_accept_rollback_tx(mp, txids + i*32);
+    }
 
     if (committed){
         txr_ann_add(txids,      -1);    /* both are new to the network: */

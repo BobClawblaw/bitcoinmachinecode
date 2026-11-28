@@ -16,7 +16,7 @@
 # The x86-only tests are reported N/A (port/OSX_STATE.md). Three tests need
 # 127.0.0.2-4 on lo0 and SKIP with the command when they are absent:
 #   sudo ifconfig lo0 alias 127.0.0.2 up   (and .3, .4)
-set -u
+set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 build=1
 args=()

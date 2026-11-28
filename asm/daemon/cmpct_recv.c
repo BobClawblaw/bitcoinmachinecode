@@ -48,7 +48,7 @@ static struct {
     int active; unsigned char hash[32]; unsigned char hdr[80]; unsigned long long nonce;
     unsigned long ntx;
     const unsigned char* ptr[CR_MAX_TX]; unsigned long len[CR_MAX_TX];   /* NULL = missing */
-    unsigned char pre[4 << 20]; unsigned long pre_used;                  /* prefilled tx bytes (copied: the payload buffer is reused) */
+    unsigned char pre[8 << 20]; unsigned long pre_used;                  /* prefilled + mempool-matched tx copies (MED-08: never dangle into mutable mempool blob across round trips) */
     unsigned long nmiss;
 } S;
 
@@ -259,7 +259,16 @@ long cmpct_recv_cmpctblock(int fd, void* mp, const unsigned char* pl, unsigned l
         if (S.ptr[i]) continue;
         if (k >= nshort) return fallback_full(fd);
         unsigned long l; const unsigned char* tx = ht_get(sid_of(sids + k * 6), &l); k++;
-        if (tx){ S.ptr[i] = tx; S.len[i] = l; } else S.nmiss++;
+        if (tx){
+            /* MED-08: copy matched mempool tx bytes into S.pre so S.ptr[i]
+             * cannot dangle if mempool compaction/eviction runs during the
+             * getblocktxn/blocktxn round trip. */
+            if (S.pre_used + l < S.pre_used || S.pre_used + l > sizeof S.pre) return fallback_full(fd);
+            memcpy(S.pre + S.pre_used, tx, l);
+            S.ptr[i] = S.pre + S.pre_used;
+            S.len[i] = l;
+            S.pre_used += l;
+        } else S.nmiss++;
     }
     g_last.miss = S.nmiss; g_last.pool = S.ntx - (unsigned long)npre - S.nmiss;
     if (S.nmiss == 0){ long n = assemble(out, cap); if (dbg()) fprintf(stderr, "[cmpct_dbg] assembled from the mempool and the prefilled: %ld bytes, ntx=%lu\n", n, S.ntx); return finish(fd, out, n); }

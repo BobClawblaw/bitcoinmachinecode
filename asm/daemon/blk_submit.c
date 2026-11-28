@@ -47,41 +47,42 @@ typedef struct { const u8* ptr; u64 len; } bsub_tx_t;
 
 static u64 bsub_varint(const u8* p, const u8* end, u64* v){
     if (p >= end) return 0;
+    u64 rem = (u64)(end - p);
     if (p[0] < 0xfd){ *v = p[0]; return 1; }
-    if (p[0] == 0xfd){ if (p+3 > end) return 0; *v = (u64)p[1] | ((u64)p[2]<<8); return 3; }
-    if (p[0] == 0xfe){ if (p+5 > end) return 0;
+    if (p[0] == 0xfd){ if (rem < 3) return 0; *v = (u64)p[1] | ((u64)p[2]<<8); return 3; }
+    if (p[0] == 0xfe){ if (rem < 5) return 0;
         *v = (u64)p[1]|((u64)p[2]<<8)|((u64)p[3]<<16)|((u64)p[4]<<24); return 5; }
-    if (p+9 > end) return 0;
+    if (rem < 9) return 0;
     *v = 0; for (int i=0;i<8;i++) *v |= (u64)p[1+i]<<(8*i); return 9;
 }
 /* length of one serialized tx at p (segwit-aware); 0 on parse failure */
 static u64 bsub_txlen(const u8* p, const u8* end){
     const u8* q = p;
-    if (q + 4 > end) return 0;
+    if ((u64)(end - q) < 4) return 0;
     q += 4;
-    int segwit = (q + 2 <= end && q[0] == 0x00 && q[1] == 0x01);
+    int segwit = ((u64)(end - q) >= 2 && q[0] == 0x00 && q[1] == 0x01);
     if (segwit) q += 2;
     u64 nin, c;
     if (!(c = bsub_varint(q, end, &nin))) return 0;
     q += c;
-    if (nin == 0 || nin > 1u<<20) return 0;
+    if (nin == 0 || nin > (1u<<20)) return 0;
     for (u64 i = 0; i < nin; i++){
-        if (q + 36 > end) return 0;
+        if ((u64)(end - q) < 36) return 0;
         q += 36;
         u64 sl; if (!(c = bsub_varint(q, end, &sl))) return 0;
         q += c;
-        if (q + sl + 4 > end) return 0;
+        if (sl > (u64)(end - q) || (u64)(end - q) - sl < 4) return 0;
         q += sl + 4;
     }
     u64 nout; if (!(c = bsub_varint(q, end, &nout))) return 0;
     q += c;
-    if (nout == 0 || nout > 1u<<20) return 0;
+    if (nout == 0 || nout > (1u<<20)) return 0;
     for (u64 i = 0; i < nout; i++){
-        if (q + 8 > end) return 0;
+        if ((u64)(end - q) < 8) return 0;
         q += 8;
         u64 sl; if (!(c = bsub_varint(q, end, &sl))) return 0;
         q += c;
-        if (q + sl > end) return 0;
+        if (sl > (u64)(end - q)) return 0;
         q += sl;
     }
     if (segwit){
@@ -91,12 +92,12 @@ static u64 bsub_txlen(const u8* p, const u8* end){
             for (u64 k = 0; k < items; k++){
                 u64 il; if (!(c = bsub_varint(q, end, &il))) return 0;
                 q += c;
-                if (q + il > end) return 0;
+                if (il > (u64)(end - q)) return 0;
                 q += il;
             }
         }
     }
-    if (q + 4 > end) return 0;
+    if ((u64)(end - q) < 4) return 0;
     q += 4;
     return (u64)(q - p);
 }

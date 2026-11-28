@@ -1651,7 +1651,9 @@ static rj_val* psbt_obj_arr(rj_val* o, const char* name){ rj_val* a = rj_obj_get
 static int psbt_decode_common(rj_val* o, const unsigned char* key, unsigned long kl, const unsigned char* val, unsigned long vl, int is_input){
     unsigned char t = key[0];
     if (is_input){
-        if (t == 0x02 && kl >= 34){ rj_val* ps = rj_obj_get(o, "partial_signatures"); if (!ps){ ps = rj_obj(); rj_obj_set(o, "partial_signatures", ps); }
+        /* CRIT-05: cap pubkey length to valid compressed (33) or uncompressed (65)
+         * pubkeys so bin_to_hex cannot overflow stack buffer kh[140]. */
+        if (t == 0x02 && (kl == 34 || kl == 66)){ rj_val* ps = rj_obj_get(o, "partial_signatures"); if (!ps){ ps = rj_obj(); rj_obj_set(o, "partial_signatures", ps); }
             char kh[140]; bin_to_hex(kh, key+1, kl-1); rj_obj_set(ps, kh, psbt_hexval(val, vl)); return 1; }
         if (t == 0x03 && vl == 4){ unsigned v = (unsigned)val[0] | ((unsigned)val[1]<<8); const char* nm = NULL;
             switch (v){ case 0: nm = "DEFAULT"; break; case 1: nm = "ALL"; break; case 2: nm = "NONE"; break; case 3: nm = "SINGLE"; break;
@@ -2617,52 +2619,60 @@ static int cmd_signrawtransactionwithkey(const rj_val* params, long* ec, const c
      * a wrong success. That is the more dangerous of the two. */
     unsigned long p=4, cc;
     if (txlen > 6 && tx[4] == 0x00 && tx[5] != 0x00) p = 6;
-    unsigned long n_in=srw_varint(tx+p,&cc); p+=cc;
-    /* n_in == 0 is NOT a decode failure. A zero-input transaction cannot go
-     * on the network, but Core accepts one here (verified against v31.1),
-     * and wrapping one is how an empty PSBT template is built. Same root
-     * cause as crt_walk's guard (2026-09-14). Only the upper bound is real.
-     * simulaterawtransaction keeps its n_in == 0 refusal: it needs a loaded
-     * wallet, so Core's behaviour there could not be verified, and changing
-     * unverified behaviour is how a fix becomes a defect. */
+    /* CRIT-05: bounds-checked varint & slice reads across the entire tx parse. */
+    #define SRW_VARINT_CHECK(val_out) do { \
+        if (p >= txlen){ *ec=-22; *em="TX decode failed"; return 0; } \
+        unsigned char _fb = tx[p]; \
+        unsigned long _need = (_fb < 0xfd) ? 1UL : (_fb == 0xfd ? 3UL : (_fb == 0xfe ? 5UL : 9UL)); \
+        if (txlen - p < _need){ *ec=-22; *em="TX decode failed"; return 0; } \
+        (val_out) = srw_varint(tx+p, &cc); p += cc; \
+    } while(0)
+    unsigned long n_in = 0;
+    SRW_VARINT_CHECK(n_in);
     if (n_in>10000){ *ec=-22; *em="TX decode failed"; return 0; }
-    /* THE INPUT'S OWN scriptSig AND WITNESS ARE KEPT (2026-09-15). This loop
-     * skipped the scriptSig without storing it and never read the witness
-     * section at all, so an input this function did not itself re-sign came out
-     * BARE: a 444-character signed transaction returned as 226, with the
-     * witness gone. Core returns it unchanged. In a multi-party flow -- where
-     * handing a partially-signed transaction to the next signer is the whole
-     * point -- that destroyed the previous signer's work.
-     *
-     * It also fixes the locktime, which was read immediately after the outputs.
-     * In a segwit transaction the WITNESS SECTION sits there, so locktime was
-     * reading witness bytes. */
     const unsigned char* in_outpoint[10000]; unsigned in_seq[10000];
     const unsigned char* orig_ss[10000]; unsigned long orig_sslen[10000];
     const unsigned char* orig_wit[10000]; unsigned long orig_witlen[10000]; unsigned long orig_witn[10000];
     for (unsigned long i=0;i<n_in;i++){
         orig_wit[i]=NULL; orig_witlen[i]=0; orig_witn[i]=0;
+        if (txlen - p < 36){ *ec=-22; *em="TX decode failed"; return 0; }
         in_outpoint[i]=tx+p; p+=36;
-        unsigned long ssl=srw_varint(tx+p,&cc); p+=cc;
+        unsigned long ssl = 0;
+        SRW_VARINT_CHECK(ssl);
+        if (ssl > txlen - p){ *ec=-22; *em="TX decode failed"; return 0; }
         orig_ss[i]=tx+p; orig_sslen[i]=ssl; p+=ssl;
+        if (txlen - p < 4){ *ec=-22; *em="TX decode failed"; return 0; }
         in_seq[i]=(unsigned)tx[p]|((unsigned)tx[p+1]<<8)|((unsigned)tx[p+2]<<16)|((unsigned)tx[p+3]<<24); p+=4;
     }
-    unsigned long out_start=p; unsigned long n_out=srw_varint(tx+p,&cc); p+=cc;
-    for (unsigned long i=0;i<n_out;i++){ p+=8; unsigned long sl=srw_varint(tx+p,&cc); p+=cc+sl; }
+    unsigned long out_start=p; unsigned long n_out = 0;
+    SRW_VARINT_CHECK(n_out);
+    for (unsigned long i=0;i<n_out;i++){
+        if (txlen - p < 8){ *ec=-22; *em="TX decode failed"; return 0; }
+        p+=8;
+        unsigned long sl = 0;
+        SRW_VARINT_CHECK(sl);
+        if (sl > txlen - p){ *ec=-22; *em="TX decode failed"; return 0; }
+        p+=sl;
+    }
     unsigned long out_end=p;
     /* the witness section, one stack per input, BEFORE the locktime */
     int in_segwit = (txlen > 6 && tx[4] == 0x00 && tx[5] != 0x00);
     if (in_segwit){
-        for (unsigned long i=0;i<n_in && p<txlen;i++){
-            unsigned long items=srw_varint(tx+p,&cc); p+=cc;
+        for (unsigned long i=0;i<n_in;i++){
+            unsigned long items = 0;
+            SRW_VARINT_CHECK(items);
             orig_witn[i]=items; orig_wit[i]=tx+p;
-            for (unsigned long k=0;k<items && p<txlen;k++){
-                unsigned long il=srw_varint(tx+p,&cc); p+=cc+il;
+            for (unsigned long k=0;k<items;k++){
+                unsigned long il = 0;
+                SRW_VARINT_CHECK(il);
+                if (il > txlen - p){ *ec=-22; *em="TX decode failed"; return 0; }
+                p+=il;
             }
             orig_witlen[i]=(unsigned long)((tx+p)-orig_wit[i]);
         }
     }
-    if (p+4>txlen){ *ec=-22; *em="TX decode failed"; return 0; }
+    #undef SRW_VARINT_CHECK
+    if (txlen - p != 4){ *ec=-22; *em="TX decode failed"; return 0; }
     unsigned long locktime=(unsigned long)tx[p]|((unsigned long)tx[p+1]<<8)|((unsigned long)tx[p+2]<<16)|((unsigned long)tx[p+3]<<24);
 
     /* --- BIP143 mid-hashes (SIGHASH_ALL, non-ACP baseline) --- */
@@ -2671,11 +2681,25 @@ static int cmd_signrawtransactionwithkey(const rj_val* params, long* ec, const c
     { static unsigned char b[10000*36]; unsigned long m=0; for(unsigned long i=0;i<n_in;i++){ memcpy(b+m,in_outpoint[i],36); m+=36; } sha256d(hashPrevouts,b,m); }
     { static unsigned char b[10000*4]; unsigned long m=0; for(unsigned long i=0;i<n_in;i++){ unsigned sq=in_seq[i]; b[m++]=(unsigned char)sq;b[m++]=(unsigned char)(sq>>8);b[m++]=(unsigned char)(sq>>16);b[m++]=(unsigned char)(sq>>24);} sha256d(hashSequence,b,m); }
     { unsigned long cc2; srw_varint(tx+out_start,&cc2); sha256d(hashOutputs, tx+out_start+cc2, out_end-(out_start+cc2)); }
+    /* H-19: compute BIP143 hashOutputs per-input for SIGHASH_SINGLE (0x03):
+     * sha256d(serialized output[i]) when i < n_out, else zero32. */
+    unsigned long out_pos_list[10000]; unsigned long out_len_list[10000];
+    unsigned long n_out_recorded = 0;
+    { unsigned long q = out_start, cc2 = 0;
+      unsigned long no = srw_varint(tx + q, &cc2); q += cc2;
+      for (unsigned long oi = 0; oi < no && oi < 10000 && q < out_end; oi++){
+          unsigned long os = q;
+          if (out_end - q < 8) break;
+          q += 8;
+          unsigned long sl = srw_varint(tx + q, &cc2); q += cc2;
+          if (sl > out_end - q) break;
+          q += sl;
+          out_pos_list[oi] = os; out_len_list[oi] = q - os; n_out_recorded++;
+      } }
     int ht_base = hashtype & 0x1f, ht_acp = hashtype & 0x80;
     const unsigned char* bip_hp = ht_acp ? zero32 : hashPrevouts;
     const unsigned char* bip_hs = (ht_acp || ht_base!=1) ? zero32 : hashSequence;
-    /* hashOutputs: ALL -> all; SINGLE/NONE handled per-input below (defaults to ALL's set for ALL) */
-    const unsigned char* bip_ho = (ht_base==1) ? hashOutputs : zero32;
+    const unsigned char* bip_ho_all = (ht_base==1) ? hashOutputs : zero32;
 
     /* --- sign each input --- */
     static unsigned char ss[10000][1400]; unsigned long sslen[10000];      /* scriptSig per input (a 3-sig P2SH multisig is ~330 bytes) */
@@ -2698,6 +2722,12 @@ static int cmd_signrawtransactionwithkey(const rj_val* params, long* ec, const c
     for (unsigned long i=0;i<n_in;i++){
         g_srw_rec=srec[i]; g_srw_nrec=&nsrec[i];   /* signature records for this input (PSBT partials) */
         sslen[i]=0; witlen[i]=0; wititems[i]=0;
+        unsigned char single_ho[32];
+        const unsigned char* bip_ho = bip_ho_all;
+        if (ht_base == 3){
+            if (i < n_out_recorded){ sha256d(single_ho, tx + out_pos_list[i], out_len_list[i]); bip_ho = single_ho; }
+            else bip_ho = zero32;
+        }
         /* match prevout */
         srw_prev_t* P=NULL; unsigned long vo=(unsigned long)in_outpoint[i][32]|((unsigned long)in_outpoint[i][33]<<8)|((unsigned long)in_outpoint[i][34]<<16)|((unsigned long)in_outpoint[i][35]<<24);
         for (int k=0;k<nprev;k++) if (prev[k].vout==vo && !memcmp(prev[k].txid_wire,in_outpoint[i],32)){ P=&prev[k]; break; }
@@ -4339,10 +4369,12 @@ static int psbt_process(const char* b64, int sign, const char* sht, int finalize
         { const ptap_t* T = &ptap[i]; char hx[2*(33+32*16)+1];
           if (T->internal){ bin_to_hex(hx, T->internal, 32); rj_obj_set(e, "tapInternalKey", rj_str(hx)); }
           if (T->merkle){ bin_to_hex(hx, T->merkle, 32); rj_obj_set(e, "tapMerkleRoot", rj_str(hx)); }
-          if (round >= 1 && round - 1 < T->nleaf && T->leaflen[round-1] <= 1024){
+          if (round >= 1 && round - 1 < T->nleaf && T->leaflen[round-1] <= 1024 && T->ctrllen[round-1] <= 33 + 32*128){
               char* lh = malloc(T->leaflen[round-1]*2+1);
               if (lh){ bin_to_hex(lh, T->leaf[round-1], T->leaflen[round-1]); rj_obj_set(e, "tapLeafScript", rj_str(lh)); free(lh); }
-              bin_to_hex(hx, T->ctrl[round-1], T->ctrllen[round-1]); rj_obj_set(e, "tapControlBlock", rj_str(hx)); }
+              /* CRIT-05: heap-allocate hex for control block (supports full BIP341 depth 128 without overflowing hx[]). */
+              char* ch = malloc(T->ctrllen[round-1]*2+1);
+              if (ch){ bin_to_hex(ch, T->ctrl[round-1], T->ctrllen[round-1]); rj_obj_set(e, "tapControlBlock", rj_str(ch)); free(ch); } }
           if (T->keysig){ char kh[131]; bin_to_hex(kh, T->keysig, T->keysiglen); rj_obj_set(e, "tapKeySig", rj_str(kh)); }
           { rj_val* arr = NULL;   /* PARTIAL_SIG (0x02 | pub33) entries: carried into multisig / miniscript witnesses */
             for (int k2 = 0; k2 < in_n[i]; k2++){ const psbt_kv* kv = &ikv[i][k2];
