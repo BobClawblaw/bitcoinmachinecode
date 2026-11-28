@@ -168,7 +168,7 @@ gauntlet: prep abi_poison.o libfuzzer libfuzzer-diff coverage-bins ctgrind_secp2
 	  -o lf_muhash_diff fuzz_muhash_diff.cpp abi_poison.o $(OBJ_DIR)/bitcoin_muhash.o $(OBJ_DIR)/chacha20_avx2.o $(OBJ_DIR)/sha256.o $(CORE_LIBS) $(LDFLAGS_EXTRA)
 	mkdir -p .cov_objs
 	for s in $(BIP324_SRCS) $(OBJ_DIR)/block_filter.c; do \
-	  clang $(NOPIE) -O2 -g -fsanitize=fuzzer-no-link -I../asm -c "$$s" -o ".cov_objs/$$(basename "$$s" .c).o"; \
+	  clang -O2 -g -fsanitize=fuzzer-no-link -I../asm -c "$$s" -o ".cov_objs/$$(basename "$$s" .c).o"; \
 	done
 	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer -I. -I../asm -I$(CORE_SRC)/src/secp256k1/include \
 	  -o lf_secp256k1_diff fuzz_secp256k1_diff.cpp abi_poison.o .cov_objs/crypto_ellswift_ecdh.o .cov_objs/crypto_ellswift.o .cov_objs/crypto_ellswift_enc.o .cov_objs/crypto_fe_sqrt.o $(SECP_OBJS) $(OBJ_DIR)/sha256.o $(CORE_BUILD)/src/secp256k1/lib/libsecp256k1.a $(LDFLAGS_EXTRA)
