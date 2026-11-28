@@ -254,8 +254,11 @@ static pid_t spawn_failing_child(const itrail_t* t, int kind, long from, long to
 
 static void test_crit14_index_trail_sigign(void) {
     signal(SIGCHLD, SIG_IGN);
+    int bfd = open("stub_builder", O_CREAT | O_WRONLY | O_TRUNC, 0755);
+    if (bfd >= 0) close(bfd);
+    (void)chmod("stub_builder", 0755);
     itrail_t t;
-    it_configure(&t, "txindex", "/bin/sh", "", ".", "regtest", 10, 0, 0, 1);
+    it_configure(&t, "txindex", "./stub_builder", "", ".", "regtest", 10, 0, 0, 1);
     it_spawn_hook = spawn_failing_child;
     g_on_run_called = 0;
     int s1 = it_tick(&t, -1, 0, 20, 1000, on_run_cb, NULL);
