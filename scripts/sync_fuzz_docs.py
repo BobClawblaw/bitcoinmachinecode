@@ -106,6 +106,25 @@ def update_fuzzing_html(path: str, stats: dict, totals: dict) -> None:
         "fuzzing.html snapshot cards",
     )
 
+    # Optional 6th metric card: live coverage-guided corpus & llvm-cov summary
+    tot_corpus = sum(int(v.get("corpus_size", 0)) for v in targets.values())
+    lcov = stats.get("llvm_cov", {})
+    per_t = lcov.get("per_target", {})
+    ms_pct = per_t.get("fuzz_miniscript", {}).get("lines_pct")
+    js_pct = per_t.get("fuzz_rpc_json", {}).get("lines_pct")
+    if tot_corpus > 0 and 'id="cov-metric"' in txt:
+        cov_detail = (
+            f"<code>llvm-cov</code> {ms_pct:.1f}% miniscript / {js_pct:.1f}% JSON lines"
+            if (ms_pct is not None and js_pct is not None)
+            else "6-worker <code>libFuzzer</code> + ABI poison"
+        )
+        txt = sub_once(
+            txt,
+            r'(<div class="metric" id="cov-metric">\s*<div class="metric-val">)[^<]*(</div>\s*<div class="metric-label">)[^<]*(?:<code>[^<]*</code>[^<]*)*(</div>\s*</div>)',
+            rf'\g<1>{tot_corpus:,} Seeds\g<2>Coverage-guided <code>libFuzzer</code> + Core <code>qa-assets</code> &middot; {cov_detail}\g<3>',
+            "fuzzing.html cov-metric card",
+        )
+
     # Verified Attestation Snapshot callout
     callout_html = (
         f'<div class="callout ok">\n'

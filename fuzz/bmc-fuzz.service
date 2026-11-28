@@ -4,6 +4,9 @@ After=local-fs.target
 
 [Service]
 Type=simple
+# Set User/Group to your dedicated unprivileged fuzzing user before installing
+# User=bitcoin
+# Group=bitcoin
 WorkingDirectory=/storage/bitcoinmachinecode/fuzz
 ExecStart=/storage/bitcoinmachinecode/fuzz/run_continuous_fuzz.sh
 Environment=SLICE_SEC=180

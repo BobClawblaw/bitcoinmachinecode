@@ -1,69 +1,139 @@
 {
-  "schema_version": 1,
-  "updated_utc": "2026-11-28T20:41:56Z",
+  "schema_version": 2,
+  "updated_utc": "2026-11-28T21:01:47Z",
   "started_utc": "2026-11-28T06:43:09Z",
-  "git_commit": "b923b7fa",
+  "git_commit": "94122363",
   "arch": "x86_64",
   "os": "Linux",
+  "engine": "Clang libFuzzer (coverage-guided) + Core qa-assets + PROT_NONE + ABI Poison",
   "core_oracle": "Bitcoin Core v31.1 (in-process libbitcoin_consensus.a)",
   "totals": {
-    "total_execs": 117593774848,
-    "total_short": "117.59B",
-    "diff_execs": 14824604672,
-    "diff_short": "14.82B",
-    "total_slices": 418,
-    "total_hours": 13.93,
-    "total_crashes": 0
+    "total_execs": 120496535204,
+    "total_short": "120.50B",
+    "diff_execs": 15091377641,
+    "diff_short": "15.09B",
+    "total_slices": 434,
+    "total_hours": 14.26,
+    "total_crashes": 0,
+    "total_corpus": 24859,
+    "total_edges": 3860
+  },
+  "llvm_cov": {
+    "branches_covered": 2142,
+    "branches_pct": 55.6,
+    "branches_total": 3850,
+    "functions_covered": 110,
+    "functions_pct": 50.2,
+    "functions_total": 219,
+    "lines_covered": 1342,
+    "lines_pct": 48.9,
+    "lines_total": 2745,
+    "per_target": {
+      "fuzz_miniscript": {
+        "branches_covered": 1703,
+        "branches_pct": 64.7,
+        "branches_total": 2634,
+        "functions_covered": 71,
+        "functions_pct": 77.2,
+        "functions_total": 92,
+        "lines_covered": 866,
+        "lines_pct": 73.6,
+        "lines_total": 1177
+      },
+      "fuzz_rpc_json": {
+        "branches_covered": 354,
+        "branches_pct": 62.3,
+        "branches_total": 568,
+        "functions_covered": 35,
+        "functions_pct": 58.3,
+        "functions_total": 60,
+        "lines_covered": 376,
+        "lines_pct": 64.5,
+        "lines_total": 583
+      },
+      "fuzz_wallet_addr": {
+        "branches_covered": 85,
+        "branches_pct": 13.1,
+        "branches_total": 648,
+        "functions_covered": 4,
+        "functions_pct": 6.0,
+        "functions_total": 67,
+        "lines_covered": 100,
+        "lines_pct": 10.2,
+        "lines_total": 985
+      }
+    }
   },
   "targets": {
     "fuzz_cons_asm": {
-      "slices": 60,
-      "total_execs": 36567502080,
-      "total_sec": 7200.0,
+      "slices": 63,
+      "total_execs": 37840893142,
+      "total_sec": 7456.0,
       "crashes": 0,
-      "last_utc": "2026-11-28T20:31:55Z"
+      "corpus_size": 814,
+      "cov_edges": 9,
+      "cov_features": 9,
+      "last_utc": "2026-11-28T21:01:31Z"
     },
     "fuzz_miniscript": {
-      "slices": 60,
-      "total_execs": 4004500736,
-      "total_sec": 7200.0,
+      "slices": 62,
+      "total_execs": 4070957916,
+      "total_sec": 7336.0,
       "crashes": 0,
-      "last_utc": "2026-11-28T20:33:55Z"
+      "corpus_size": 3256,
+      "cov_edges": 2743,
+      "cov_features": 15975,
+      "last_utc": "2026-11-28T21:01:31Z"
     },
     "fuzz_rpc_json": {
-      "slices": 59,
-      "total_execs": 742910208,
-      "total_sec": 7080.0,
+      "slices": 61,
+      "total_execs": 756074206,
+      "total_sec": 7216.0,
       "crashes": 0,
-      "last_utc": "2026-11-28T20:37:55Z"
+      "corpus_size": 2145,
+      "cov_edges": 836,
+      "cov_features": 5226,
+      "last_utc": "2026-11-28T21:01:47Z"
     },
     "fuzz_script_asm": {
-      "slices": 60,
-      "total_execs": 12397852672,
-      "total_sec": 7200.0,
+      "slices": 63,
+      "total_execs": 12822816858,
+      "total_sec": 7456.0,
       "crashes": 0,
-      "last_utc": "2026-11-28T20:29:55Z"
+      "corpus_size": 8497,
+      "cov_edges": 34,
+      "cov_features": 75,
+      "last_utc": "2026-11-28T21:01:31Z"
     },
     "fuzz_script_diff_inproc": {
-      "slices": 58,
-      "total_execs": 14824604672,
-      "total_sec": 6960.0,
+      "slices": 60,
+      "total_execs": 15091377641,
+      "total_sec": 7096.0,
       "crashes": 0,
-      "last_utc": "2026-11-28T20:39:55Z"
+      "corpus_size": 8740,
+      "cov_edges": 120,
+      "cov_features": 259,
+      "last_utc": "2026-11-28T21:01:31Z"
     },
     "fuzz_tx_asm": {
-      "slices": 61,
-      "total_execs": 44496819200,
-      "total_sec": 7320.0,
+      "slices": 63,
+      "total_execs": 45273167383,
+      "total_sec": 7456.0,
       "crashes": 0,
-      "last_utc": "2026-11-28T20:41:56Z"
+      "corpus_size": 1217,
+      "cov_edges": 15,
+      "cov_features": 15,
+      "last_utc": "2026-11-28T21:01:31Z"
     },
     "fuzz_wallet_addr": {
-      "slices": 60,
-      "total_execs": 4559585280,
-      "total_sec": 7200.0,
+      "slices": 62,
+      "total_execs": 4641248058,
+      "total_sec": 7336.0,
       "crashes": 0,
-      "last_utc": "2026-11-28T20:35:55Z"
+      "corpus_size": 190,
+      "cov_edges": 103,
+      "cov_features": 259,
+      "last_utc": "2026-11-28T21:01:31Z"
     }
   }
 }

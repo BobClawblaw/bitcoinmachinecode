@@ -5,26 +5,29 @@ for Bitcoin Machine Code (`bmc`), complementing [`docs/PARITY_ATTESTATION.md`](.
 
 ## Latest Cumulative Snapshot
 
-- **Updated (UTC):** `2026-11-28T20:41:56Z`
+- **Updated (UTC):** `2026-11-28T21:01:47Z`
 - **Campaign Start (UTC):** `2026-11-28T06:43:09Z`
-- **Commit Verified:** `b923b7fa` (`v0.2.0`)
-- **Runner Platform:** `Linux x86_64` (`bmc-fuzz.service`, `Nice=19`, `IOSchedulingClass=idle`)
+- **Commit Verified:** `94122363` (`v0.2.0`)
+- **Runner Platform:** `Linux x86_64` (`bmc-fuzz.service`, `6 workers`, `Nice=19`, `IOSchedulingClass=idle`)
+- **Fuzzing Engine:** `Clang libFuzzer (coverage-guided) + Core qa-assets + PROT_NONE + ABI Poison`
 - **Differential Oracle:** `Bitcoin Core v31.1 (in-process libbitcoin_consensus.a)`
-- **Total Mutated Executions:** **117.59B (117,593,774,848)** across **418** completed slices (**13.93 fuzz-hours**)
-- **In-Process Core v31.1 Script Differential Executions:** **14.82B (14,824,604,672)** (0 mismatches)
+- **Total Mutated Executions:** **120.50B (120,496,535,204)** across **434** completed slices (**14.26 fuzz-hours**)
+- **In-Process Core v31.1 Script Differential Executions:** **15.09B (15,091,377,641)** (0 mismatches)
+- **Active Coverage-Guided Corpus:** **24,859** unique inputs (**3,860** libFuzzer edges)
 - **Unresolved Crashes / Mismatches:** **0**
+- **LLVM C-Boundary Coverage (`llvm-cov`):** **48.9%** lines (1342/2745), **55.6%** branches (2142/3850), **50.2%** functions
 
 ### Per-Target Cumulative Breakdown
 
-| Target | Surface Under Test | Slices | Total Executions | Avg Rate | Fuzz Time | Crashes |
-|---|---|---:|---:|---:|---:|---:|
-| `fuzz_tx_asm` | x86-64 NASM (`bitcoin_tx.asm`) | 61 | 44,496,819,200 | 6.08M/s | 122.0 min | 0 |
-| `fuzz_script_asm` | x86-64 NASM (`bitcoin_interp.asm`) | 60 | 12,397,852,672 | 1.72M/s | 120.0 min | 0 |
-| `fuzz_cons_asm` | x86-64 NASM (`bitcoin_cons.asm`) | 60 | 36,567,502,080 | 5.08M/s | 120.0 min | 0 |
-| `fuzz_miniscript` | C (`miniscript.c`) + ASan/UBSan | 60 | 4,004,500,736 | 556.2k/s | 120.0 min | 0 |
-| `fuzz_wallet_addr` | C + asm (`wallet_core.c`, `bech32`) + ASan/UBSan | 60 | 4,559,585,280 | 633.3k/s | 120.0 min | 0 |
-| `fuzz_rpc_json` | C (`rpc_json.c`) + ASan/UBSan | 59 | 742,910,208 | 104.9k/s | 118.0 min | 0 |
-| `fuzz_script_diff_inproc` | x86-64 NASM vs Bitcoin Core v31.1 (`EvalScript`) | 58 | 14,824,604,672 | 2.13M/s | 116.0 min | 0 |
+| Target | Surface Under Test | Slices | Total Executions | Avg Rate | Corpus | Edges | Crashes |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `fuzz_tx_asm` | x86-64 NASM (`bitcoin_tx.asm`) | 63 | 45,273,167,383 | 6.07M/s | 1,217 | 15 | 0 |
+| `fuzz_script_asm` | x86-64 NASM (`bitcoin_interp.asm`) | 63 | 12,822,816,858 | 1.72M/s | 8,497 | 34 | 0 |
+| `fuzz_cons_asm` | x86-64 NASM (`bitcoin_cons.asm`) | 63 | 37,840,893,142 | 5.08M/s | 814 | 9 | 0 |
+| `fuzz_miniscript` | C (`miniscript.c`) + ASan/UBSan | 62 | 4,070,957,916 | 554.9k/s | 3,256 | 2,743 | 0 |
+| `fuzz_wallet_addr` | C + asm (`wallet_core.c`, `bech32`) + ASan/UBSan | 62 | 4,641,248,058 | 632.7k/s | 190 | 103 | 0 |
+| `fuzz_rpc_json` | C (`rpc_json.c`) + ASan/UBSan | 61 | 756,074,206 | 104.8k/s | 2,145 | 836 | 0 |
+| `fuzz_script_diff_inproc` | x86-64 NASM vs Bitcoin Core v31.1 (`EvalScript`) | 60 | 15,091,377,641 | 2.13M/s | 8,740 | 120 | 0 |
 
 ## Defects Caught & Resolved by Fuzzing / Static Auditors
 
@@ -37,9 +40,9 @@ Every crash or static-audit defect discovered by the hardening suite is pinned w
 
 ## Methodology & Honest Scope Limits
 
-- **Assembly guard pages (`fuzz/guard_buf.h`):** Every input to `tx_parse`/`tx_txid`, `script_eval`, and `cons_verify` is tested twice per execution — flush against an upper `PROT_NONE` page (1-byte over-read trap) and flush against a lower `PROT_NONE` page (negative CompactSize pointer-wrap trap).
-- **C boundaries:** `fuzz_miniscript`, `fuzz_wallet_addr`, and `fuzz_rpc_json` execute under AddressSanitizer + UndefinedBehaviorSanitizer.
-- **Current mutator scope:** The continuous standalone runner uses a high-throughput Bitcoin-aware havoc mutator (CompactSize poisons, script opcodes, splicing, boundary integers) rather than coverage-guided instrumentation (AFL++/Honggfuzz/libFuzzer + Core `qa-assets`). Adding hardware branch-coverage guidance and expanding differential targets to BIP324, compact blocks, and mempool policy remains on the roadmap.
+- **Assembly guard pages & ABI poison (`fuzz/guard_buf.h`, `fuzz/abi_poison.S`):** Every input to `tx_parse`/`tx_txid`, `script_eval`, and `cons_verify` is wrapped in a hand-authored ABI register-poison trampoline (verifying every callee-saved GPR/SIMD register + x86-64 `DF==0` on every call) and tested flush against both upper and lower `PROT_NONE` guard pages.
+- **Coverage-guided engine & Core `qa-assets` corpus:** Continuous fuzzing runs 6 concurrent Clang `libFuzzer` workers seeded from Bitcoin Core's public `qa-assets` fuzz corpora (25,000+ OSS-Fuzz inputs) plus `bmc`'s pinned regression seeds, with ASan + UBSan on C boundaries and periodic `llvm-cov` source-based line/branch coverage measurement.
+- **Remaining expansion (`BMC-GAUNTLET` Phases 2–4):** Expanding differential oracles to full-transaction verification, `secp256k1`, BIP324, P2P wire framing, cluster mempool invariants, LSM crash-fault injection, Valgrind `ctgrind` constant-time proofs, and nightly ARM64 cross-ISA corpus replay.
 
 ## Reproducing & Updating This Ledger
 
