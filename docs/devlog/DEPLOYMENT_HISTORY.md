@@ -3123,3 +3123,19 @@ were still on disk. Nothing in them is new measurement.
   system-wide reload on 2026-11-20. No `daemon-reload` was run.
 - **Rollback:** relink to `deploy-20261119a` and restart
   (`70-watchdog.conf` stays). No on-disk format changed.
+
+### 2026-11-27 — `deploy-20261127a` & `deploy-20261127b` (PR #511, 2026-11-27 Full Audit Remediation)
+
+- **What landed:** Complete Wave 1 (`deploy-20261127a`, commit `654441f6`) and Wave 2 (`deploy-20261127b`, commit `025a5e16`, merged as PR #511 `b53221a9`) remediation of the 2026-11-27 full 8-track code audit: 15/15 CRITICAL, 21/21 HIGH groups, and 12 high-impact MEDIUM findings across x86-64 assembly, macOS ARM64 assembly, shared C daemon/RPC/wallet/mempool modules, and CUDA kernels. Full ledger in `docs/audits/REMEDIATION_REPORT_2026-11-27.md`.
+- **Checked before both deploys:**
+  - Static auditors (`abi-check`, `callee-saved-check`, `prereq-check` 629 rules, `runlist-check` 487 sources / 474 gated, `log-literal-check`): ALL PASS.
+  - Full Linux x86-64 gate (`make -C asm test` + `make -C asm gate-log-check`): `GATE LOG AUDIT OK: make exited 0; all 483 gated tests ran; no failure markers.` (including ASan+UBSan `san-check`, `link-check`, `script-flags-check` vs Core v31.1, and all 16 checks in `test_audit_2026_11_27`).
+  - Full native macOS Apple Silicon gate (`port/osx/run_tests.sh`): **455 PASS, 12 SKIP, 16 N/A, 0 FAIL** (483 commands).
+- **Built & deployed:** `make -C asm runtime` (`-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wall -Werror -Wl,-z,relro,-z,now`), installed atomically as `bmcbitcoind.deploy-20261127b` (32,617,072 bytes) behind `bmcbitcoind.live` symlink, restarted `bmcbitcoind.service`.
+- **Verified live (`deploy-20261127b`):**
+  - `systemctl is-active bmcbitcoind`: `active`.
+  - `getnetworkinfo`: `bmc_build_commit: "025a5e16"`, `bmc_build_dirty: false`, `version: 310100`, `warnings: []`.
+  - `getblockchaininfo`: mainnet synced at height `977,862 / 977,862` (`bestblockhash: 00000000000000000001d9f60444f4a3cb582df1c50b370e108dda268b3aa3cf`, `verificationprogress: 1`, `initialblockdownload: false`, `warnings: []`).
+  - `getmempoolinfo`: `loaded: true`, `size: 12,905`, `fullrbf: true`, `optimal: true`.
+  - `estimatesmartfee 6`: `{"feerate": 0.00002226, "blocks": 6}` (confirming live H-01 fee estimator wiring and MED-05 finite validation).
+- **Rollback:** Prior binaries `bmcbitcoind.deploy-20261127a` and `bmcbitcoind.deploy-20261121a` kept intact beside `bmcbitcoind.live`; no on-disk format changed.

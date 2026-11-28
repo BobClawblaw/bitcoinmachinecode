@@ -1,5 +1,7 @@
 # Documentation index
 
+> **Web documentation (GitHub Pages):** https://bobclawblaw.github.io/bitcoinmachinecode/ (built from [`../site/`](../site/) via [`.github/workflows/pages.yml`](../.github/workflows/pages.yml))
+
 The repository root holds one document, `README.md`, which describes the
 node, its capabilities, how to build and run it, and how it differs from
 Bitcoin Core. Everything else lives here.
@@ -33,6 +35,9 @@ response to it.
 
 | | |
 |---|---|
+| [`audits/CODE_AUDIT_2026-11-27.md`](audits/CODE_AUDIT_2026-11-27.md) | full 8-track codebase audit (~363k LOC / 258 files): 15 CRITICAL, 21 HIGH groups, 28 MEDIUM findings + architectural improvement roadmap |
+| [`audits/REMEDIATION_REPORT_2026-11-27.md`](audits/REMEDIATION_REPORT_2026-11-27.md) | complete Wave 1 + Wave 2 remediation report for the 2026-11-27 audit (15/15 CRITICAL, 21/21 HIGH, 12 MEDIUM fixed; 16-check regression suite; Linux x86-64, macOS ARM64 & live mainnet verification; PR #511) |
+| [`audits/SECURITY_AUDIT_2026-10-23.md`](audits/SECURITY_AUDIT_2026-10-23.md) | security review & formal verification across four areas (9 HIGH, 18 MEDIUM, 36 LOW, fixed in PRs #424–#435) |
 | [`audits/SECURITY_AUDIT_2026-08-29.md`](audits/SECURITY_AUDIT_2026-08-29.md) | independent audit, 11 findings |
 | [`audits/AUDIT_RESPONSE_2026-08-30.md`](audits/AUDIT_RESPONSE_2026-08-30.md) | response: 8 findings resolved |
 | [`audits/AUDIT_RESPONSE_2026-08-30_ADDENDUM.md`](audits/AUDIT_RESPONSE_2026-08-30_ADDENDUM.md) | follow-up: 2 more closed, 2 corrections |
@@ -82,6 +87,7 @@ last); since then the notes here are the only summary layer.
 
 | | |
 |---|---|
+| [`releases/2026-11-27-full-audit-remediation-and-pages.md`](releases/2026-11-27-full-audit-remediation-and-pages.md) | 2026-11-27 full 8-track code audit remediation (15 CRITICAL, 21 HIGH, 12 MEDIUM across x86-64, macOS ARM64 & CUDA; PR #511) and GitHub Pages documentation site |
 | [`releases/2026-09-05-interp-review.md`](releases/2026-09-05-interp-review.md) | interpreter review closed (14 of 17), MuHash re-verified and scripted, fresh clone builds, the mined-transaction corpus |
 | [`releases/2026-09-05-net10-addrbook.md`](releases/2026-09-05-net10-addrbook.md) | NET-10 closed: the address book stores who told us about an address and whether we connected to it; the last open MEDIUM |
 | [`releases/2026-09-05-audits-closed.md`](releases/2026-09-05-audits-closed.md) | the state of every audit by ID; one standing property not closable by a change, and the systemd unit closed by operator decision |

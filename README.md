@@ -1,5 +1,9 @@
 # Bitcoin Machine Code
 
+[![Bitcoin Machine Code](site/assets/social-card.png)](https://bobclawblaw.github.io/bitcoinmachinecode/)
+
+> **Documentation site:** https://bobclawblaw.github.io/bitcoinmachinecode/ &nbsp;|&nbsp; **Latest Security Audit & Remediation Report (2026-11-27):** [`docs/audits/REMEDIATION_REPORT_2026-11-27.md`](docs/audits/REMEDIATION_REPORT_2026-11-27.md) ([web edition](https://bobclawblaw.github.io/bitcoinmachinecode/security-audit.html))
+
 Bitcoin Machine Code (`bmc`) is a full validating Bitcoin node for Linux on
 x86-64 and macOS on Apple silicon (Darwin, arm64), written in hand-authored
 assembly (NASM for x86-64, AArch64 for Apple silicon) with a C orchestration
@@ -17,9 +21,11 @@ Tor, I2P and CJDNS, with BIP324 encrypted transport, and runs on mainnet,
 testnet4, signet (public or custom) and regtest.
 
 > **Status: experimental.** The code has been through internal and external
-> security review (see `docs/audits/`), most recently the 2026-10-23 review
-> and a formal verification of four areas
-> ([`docs/history/2026-10-23-the-review/`](docs/history/2026-10-23-the-review/)).
+> security review (see `docs/audits/`), including the 2026-10-23 review and
+> formal verification of four areas
+> ([`docs/history/2026-10-23-the-review/`](docs/history/2026-10-23-the-review/))
+> and the 2026-11-27 full 8-track code audit and remediation (PR #511,
+> [`docs/audits/REMEDIATION_REPORT_2026-11-27.md`](docs/audits/REMEDIATION_REPORT_2026-11-27.md)).
 > It has not received an independent human audit of its consensus and
 > cryptographic assembly. Run it for study and evaluation, on a machine you
 > can afford to lose, with no funds near it. For a production node, run
@@ -253,12 +259,12 @@ make daemon/bmcbitcoind    # the node daemon (asm/daemon/bmcbitcoind; was bitcoi
 make test                 # the full gate: audits + every test harness
 ```
 
-`make` with no target is `make test`. The gate builds 353 test binaries and
-makes 348 harness invocations (crypto vectors, consensus differentials against
-Bitcoin Core, mempool policy, P2P codecs, BIP324 vectors, RPC shapes, storage
-and crash-recovery cases) after a set of static audits. BLD-5 (2026-09-05):
-this said "about 290 test binaries"; the live figure is
-`grep -cP '^\t\./tests/' asm/Makefile`.
+`make` with no target is `make test`. As of 2026-11-27, the gate runs **483
+gated test commands** across 487 test sources (crypto vectors, consensus
+differentials against Bitcoin Core v31.1, mempool policy, P2P codecs, BIP324
+vectors, RPC shapes, storage and crash-recovery cases, plus the 2026-11-27 audit
+regression suite `test_audit_2026_11_27`) after static audits and ASan+UBSan
+checks. The live count is always `grep -cP '^\t\./tests/' asm/Makefile`.
 
 | audit | checks |
 |---|---|
@@ -291,13 +297,14 @@ port/osx/fetch_fixtures.sh      # the large gitignored fixtures, from a local Bi
 
 Requirements: Apple clang (`cc -arch arm64`), `python3`; the daemon and the
 tools link against the system libc, so no NASM, no GNU toolchain. The daemon
-compiles with `-Wall -Werror`, the same bar as the x86 build, and a file that
-fails to compile stops the build before the link. The Mac's gate runs 480
-commands. On a fresh clone of `main` (2026-11-05) it gives 448 PASS,
-16 SKIP, 16 N/A, 0 FAIL. The N/A rows are the x86-only differential tests of shadow twins
-that no daemon links. Both a mainnet and a signet node run
-from `bmc_osx` on an M-series Mac, at Bitcoin Core's tip, with the mainnet
-UTXO set identical to Core's on every `gettxoutsetinfo` field
+compiles with `-Wall -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2`,
+uses Darwin `F_FULLFSYNC` durability barriers (`asm/bmc_fsync.h`), and a file
+that fails to compile stops the build before the link. The Mac's gate runs
+483 commands (`set -o pipefail` enforced). On `main` (2026-11-27, PR #511) it
+gives **455 PASS, 12 SKIP, 16 N/A, 0 FAIL**. The N/A rows are the x86-only
+differential tests of shadow twins that no daemon links. Both a mainnet and a
+signet node run on Apple silicon at Bitcoin Core's tip, with the mainnet UTXO
+set identical to Core's on every `gettxoutsetinfo` field
 ([`docs/PARITY_ATTESTATION.md`](docs/PARITY_ATTESTATION.md)).
 
 | document | contents |
@@ -669,6 +676,8 @@ in [`docs/FEATURE_GAPS.md`](docs/FEATURE_GAPS.md):
 
 | document | contents |
 |---|---|
+| [GitHub Pages Documentation](https://bobclawblaw.github.io/bitcoinmachinecode/) | browsable web documentation (`site/`, auto-deployed by `.github/workflows/pages.yml`): architecture, Core parity, operations, benchmarks, and filterable 2026-11-27 audit report |
+| [`docs/audits/REMEDIATION_REPORT_2026-11-27.md`](docs/audits/REMEDIATION_REPORT_2026-11-27.md) | 2026-11-27 full code audit remediation report (15/15 CRITICAL, 21/21 HIGH, 12 MEDIUM fixed; cross-platform verification) |
 | [`docs/README.md`](docs/README.md) | index of everything under `docs/` |
 | [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | operations guide: running, configuring, monitoring, upgrading and recovering the node |
 | [`docs/RPC_LIVE_NODE.md`](docs/RPC_LIVE_NODE.md) | the embedded JSON-RPC server and its methods |
@@ -720,6 +729,12 @@ the untrusted-input parsers found more. Every finding is fixed (PRs #424 to
 sync with its UTXO set MuHash-identical to Core v31.1's at 972,848. What is
 still open, and what changed for operators, are the review's two appendices
 ([`docs/history/2026-10-23-the-review/`](docs/history/2026-10-23-the-review/)).
-Production ran that build from 2026-10-24; since 2026-11-05 it runs `main`
-with the macOS port merged in (`deploy-20261105b`), and every deploy is listed
-in [`docs/devlog/DEPLOYMENT_HISTORY.md`](docs/devlog/DEPLOYMENT_HISTORY.md).
+Production ran that build from 2026-10-24, moved to `main` with the macOS
+port merged in on 2026-11-05 (`deploy-20261105b`), and on **2026-11-27**
+completed a full 8-track code audit (~363k LOC / 258 files) with all **15/15
+CRITICAL**, **21/21 HIGH**, and **12 high-impact MEDIUM** findings remediated
+across Linux x86-64, macOS Apple Silicon, and CUDA (PR #511,
+[`docs/audits/REMEDIATION_REPORT_2026-11-27.md`](docs/audits/REMEDIATION_REPORT_2026-11-27.md),
+verified on both 483-command gates and deployed as `deploy-20261127b`). Every
+deploy is listed in
+[`docs/devlog/DEPLOYMENT_HISTORY.md`](docs/devlog/DEPLOYMENT_HISTORY.md).
