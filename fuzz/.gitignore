@@ -9,6 +9,7 @@ fuzz_script_diff_inproc
 lf_*
 *.o
 crashes/
-fuzz_continuous.log
+fuzz_continuous.log*
+fuzz_stats.json*
 corpus/
 *.dSYM/

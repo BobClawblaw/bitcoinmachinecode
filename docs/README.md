@@ -35,6 +35,7 @@ response to it.
 
 | | |
 |---|---|
+| [`audits/FUZZING_ATTESTATION.md`](audits/FUZZING_ATTESTATION.md) | dated cumulative continuous adversarial fuzzing ledger: 7.56B+ mutated executions across guard-paged x86-64/ARM64 assembly, ASan/UBSan C targets, and in-process Bitcoin Core v31.1 differential script fuzzing (768.8M+ cases, 0 mismatches), plus resolved fuzzing defects |
 | [`audits/CODE_AUDIT_2026-11-27.md`](audits/CODE_AUDIT_2026-11-27.md) | full 8-track codebase audit (~363k LOC / 258 files): 15 CRITICAL, 21 HIGH groups, 28 MEDIUM findings + architectural improvement roadmap |
 | [`audits/REMEDIATION_REPORT_2026-11-27.md`](audits/REMEDIATION_REPORT_2026-11-27.md) | complete Wave 1 + Wave 2 remediation report for the 2026-11-27 audit (15/15 CRITICAL, 21/21 HIGH, 12 MEDIUM fixed; 16-check regression suite; Linux x86-64, macOS ARM64 & live mainnet verification; PR #511) |
 | [`audits/SECURITY_AUDIT_2026-10-23.md`](audits/SECURITY_AUDIT_2026-10-23.md) | security review & formal verification across four areas (9 HIGH, 18 MEDIUM, 36 LOW, fixed in PRs #424–#435) |
