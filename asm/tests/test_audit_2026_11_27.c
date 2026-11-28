@@ -323,7 +323,10 @@ static void test_h15_store_map_init_garbage(void) {
 
 /* ---- 12. H-17: external signer times out cleanly instead of hanging RPC ---- */
 static void test_h17_signer_timeout(void) {
-    rpc_signer_set_cmd("sleep 5 #");
+    FILE* sf = fopen("stub_sleep.sh", "w");
+    if (sf) { fputs("#!/bin/sh\nsleep 5\n", sf); fclose(sf); }
+    (void)chmod("stub_sleep.sh", 0755);
+    rpc_signer_set_cmd("sh ./stub_sleep.sh");
     rpc_signer_set_timeout_ms(200);
     rj_val* res = NULL;
     long ec = 0;
