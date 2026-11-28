@@ -1558,6 +1558,7 @@ int main(void){
     /* ---- P0-1 & P0-3: standard BIP84 index progression + watch-only PSBT + HWI signtx ---- */
     {
         /* P0-1: two successive getnewaddress calls on an HD wallet return distinct BIP84 addresses */
+        extern void rpc_wops_set_seed_installer(void (*)(const unsigned char*));
         rpc_wops_set_seed_installer(tw_install);
         W.seed = SEED;
         rj_val* p0 = P("[\"p0_hd\", false]");
