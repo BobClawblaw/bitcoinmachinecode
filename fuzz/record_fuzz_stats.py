@@ -160,7 +160,7 @@ def render_markdown(stats: dict) -> str:
         "",
         f"- **Updated (UTC):** `{stats.get('updated_utc', 'unknown')}`",
         f"- **Campaign Start (UTC):** `{stats.get('started_utc', 'unknown')}`",
-        f"- **Commit Verified:** `{stats.get('git_commit', 'unknown')}` (`v0.1.0`+)",
+        f"- **Commit Verified:** `{stats.get('git_commit', 'unknown')}` (`v0.2.0`)",
         f"- **Runner Platform:** `{stats.get('os', 'Linux')} {stats.get('arch', 'x86_64')}` (`bmc-fuzz.service`, `Nice=19`, `IOSchedulingClass=idle`)",
         f"- **Differential Oracle:** `{stats.get('core_oracle', 'Bitcoin Core v31.1')}`",
         f"- **Total Mutated Executions:** **{fmt_num(tot_execs)}** across **{tot_slices}** completed slices (**{tot_sec / 3600.0:.2f} fuzz-hours**)",

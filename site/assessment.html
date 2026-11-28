@@ -17,6 +17,7 @@
   <meta name="twitter:title" content="Full Technical Assessment — Bitcoin Machine Code (bmc) vs Bitcoin Core">
   <meta name="twitter:description" content="An honest engineering review: where bmc beats Core v31.1, where it trails, barriers to becoming a legitimate Bitcoin client, and a 4-phase roadmap.">
   <meta name="twitter:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="stylesheet" href="assets/style.css">
 </head>
 <body>
@@ -246,7 +247,7 @@
             <tr><td><strong>Peak RAM During IBD</strong></td><td>56.3 GB PSS (<code>mmap</code>) / 22.1 GB (<code>pread</code>)</td><td><strong>~9&ndash;10 GB</strong> (<code>dbcache=8192</code>)</td><td><span class="badge b-high">Core</span></td></tr>
             <tr><td><strong>Single-Core Sig Verify</strong></td><td>20.2 &micro;s ECDSA / 22.3 &micro;s BIP340</td><td>21.0 &micro;s ECDSA / 22.0 &micro;s BIP340</td><td><span class="badge b-info">Tie</span></td></tr>
             <tr><td><strong>Consensus Assurance</strong></td><td>MuHash-matched; dual-asm consensus; 0 human audits</td><td>De facto spec; 15+ yr battle-tested; <code>libbitcoinkernel</code></td><td><span class="badge b-crit">Core</span></td></tr>
-            <tr><td><strong>Fuzzing &amp; QA</strong></td><td>483 deterministic/diff tests + ASan/UBSan + <a href="fuzzing.html">7-target guard-paged/Core-diff fuzzing</a> (38.26B+ execs, 4.34B+ Core diff) + CI</td><td>Unit/functional + 24/7 OSS-Fuzz (billions of inputs)</td><td><span class="badge b-high">Core (years of OSS-Fuzz)</span></td></tr>
+            <tr><td><strong>Fuzzing &amp; QA</strong></td><td>483 deterministic/diff tests + ASan/UBSan + <a href="fuzzing.html">7-target guard-paged/Core-diff fuzzing</a> (69.68B+ execs, 8.42B+ Core diff) + CI</td><td>Unit/functional + 24/7 OSS-Fuzz (billions of inputs)</td><td><span class="badge b-high">Core (years of OSS-Fuzz)</span></td></tr>
             <tr><td><strong>Wallet &amp; Custody</strong></td><td>Watch-only + HWI hardware signer (PSBT) &amp; native Rust <code>bmc-gui</code>; hot wallet experimental (AES-CBC, young code)</td><td>Audited SQLite descriptor wallet + broad tooling</td><td><span class="badge b-crit">Core</span></td></tr>
             <tr><td><strong>Release &amp; Supply Chain</strong></td><td>Tagged <code>v0.2.0</code> 3-platform CI archives (Node + GUI) + SHA256SUMS; no Guix or GPG quorum yet</td><td>Guix reproducible builds, GPG quorum, CVE process</td><td><span class="badge b-crit">Core</span></td></tr>
           </tbody>
@@ -274,7 +275,7 @@
         <div class="card">
           <h3>3. Early-Stage Coverage-Guided Fuzzing Depth</h3>
           <p>
-            <code>v0.2.0</code> runs a 24/7 <a href="fuzzing.html">7-target guard-paged &amp; Core v31.1 differential fuzzing suite</a> (38.26B+ havoc mutations, 4.34B+ Core diff checks logged), but Bitcoin Core's P2P hardness relies on years of coverage-guided OSS-Fuzz / libFuzzer / <code>qa-assets</code> probing every parser, compact block, PSBT, BIP324 stream, and storage record.
+            <code>v0.2.0</code> runs a 24/7 <a href="fuzzing.html">7-target guard-paged &amp; Core v31.1 differential fuzzing suite</a> (69.68B+ havoc mutations, 8.42B+ Core diff checks logged), but Bitcoin Core's P2P hardness relies on years of coverage-guided OSS-Fuzz / libFuzzer / <code>qa-assets</code> probing every parser, compact block, PSBT, BIP324 stream, and storage record.
           </p>
         </div>
         <div class="card">

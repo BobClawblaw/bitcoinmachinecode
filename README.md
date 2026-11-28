@@ -2,14 +2,19 @@
 
 [![Bitcoin Machine Code](site/assets/social-card.png)](https://bobclawblaw.github.io/bitcoinmachinecode/)
 
-> **Documentation site:** https://bobclawblaw.github.io/bitcoinmachinecode/ &nbsp;|&nbsp; **Full Technical Assessment vs Core (2026-11-27):** [`docs/reports/PROJECT_ASSESSMENT_2026-11-27.md`](docs/reports/PROJECT_ASSESSMENT_2026-11-27.md) ([web edition](https://bobclawblaw.github.io/bitcoinmachinecode/assessment.html)) &nbsp;|&nbsp; **Latest Security Audit & Remediation Report:** [`docs/audits/REMEDIATION_REPORT_2026-11-27.md`](docs/audits/REMEDIATION_REPORT_2026-11-27.md) ([web edition](https://bobclawblaw.github.io/bitcoinmachinecode/security-audit.html))
+> **Release [`v0.2.0`](https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.2.0)** (Linux x86-64, macOS ARM64, Windows x86-64 + Native GUI) &nbsp;|&nbsp; **Docs:** https://bobclawblaw.github.io/bitcoinmachinecode/ &nbsp;|&nbsp; **Desktop GUI:** [screenshots & guide](https://bobclawblaw.github.io/bitcoinmachinecode/gui.html) &nbsp;|&nbsp; **Continuous Fuzzing (`69.68B+`):** [live ledger](https://bobclawblaw.github.io/bitcoinmachinecode/fuzzing.html) &nbsp;|&nbsp; **Technical Assessment:** [web edition](https://bobclawblaw.github.io/bitcoinmachinecode/assessment.html) &nbsp;|&nbsp; **2026-11-27 Security Audit:** [web edition](https://bobclawblaw.github.io/bitcoinmachinecode/security-audit.html)
 
 Bitcoin Machine Code (`bmc`) is a full validating Bitcoin node for Linux on
 x86-64 and macOS on Apple silicon (Darwin, arm64), written in hand-authored
 assembly (NASM for x86-64, AArch64 for Apple silicon) with a C orchestration
-layer shared by both. Both build from `main`. The same x86-64 code also runs
-natively on Windows through a Linux syscall emulation layer (`port/win/`,
-see [Windows](#windows-x86-64)).
+layer shared by both, plus a pure native cross-platform Rust desktop GUI
+(`bmc-gui`, `egui`/`eframe`, zero Electron/WebView) in [`gui/`](gui/). Both
+build from `main`. The same x86-64 code also runs natively on Windows through
+a Linux syscall emulation layer (`port/win/`, see [Windows](#windows-x86-64)).
+
+[![bmc-gui Native Desktop Wallet & Node Console](site/assets/gui-overview.png)](https://bobclawblaw.github.io/bitcoinmachinecode/gui.html)
+*Native cross-platform Rust desktop GUI (`bmc-gui`, ~4.8 MB stripped) — Watch-Only + Hardware Signer (PSBT/HWI), Coin Control, BIP21 QR codes, blockchain rescan presets, and `bmcbitcoind`-only RPC enforcement. [See all 6 screens &rarr;](https://bobclawblaw.github.io/bitcoinmachinecode/gui.html)*
+
 Every line of assembly and C in the tree is AI-authored. It downloads and
 verifies the chain from genesis (with Core's `assumevalid` default;
 `assumevalid=0` evaluates every script), maintains a chain-scale UTXO set that matches Bitcoin Core's
