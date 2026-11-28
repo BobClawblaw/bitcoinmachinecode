@@ -85,14 +85,34 @@ ifeq ($(UNAME_S),Darwin)
 	  bash ../port/osx/build_daemon.sh >/dev/null; \
 	fi
 else
-	@$(MAKE) -C ../asm --no-print-directory \
+  $(MAKE) -C ../asm --no-print-directory \
 	  bitcoin_tx.o bitcoin_hash.o sha256.o sha1.o ripemd160.o sha512.o \
 	  bitcoin_cons.o bitcoin_interp.o bitcoin_scriptcodec.o bitcoin_sighash.o \
+	  bitcoin_muhash.o chacha20_avx2.o bitcoin_cmpct.o bitcoin_p2p.o bitcoin_net.o \
+	  bitcoin_utxo_lsm.o utxo_lsm_mm.o bitcoin_utxo_store.o bitcoin_utxo.o \
 	  secp256k1_fe.o secp256k1_point.o secp256k1_glv_c.o secp256k1_point_ct.o \
-	  secp256k1_scalar.o secp256k1_scalar_c.o secp256k1_ecdsa.o \
+	  secp256k1_scalar.o secp256k1_scalar_c.o secp256k1_ecdsa.o secp256k1_schnorr.o \
 	  bitcoin_keys.o bitcoin_addr.o bitcoin_pubkey.o bitcoin_bip39.o \
-	  bitcoin_hmac.o bitcoin_bip32.o bech32.o bitcoin_utxo.o bitcoin_script.o
+	  bitcoin_hmac.o bitcoin_bip32.o bech32.o bitcoin_script.o
 endif
+
+# Shared Linux x86-64 object groups for BMC-GAUNTLET Phases 2-4
+BIP324_SRCS := $(OBJ_DIR)/crypto_bip324.c $(OBJ_DIR)/crypto_bip324_fs.c \
+               $(OBJ_DIR)/crypto_chacha20.c $(OBJ_DIR)/crypto_poly1305.c \
+               $(OBJ_DIR)/crypto_hkdf.c $(OBJ_DIR)/crypto_ellswift_ecdh.c \
+               $(OBJ_DIR)/crypto_ellswift.c $(OBJ_DIR)/crypto_ellswift_enc.c \
+               $(OBJ_DIR)/crypto_fe_sqrt.c
+SECP_OBJS   := $(OBJ_DIR)/secp256k1_fe.o $(OBJ_DIR)/secp256k1_point.o \
+               $(OBJ_DIR)/secp256k1_glv_c.o $(OBJ_DIR)/secp256k1_point_ct.o \
+               $(OBJ_DIR)/secp256k1_scalar.o $(OBJ_DIR)/secp256k1_scalar_c.o \
+               $(OBJ_DIR)/secp256k1_ecdsa.o
+ELL_SRCS    := $(OBJ_DIR)/crypto_ellswift_ecdh.c $(OBJ_DIR)/crypto_ellswift.c \
+               $(OBJ_DIR)/crypto_ellswift_enc.c $(OBJ_DIR)/crypto_fe_sqrt.c
+DESCR_SRCS  := $(OBJ_DIR)/descriptor.c $(OBJ_DIR)/psbt_update.c $(OBJ_DIR)/miniscript.c $(OBJ_DIR)/musig2.c
+P2P_OBJS    := $(OBJ_DIR)/bitcoin_p2p.o $(OBJ_DIR)/bitcoin_net.o $(OBJ_DIR)/bitcoin_cmpct.o \
+               $(OBJ_DIR)/bitcoin_tx.o $(OBJ_DIR)/bitcoin_hash.o $(OBJ_DIR)/sha256.o
+UTXOLSM_OBJS := $(OBJ_DIR)/bitcoin_utxo_lsm.o $(OBJ_DIR)/utxo_lsm_mm.o \
+                $(OBJ_DIR)/bitcoin_utxo_store.o $(OBJ_DIR)/bitcoin_utxo.o
 
 # Assembly guard-page + ABI register-poison fuzz targets (non-ASan driver + double-sided PROT_NONE pages)
 abi_poison.o: abi_poison.S
@@ -138,6 +158,29 @@ libfuzzer-diff: prep abi_poison.o
 	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer -I. -I$(CORE_SRC)/src -I$(CORE_BUILD)/src \
 	  -o lf_script_diff_inproc fuzz_script_diff_inproc.cpp abi_poison.o $(INTERP_OBJS) $(CORE_LIBS) $(LDFLAGS_EXTRA)
 
+# BMC-GAUNTLET Phases 2, 3 & 4 (Linux x86-64: 11 new coverage-guided libFuzzer + Core v31.1 diff + ctgrind)
+gauntlet: prep abi_poison.o libfuzzer libfuzzer-diff coverage-bins ctgrind_secp256k1
+	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer -I. -I$(CORE_SRC)/src -I$(CORE_BUILD)/src \
+	  -o lf_tx_diff_core fuzz_tx_diff_core.cpp abi_poison.o $(OBJ_DIR)/bitcoin_tx.o $(OBJ_DIR)/bitcoin_cmpct.o $(OBJ_DIR)/bitcoin_hash.o $(OBJ_DIR)/sha256.o $(CORE_LIBS) $(LDFLAGS_EXTRA)
+	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer -I. -I$(CORE_SRC)/src -I$(CORE_BUILD)/src \
+	  -o lf_muhash_diff fuzz_muhash_diff.cpp abi_poison.o $(OBJ_DIR)/bitcoin_muhash.o $(OBJ_DIR)/chacha20_avx2.o $(OBJ_DIR)/sha256.o $(CORE_LIBS) $(LDFLAGS_EXTRA)
+	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer -I. -I../asm -I$(CORE_SRC)/src/secp256k1/include \
+	  -o lf_secp256k1_diff fuzz_secp256k1_diff.cpp abi_poison.o $(ELL_SRCS) $(SECP_OBJS) $(OBJ_DIR)/sha256.o $(CORE_BUILD)/src/secp256k1/lib/libsecp256k1.a $(LDFLAGS_EXTRA)
+	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer,address,undefined -I. -I../asm -I$(CORE_SRC)/src -I$(CORE_BUILD)/src -I$(CORE_SRC)/src/secp256k1/include \
+	  -o lf_bip324_diff fuzz_bip324_diff.cpp $(BIP324_SRCS) $(SECP_OBJS) $(OBJ_DIR)/sha256.o $(OBJ_DIR)/chacha20_avx2.o $(CORE_LIBS) $(LDFLAGS_EXTRA)
+	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer -I. -I$(CORE_SRC)/src -I$(CORE_BUILD)/src \
+	  -o lf_bech32_diff fuzz_bech32_diff.cpp abi_poison.o $(OBJ_DIR)/bech32.o $(OBJ_DIR)/sha256.o $(CORE_LIBS) $(LDFLAGS_EXTRA)
+	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer,address,undefined -I. -I../asm -I$(CORE_SRC)/src -I$(CORE_BUILD)/src \
+	  -o lf_blockfilter_diff fuzz_blockfilter_diff.cpp $(OBJ_DIR)/block_filter.c $(OBJ_DIR)/bitcoin_hash.o $(OBJ_DIR)/sha256.o $(CORE_LIBS) $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer -o lf_p2p_cmpct_asm fuzz_p2p_cmpct_asm.c abi_poison.o $(P2P_OBJS) $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer,address,undefined -o lf_cluster_mempool fuzz_cluster_mempool.c $(OBJ_DIR)/mempool_cluster.c $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer,address,undefined -I../asm/daemon -o lf_psbt_descriptor fuzz_psbt_descriptor.c $(DESCR_SRCS) $(WALLET_OBJS) $(OBJ_DIR)/secp256k1_schnorr.o $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer,address,undefined -o lf_wallet_coinsel fuzz_wallet_coinsel.c $(OBJ_DIR)/wallet_bnb.c $(OBJ_DIR)/wallet_coinsel.c $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer -o lf_utxo_lsm_chaos fuzz_utxo_lsm_chaos.c $(UTXOLSM_OBJS) $(LDFLAGS_EXTRA)
+
+ctgrind_secp256k1: prep ctgrind_secp256k1.c
+	$(CC) $(NOPIE) -O1 -g -Wall -Wextra -o $@ ctgrind_secp256k1.c $(SECP_OBJS) $(LDFLAGS_EXTRA)
+
 # Source-based LLVM coverage binaries for C boundary targets (llvm-cov report/export)
 coverage-bins: prep
 	clang $(NOPIE) $(BASE_CFLAGS) -fprofile-instr-generate -fcoverage-mapping \
@@ -146,6 +189,12 @@ coverage-bins: prep
 	  -o cov_wallet_addr fuzz_wallet_addr.c fuzz_main_standalone.c $(WALLET_OBJS) $(LDFLAGS_EXTRA)
 	clang $(NOPIE) $(BASE_CFLAGS) -fprofile-instr-generate -fcoverage-mapping \
 	  -o cov_rpc_json fuzz_rpc_json.c fuzz_main_standalone.c ../asm/rpc_json.c $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) -fprofile-instr-generate -fcoverage-mapping \
+	  -o cov_cluster_mempool fuzz_cluster_mempool.c fuzz_main_standalone.c ../asm/mempool_cluster.c $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) -fprofile-instr-generate -fcoverage-mapping -I../asm/daemon \
+	  -o cov_psbt_descriptor fuzz_psbt_descriptor.c fuzz_main_standalone.c $(DESCR_SRCS) $(WALLET_OBJS) $(OBJ_DIR)/secp256k1_schnorr.o $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) -fprofile-instr-generate -fcoverage-mapping \
+	  -o cov_wallet_coinsel fuzz_wallet_coinsel.c fuzz_main_standalone.c ../asm/wallet_bnb.c ../asm/wallet_coinsel.c $(LDFLAGS_EXTRA)
 
 seeds:
 	@python3 gen_seeds.py

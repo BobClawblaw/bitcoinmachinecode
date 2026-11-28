@@ -43,6 +43,7 @@ export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
 
 # Target tuples: logical_name:libfuzzer_bin:standalone_bin:live_corpus
 TARGET_SPECS=(
+  # Phase 1: Core assembly + C boundary + EvalScript Core v31.1 diff
   "fuzz_script_diff_inproc:lf_script_diff_inproc:fuzz_script_diff_inproc:corpus_live/script_diff"
   "fuzz_tx_asm:lf_tx_asm:fuzz_tx_asm:corpus_live/tx"
   "fuzz_script_asm:lf_script_asm:fuzz_script_asm:corpus_live/script"
@@ -50,6 +51,19 @@ TARGET_SPECS=(
   "fuzz_miniscript:lf_miniscript:fuzz_miniscript:corpus_live/miniscript"
   "fuzz_wallet_addr:lf_wallet_addr:fuzz_wallet_addr:corpus_live/wallet_addr"
   "fuzz_rpc_json:lf_rpc_json:fuzz_rpc_json:corpus_live/rpc_json"
+  # Phase 2: In-process Bitcoin Core v31.1 differential oracles
+  "fuzz_tx_diff_core:lf_tx_diff_core:NONE:corpus_live/tx_diff"
+  "fuzz_muhash_diff:lf_muhash_diff:NONE:corpus_live/muhash_diff"
+  "fuzz_secp256k1_diff:lf_secp256k1_diff:NONE:corpus_live/secp256k1_diff"
+  "fuzz_bip324_diff:lf_bip324_diff:NONE:corpus_live/bip324_diff"
+  "fuzz_bech32_diff:lf_bech32_diff:NONE:corpus_live/bech32_diff"
+  "fuzz_blockfilter_diff:lf_blockfilter_diff:NONE:corpus_live/blockfilter_diff"
+  # Phase 3: P2P/CompactBlock, Cluster Mempool, PSBT/Descriptor, Coin Selection & LSM Storage Chaos
+  "fuzz_p2p_cmpct_asm:lf_p2p_cmpct_asm:NONE:corpus_live/p2p_cmpct"
+  "fuzz_cluster_mempool:lf_cluster_mempool:NONE:corpus_live/cluster_mempool"
+  "fuzz_psbt_descriptor:lf_psbt_descriptor:NONE:corpus_live/psbt_descriptor"
+  "fuzz_wallet_coinsel:lf_wallet_coinsel:NONE:corpus_live/wallet_coinsel"
+  "fuzz_utxo_lsm_chaos:lf_utxo_lsm_chaos:NONE:corpus_live/utxo_lsm_chaos"
 )
 
 run_one_target() {
@@ -147,9 +161,16 @@ while true; do
   done
   wait || true
 
-  # Measure true LLVM C-boundary line/branch coverage on round 1 and every 5 rounds
+  # Measure true LLVM C-boundary line/branch coverage & run Valgrind ctgrind constant-time proof
   if [ "$round" -eq 1 ] || [ $((round % 5)) -eq 0 ]; then
     flock "$LOCK_FILE" python3 "$HERE/measure_coverage.py" --stats "$STATS_FILE" 2>&1 | tee -a "$LOG_FILE" || true
+    if [ -x "./ctgrind_secp256k1" ] && command -v valgrind >/dev/null 2>&1; then
+      if valgrind --quiet --error-exitcode=42 ./ctgrind_secp256k1 2>&1 | tee -a "$LOG_FILE"; then
+        flock "$LOCK_FILE" python3 "$HERE/record_fuzz_stats.py" --stats "$STATS_FILE" --record-ctgrind PASS >/dev/null 2>&1 || true
+      else
+        flock "$LOCK_FILE" python3 "$HERE/record_fuzz_stats.py" --stats "$STATS_FILE" --record-ctgrind FAIL >/dev/null 2>&1 || true
+      fi
+    fi
   fi
 
   if [ "$MAX_ROUNDS" -gt 0 ] && [ "$round" -ge "$MAX_ROUNDS" ]; then

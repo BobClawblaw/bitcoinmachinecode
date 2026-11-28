@@ -8,6 +8,7 @@ fuzz_rpc_json
 fuzz_script_diff_inproc
 lf_*
 cov_*
+ctgrind_secp256k1
 *.o
 *.profraw
 *.profdata

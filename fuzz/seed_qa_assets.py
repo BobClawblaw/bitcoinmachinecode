@@ -16,12 +16,23 @@ import struct
 
 DEFAULT_MAP = {
     "tx": ["transaction", "tx_in", "tx_out"],
+    "tx_diff": ["transaction", "tx_in", "tx_out"],
     "cons": ["block", "block_header"],
     "script": ["script", "script_flags"],
     "script_diff": ["script", "script_flags"],
     "miniscript": ["miniscript_string", "descriptor_parse"],
     "wallet_addr": ["bech32", "parse_hd_keypath"],
     "rpc_json": ["parse_univalue"],
+    "muhash_diff": ["muhash"],
+    "secp256k1_diff": ["bip324_cipher_roundtrip", "script"],
+    "bip324_diff": ["bip324_cipher_roundtrip"],
+    "bech32_diff": ["bech32"],
+    "blockfilter_diff": ["muhash", "block"],
+    "p2p_cmpct": ["p2p_transport_serialization", "block", "block_header"],
+    "cluster_mempool": ["coinselection", "muhash"],
+    "psbt_descriptor": ["psbt", "descriptor_parse"],
+    "wallet_coinsel": ["coinselection"],
+    "utxo_lsm_chaos": ["muhash"],
 }
 
 
@@ -51,12 +62,23 @@ def main() -> int:
     # Map bmc pinned corpus dirs
     bmc_src_map = {
         "tx": "tx",
+        "tx_diff": "tx",
         "cons": "cons",
         "script": "script",
         "script_diff": "script",
         "miniscript": "miniscript",
         "wallet_addr": "wallet_addr",
         "rpc_json": "rpc_json",
+        "muhash_diff": "tx",
+        "secp256k1_diff": "tx",
+        "bip324_diff": "tx",
+        "bech32_diff": "wallet_addr",
+        "blockfilter_diff": "cons",
+        "p2p_cmpct": "cons",
+        "cluster_mempool": "tx",
+        "psbt_descriptor": "miniscript",
+        "wallet_coinsel": "tx",
+        "utxo_lsm_chaos": "tx",
     }
 
     for target, qa_dirs in DEFAULT_MAP.items():

@@ -16,6 +16,9 @@ COV_TARGETS = [
     ("fuzz_miniscript", "cov_miniscript", "corpus_live/miniscript", ["miniscript.c"]),
     ("fuzz_wallet_addr", "cov_wallet_addr", "corpus_live/wallet_addr", ["wallet_core.c", "bip32_ckdpub.c"]),
     ("fuzz_rpc_json", "cov_rpc_json", "corpus_live/rpc_json", ["rpc_json.c"]),
+    ("fuzz_cluster_mempool", "cov_cluster_mempool", "corpus_live/cluster_mempool", ["mempool_cluster.c"]),
+    ("fuzz_psbt_descriptor", "cov_psbt_descriptor", "corpus_live/psbt_descriptor", ["descriptor.c", "psbt_update.c"]),
+    ("fuzz_wallet_coinsel", "cov_wallet_coinsel", "corpus_live/wallet_coinsel", ["wallet_bnb.c", "wallet_coinsel.c"]),
 ]
 
 

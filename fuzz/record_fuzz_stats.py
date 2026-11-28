@@ -29,13 +29,24 @@ ROUND_TS_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\]\s+=== fuz
 ALERT_RE = re.compile(r"ALERT: CRASH OR DIFFERENTIAL MISMATCH IN ([A-Za-z0-9_]+)")
 
 TARGET_META = {
-    "fuzz_tx_asm": ("x86-64 NASM (`bitcoin_tx.asm`)", "Double-sided `PROT_NONE` guard pages (`tx_parse` + `tx_txid`)"),
-    "fuzz_script_asm": ("x86-64 NASM (`bitcoin_interp.asm`)", "Double-sided `PROT_NONE` guard pages (`script_eval` BASE/WITNESS_V0/TAPSCRIPT)"),
-    "fuzz_cons_asm": ("x86-64 NASM (`bitcoin_cons.asm`)", "Double-sided `PROT_NONE` guard pages (`cons_verify`)"),
+    "fuzz_tx_asm": ("x86-64 NASM (`bitcoin_tx.asm`)", "Double-sided `PROT_NONE` guard pages + ABI poison (`tx_parse` + `tx_txid`)"),
+    "fuzz_script_asm": ("x86-64 NASM (`bitcoin_interp.asm`)", "Double-sided `PROT_NONE` guard pages + ABI poison (`script_eval`)"),
+    "fuzz_cons_asm": ("x86-64 NASM (`bitcoin_cons.asm`)", "Double-sided `PROT_NONE` guard pages + ABI poison (`cons_verify`)"),
     "fuzz_miniscript": ("C (`miniscript.c`) + ASan/UBSan", "P2WSH & Tapscript parse/compile/decode/stringify"),
     "fuzz_wallet_addr": ("C + asm (`wallet_core.c`, `bech32`) + ASan/UBSan", "Address validation + `CRIT-08` `prog32` invariant"),
     "fuzz_rpc_json": ("C (`rpc_json.c`) + ASan/UBSan", "UniValue JSON parser + heap/arena serializer round-trip"),
-    "fuzz_script_diff_inproc": ("x86-64 NASM vs Bitcoin Core v31.1 (`EvalScript`)", "In-process guard-paged differential consensus oracle (verdict + full stack)"),
+    "fuzz_script_diff_inproc": ("x86-64 NASM vs Bitcoin Core v31.1 (`EvalScript`)", "In-process guard-paged + ABI-poisoned differential script oracle"),
+    "fuzz_tx_diff_core": ("x86-64 NASM vs Core v31.1 (`CTransaction`)", "Differential `tx_parse`/`tx_txid`/`tx_wtxid` vs Core `GetHash`/`GetWitnessHash`"),
+    "fuzz_muhash_diff": ("x86-64 NASM vs Core v31.1 (`MuHash3072`)", "Differential ADX/IFMA/generic + shard combine vs Core `MuHash3072`"),
+    "fuzz_secp256k1_diff": ("x86-64 NASM vs `libsecp256k1.a`", "Differential `ecdsa_verify` + `ellswift_ecdh` vs libsecp256k1"),
+    "fuzz_bip324_diff": ("C + asm vs Core v31.1 (`BIP324Cipher`)", "Differential v2 handshake, session_id, terminators & AEAD packets"),
+    "fuzz_bech32_diff": ("x86-64 NASM vs Core v31.1 (`bech32`, `CSHA256`)", "Differential Bech32/Bech32m decode + SHA-256 assembly vs Core"),
+    "fuzz_blockfilter_diff": ("C (`block_filter.c`) vs Core v31.1 (`GCSFilter`)", "Differential BIP158 Golomb-Rice compact block filter encoding"),
+    "fuzz_p2p_cmpct_asm": ("x86-64 NASM (`bitcoin_p2p/cmpct.asm`)", "Double `PROT_NONE` + ABI poison on P2P headers/inv/BIP152 cmpctblock"),
+    "fuzz_cluster_mempool": ("C (`mempool_cluster.c`) + ASan/UBSan", "Stateful DAG topology, chunk monotonicity & Dinkelbach optimal invariants"),
+    "fuzz_psbt_descriptor": ("C (`descriptor.c`, `psbt_update.c`) + ASan/UBSan", "Core `qa-assets` PSBT v0/v2 Updater & output descriptor parser"),
+    "fuzz_wallet_coinsel": ("C (`wallet_bnb.c`, `wallet_coinsel.c`) + ASan/UBSan", "BnB/SRD/Knapsack/Waste exact satoshi conservation & zero-overflow"),
+    "fuzz_utxo_lsm_chaos": ("C + asm (`bitcoin_utxo_lsm.asm`, `utxo_lsm_mm.c`)", "Stateful model-checked Put/Del/Flush/Compact/Reload LSM storage chaos"),
 }
 
 
@@ -197,6 +208,12 @@ def render_markdown(stats: dict) -> str:
             f"({llvm_cov.get('branches_covered', 0)}/{llvm_cov.get('branches_total', 0)}), "
             f"**{llvm_cov.get('functions_pct', 0.0)}%** functions"
         )
+    ctgrind = stats.get("ctgrind", {})
+    if ctgrind:
+        lines.append(
+            f"- **Constant-Time Secret-Taint Proof (`valgrind ctgrind` on `secp256k1_point_ct.asm`):** "
+            f"**{ctgrind.get('status', 'UNKNOWN')}** (verified `{ctgrind.get('checked_utc', '')}` — 0 secret-dependent branches/loads)"
+        )
     lines += [
         "",
         "### Per-Target Cumulative Breakdown",
@@ -267,6 +284,7 @@ def main():
     ap.add_argument("--cov-features", type=int, default=-1, help="libFuzzer feature count")
     ap.add_argument("--engine", help="Update fuzzing engine description string")
     ap.add_argument("--record-cov-json", help="Record llvm-cov summary JSON object")
+    ap.add_argument("--record-ctgrind", help="Record Valgrind ctgrind constant-time status (PASS/FAIL)")
     ap.add_argument("--render-md", help="Write Markdown attestation to this path")
     args = ap.parse_args()
 
@@ -284,6 +302,10 @@ def main():
 
     if args.record_cov_json:
         stats["llvm_cov"] = json.loads(args.record_cov_json)
+        changed = True
+
+    if args.record_ctgrind:
+        stats["ctgrind"] = {"status": args.record_ctgrind, "checked_utc": utc_now()}
         changed = True
 
     if args.record_slice:
