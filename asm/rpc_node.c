@@ -4028,8 +4028,8 @@ static int cmd_bmcgetmempooljournal(const rj_val* params, rj_val** res, long* ec
     if (params && params->typ == RJ_ARR && params->nitems >= 1 && params->items[0]->typ == RJ_STR){
         const char* hx = params->items[0]->str;
         if (strlen(hx) != 64){
-            static char eb[96];
-            snprintf(eb, sizeof eb, "txid must be of length 64 (not %zu, for '%s')", strlen(hx), hx);
+            static char eb[160];
+            snprintf(eb, sizeof eb, "txid must be of length 64 (not %zu, for '%.64s')", strlen(hx), hx);
             *ec = -8; *em = eb; return 0;
         }
         unsigned char wire[32];

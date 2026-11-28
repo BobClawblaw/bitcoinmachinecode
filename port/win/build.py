@@ -415,7 +415,7 @@ def build_winsys():
 
 
 # ---------------------------------------------------------------- bmc
-BMC_CFLAGS = ['-Wall', '-Werror', '-DBMC_WIN=1',
+BMC_CFLAGS = ['-Wall', '-Werror', '-Wno-unknown-warning-option', '-DBMC_WIN=1',
               # clang-only diagnostics the gcc gate (asm/Makefile) does not have
               '-Wno-unused-but-set-global', '-Wno-unused-but-set-variable',
               '-Wno-tautological-overlap-compare', '-Wno-uninitialized-const-pointer']
