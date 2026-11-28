@@ -301,13 +301,23 @@ static int cmd_getnewaddr(const char* method, const rj_val* params, const rpc_wa
         if (t < 0){ snprintf(msg, sizeof msg, "Unknown address type '%s'", tname); *ec = -5; *em = msg; return 0; }
         if (!(rpc_wops_active_types() & (1 << t))){ snprintf(msg, sizeof msg, "Error: No %s addresses available for this wallet", tname); *ec = -4; *em = msg; return 0; }
     }
-    unsigned idx[5]; rpc_wops_type_path(t, 0, is_change, idx);
+    unsigned key_i = rpc_wops_next_addr_index(t, is_change);
+    unsigned idx[5]; rpc_wops_type_path(t, key_i, is_change, idx);
     unsigned char k[32], c[32], pub[33], spk[34], h20[20]; unsigned long sl;
     if (bip32_derive_path(k, c, w->seed, 64, idx, 5) != 1) return 0;
     scalar_to_pubkey(pub, k);
     if (!rpc_wops_type_spk(t, pub, spk, &sl, h20)) return 0;
     char addr[96]; addr[0] = 0;
     if (wallet_script_to_address(addr, sizeof addr, spk, (long)sl) <= 0 || !addr[0]) return 0;
+    /* Persist optional label argument on getnewaddress("label", ...) */
+    if (!is_change && params && params->typ == RJ_ARR && params->nitems >= 1 &&
+        params->items[0]->typ == RJ_STR && params->items[0]->str[0]){
+        rj_val* lp = rj_arr(); rj_arr_push(lp, rj_str(addr)); rj_arr_push(lp, rj_str(params->items[0]->str));
+        rj_val* lr = NULL; long lec = 0; const char* lem = NULL;
+        rpc_wops_dispatch("setlabel", lp, w, &lr, &lec, &lem);
+        if (lr) rj_free(lr);
+        rj_free(lp);
+    }
     *result = rj_str(addr);
     return 1;
 }
@@ -2527,7 +2537,7 @@ static int cmd_signrawtransactionwithkey(const rj_val* params, long* ec, const c
      * active output type (4 types x 2 chains x SRWW_WINDOW); the old cap of
      * 64 silently dropped the 49'/86' keys. Static: the RPC thread's stack
      * is small (see project_tls_thread_stacks). */
-    #define SRW_MAX_KEYS 512
+    #define SRW_MAX_KEYS 1024
     int nk=(int)pk->nitems; if (nk>SRW_MAX_KEYS) nk=SRW_MAX_KEYS;
     static unsigned char kpriv[SRW_MAX_KEYS][32]; static unsigned char kpub[SRW_MAX_KEYS][33]; static unsigned char kh[SRW_MAX_KEYS][20]; static int ncomp[SRW_MAX_KEYS]; int nkeys=0;
     for (int i=0;i<(int)pk->nitems && nkeys<SRW_MAX_KEYS;i++){
@@ -3157,14 +3167,28 @@ static int cmd_getwalletinfo(const rpc_wallet* w, rj_val** result){
  * spendable, so it lands in `trusted`; the rest are zero because this node
  * tracks no wallet mempool -- stated, not guessed. */
 static int cmd_getbalances(const rpc_wallet* w, rj_val** result){
-    unsigned long long bal = 0;
-    if (w) for (unsigned long i = 0; i < w->utxo_n; i++) bal += w->utxo_val[i];
+    unsigned long long trusted = 0, immature = 0, pending = 0;
+    rpc_wops_coin* coins = (rpc_wops_coin*)malloc(WOP_COIN_CAP * sizeof *coins);
+    int n = coins ? rpc_wops_wallet_coins(w ? w->seed : NULL, coins, WOP_COIN_CAP) : -1;
+    if (n >= 0){
+        long tip = rpc_chain_tip_height();
+        for (int i = 0; i < n; i++){
+            if (wallet_coin_mature(&coins[i], tip)) trusted += coins[i].value;
+            else immature += coins[i].value;
+        }
+        pending = rpc_wops_mempool_pending(w);
+    } else if (w) {
+        for (unsigned long i = 0; i < w->utxo_n; i++) trusted += w->utxo_val[i];
+    }
+    free(coins);
     rj_val* o = rj_obj();
     rj_val* mine = rj_obj();
-    { char am[32]; rpc_amounts((long long)bal, am, sizeof am);
+    { char am[32]; rpc_amounts((long long)trusted, am, sizeof am);
       rj_obj_set(mine, "trusted", rj_numf("%s", am)); }
-    rj_obj_set(mine, "untrusted_pending", rj_numf("%.8f", 0.0));
-    rj_obj_set(mine, "immature", rj_numf("%.8f", 0.0));
+    { char am[32]; rpc_amounts((long long)pending, am, sizeof am);
+      rj_obj_set(mine, "untrusted_pending", rj_numf("%s", am)); }
+    { char am[32]; rpc_amounts((long long)immature, am, sizeof am);
+      rj_obj_set(mine, "immature", rj_numf("%s", am)); }
     rj_obj_set(mine, "nonmempool", rj_numf("%.8f", 0.0));
     rj_obj_set(o, "mine", mine);
     wsl_add_lastprocessedblock(o);
@@ -3188,7 +3212,7 @@ static int cmd_getbalances(const rpc_wallet* w, rj_val** result){
  * An input funded beyond that window is NOT silently skipped -- it lands in
  * the `errors` array with complete:false, which is Core's own shape for an
  * input it could not sign. */
-#define SRWW_WINDOW 20
+#define SRWW_WINDOW 100
 
 static void srww_wif(char out[64], const unsigned char priv[32]){
     unsigned char pay[34];
@@ -3209,9 +3233,9 @@ static int cmd_signrawtransactionwithwallet(const rj_val* params, const rpc_wall
      * sighash type; they shift by one here. */
     rj_val* keys = rj_arr();
     { int mask = rpc_wops_active_types();
-      for (int t = 0; t < 4; t++){
-        if (!(mask & (1 << t))) continue;
-        for (unsigned i = 0; i < SRWW_WINDOW; i++){
+      for (unsigned i = 0; i < SRWW_WINDOW; i++){
+        for (int t = 0; t < 4; t++){
+            if (!(mask & (1 << t))) continue;
             for (int chain = 0; chain <= 1; chain++){
                 unsigned idx[5]; rpc_wops_type_path(t, i, chain, idx);
                 unsigned char k[32], c[32]; char wif[64];
@@ -4644,12 +4668,16 @@ static int wallet_musig_keyfn(void* vctx, const unsigned char pub33[33], unsigne
 }
 int rpc_cmd_walletprocesspsbt(const rj_val* params, const rpc_wallet* w,
                               long* ec, const char** em, rj_val** result){
+    extern int rpc_wops_watchonly(void);
+    extern int rpc_signer_configured(void) __attribute__((weak));
+    extern int rpc_signer_signtx(const char*, const char*, char**, long*, const char**) __attribute__((weak));
     const char* b64 = rpc_param_str(params, 0, ec, em); if (!b64) return 0;
     int sign = 1, finalize = 1;
     if (params->nitems >= 2 && params->items[1]->typ == RJ_BOOL) sign = params->items[1]->str[0]=='1';
     const char* sht = (params->nitems >= 3 && params->items[2]->typ == RJ_STR) ? params->items[2]->str : NULL;
     if (params->nitems >= 5 && params->items[4]->typ == RJ_BOOL) finalize = params->items[4]->str[0]=='1';
-    if (!w || !w->seed){ *ec = RPC_NO_WALLET_CODE; *em = RPC_NO_WALLET_MSG; return 0; }
+    int watch = rpc_wops_watchonly() && (!w || !w->seed);
+    if (!watch && (!w || !w->seed)){ *ec = RPC_NO_WALLET_CODE; *em = RPC_NO_WALLET_MSG; return 0; }
     /* ==== Updater from the wallet's own descriptors (listdescriptors): scripts, origins, taproot fields ==== */
     static dpp_desc_t* g_wupd_dv; static int g_wupd_nd; g_wupd_nd = 0;
     { rj_val* ld = NULL; long e2 = 0; const char* m2 = NULL; rj_val* np = rj_arr();
@@ -4668,6 +4696,59 @@ int rpc_cmd_walletprocesspsbt(const rj_val* params, const rpc_wallet* w,
       }
       if (ld) rj_free(ld);
       rj_free(np); }
+    if (watch){
+        /* Watch-only wallet: run descriptor Updater pass (fills witness_utxo,
+         * bip32_derivation, tap_bip32_derivation, redeem_script). */
+        rj_val* upd = NULL;
+        if (!psbt_process(b64, 0, sht, 0, wallet_psbt_signer, (void*)w, wallet_musig_keyfn, g_wupd_dv, g_wupd_nd, ec, em, &upd))
+            return 0;
+        if (!sign){
+            *result = upd;
+            return 1;
+        }
+        /* sign=true on watch-only: delegate signing to configured HWI signer (-signer=<cmd>). */
+        if (!(&rpc_signer_configured) || !rpc_signer_configured || !rpc_signer_configured() ||
+            !(&rpc_signer_signtx) || !rpc_signer_signtx){
+            rj_free(upd);
+            *ec = -4;
+            *em = "Error: Private keys are disabled for this wallet (pass sign=false to export PSBT or configure -signer=<cmd>)";
+            return 0;
+        }
+        rj_val* up_psbt = rj_obj_get(upd, "psbt");
+        const char* to_sign = (up_psbt && up_psbt->typ == RJ_STR && up_psbt->str) ? up_psbt->str : b64;
+        char* signed_b64 = NULL;
+        if (!rpc_signer_signtx(NULL, to_sign, &signed_b64, ec, em)){
+            rj_free(upd);
+            return 0;
+        }
+        rj_free(upd);
+        if (finalize){
+            rj_val* fp = rj_arr(); rj_arr_push(fp, rj_str(signed_b64));
+            rj_val* fr = NULL; long fec = 0; const char* fem = NULL;
+            int frc = cmd_finalizepsbt(fp, &fec, &fem, &fr);
+            rj_free(fp);
+            if (frc == 1 && fr){
+                rj_val* comp = rj_obj_get(fr, "complete");
+                rj_val* fhex = rj_obj_get(fr, "hex");
+                rj_val* fpsbt = rj_obj_get(fr, "psbt");
+                rj_val* o = rj_obj();
+                rj_obj_set(o, "psbt", rj_str((fpsbt && fpsbt->typ == RJ_STR && fpsbt->str) ? fpsbt->str : signed_b64));
+                rj_obj_set(o, "complete", rj_bool(comp && comp->str && comp->str[0] == '1'));
+                if (fhex && fhex->typ == RJ_STR && fhex->str) rj_obj_set(o, "hex", rj_str(fhex->str));
+                rj_free(fr);
+                free(signed_b64);
+                *result = o;
+                return 1;
+            }
+            if (fr) rj_free(fr);
+        }
+        rj_val* o = rj_obj();
+        rj_obj_set(o, "psbt", rj_str(signed_b64));
+        rj_obj_set(o, "complete", rj_bool(0));
+        free(signed_b64);
+        *result = o;
+        return 1;
+    }
     int rc = psbt_process(b64, sign, sht, finalize, wallet_psbt_signer, (void*)w, wallet_musig_keyfn, g_wupd_dv, g_wupd_nd, ec, em, result);
     return rc;
 }
@@ -5345,7 +5426,9 @@ int rpc_dispatch(const char* method, const rj_val* params,
             extern int rpc_wops_watch_newaddress(char*, long, long*, const char**);
             if (rpc_wops_watchonly()){
                 char a[128];
-                int r = rpc_wops_watch_newaddress(a, sizeof a, err_code, err_msg);
+                int r = !strcmp(method, "getrawchangeaddress")
+                      ? rpc_wops_watch_changeaddress(a, sizeof a, err_code, err_msg)
+                      : rpc_wops_watch_newaddress(a, sizeof a, err_code, err_msg);
                 if (r != 1) return 0;
                 *result = rj_str(a);
                 return 1;

@@ -14,4 +14,9 @@ int  rpc_signer_configured(void);
 int rpc_signer_enumerate(rj_val** res, long* ec, const char** em);
 int rpc_signer_display(const char* fingerprint, const char* desc,
                        rj_val** res, long* ec, const char** em);
+/* Ask the configured external signer (HWI) to sign a base64 PSBT via
+ * `<signer> [--fingerprint <fp>] signtx '<psbt>'`. On success returns 1 and
+ * writes a heap-allocated base64 PSBT to *signed_psbt_out (caller frees). */
+int rpc_signer_signtx(const char* fingerprint, const char* psbt_b64,
+                      char** signed_psbt_out, long* ec, const char** em);
 #endif

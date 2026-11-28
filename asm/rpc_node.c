@@ -1100,6 +1100,24 @@ static unsigned long mp_slot_count(void* mp){
     return (unsigned long)mask + 1;
 }
 
+long rpc_node_mempool_foreach(void (*cb)(const unsigned char txid_wire[32],
+                                         const unsigned char* tx, unsigned long len,
+                                         void* ctx), void* ctx){
+    if (!g_mph.mp || !cb) return -1;
+    mpl();
+    unsigned long slots = mp_slot_count(g_mph.mp);
+    long visited = 0;
+    for (unsigned long i = 0; i < slots; i++){
+        mp_ent e;
+        if (mp_slot(g_mph.mp, i, &e) == 1 && e.tx && e.len > 0){
+            cb(e.txid, e.tx, e.len, ctx);
+            visited++;
+        }
+    }
+    mpu();
+    return visited;
+}
+
 /* BIP141 vsize of a raw tx: weight = base*3 + total, vsize = ceil(weight/4).
  * base is computed by walking the serialization (a local parser instead of
  * linking strip_witness/bitcoin_segwit.c into every rpc_node.o consumer). On

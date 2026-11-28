@@ -90,6 +90,9 @@ int  rpc_wops_active_types(void);            /* bitmask; bit WOT_BECH32 always s
 int  rpc_wops_activate_type(int t);          /* 1 newly active, 0 already active, -1 error */
 void rpc_wops_set_active_types_for_test(int mask);
 void rpc_wops_type_path(int t, unsigned i, int chain, unsigned idx[5]);
+unsigned rpc_wops_next_addr_index(int t, int is_change);
+unsigned rpc_wops_peek_addr_index(int t, int is_change);
+int rpc_wops_watch_changeaddress(char* out, long cap, long* ec, const char** em);
 int  rpc_wops_type_spk(int t, const unsigned char pub[33], unsigned char spk[34], unsigned long* spklen, unsigned char h20[20]);
 const char* rpc_wops_type_name(int t);
 int  rpc_wops_type_from_name(const char* s);
@@ -99,6 +102,9 @@ int  rpc_wops_own_coin_spk(const void* wseed, const unsigned char txid_wire[32],
                            unsigned char redeem[22], unsigned long* redeemlen);
 
 int rpc_wops_wallet_coins(const void* wallet_seed, rpc_wops_coin* out, int cap);
+/* Unconfirmed incoming balance (satoshis) currently in the shared mempool
+ * paying this wallet's keys (excluding outputs already spent in mempool). */
+unsigned long long rpc_wops_mempool_pending(const rpc_wallet* w);
 
 /* getaddressinfo's ismine/iswatchonly/ischange/pubkey, checked against the
  * real wallet key window (the same one listunspent/rescan search) rather

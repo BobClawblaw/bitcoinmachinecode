@@ -92,12 +92,36 @@ long wscan_run(long from, long to,
  * or -1 when there is no usable file. */
 long wscan_read(const char* path, wscan_rec* out, long cap, long* tip_out);
 
+/* Extended reader (format 5+): also returns the 32-byte block header hash of
+ * *tip_out in tip_hash_out (if non-NULL) and sets *have_hash_out = 1 when the
+ * file carries it (format 5+), 0 for legacy v2/v3/v4 files. */
+long wscan_read_ex(const char* path, wscan_rec* out, long cap, long* tip_out,
+                   unsigned char tip_hash_out[32], int* have_hash_out);
+
 /* Rewrite the whole record file from an array, with the same header-last
  * durability discipline wscan_run uses. Behind importprunedfunds and
  * removeprunedfunds, which edit the record set WITHOUT rescanning the chain.
  * Returns 0, or -1 with `err` filled; on failure `path` is not disturbed. */
 int wscan_write(const char* path, const wscan_rec* recs, long n, long tip,
                 char* err, unsigned long errcap);
+
+/* Extended writer: writes format 5 (BMCWSCN5) including tip_hash (32 bytes, or
+ * zeros if NULL) so future incremental catch-ups can detect chain reorgs. */
+int wscan_write_ex(const char* path, const wscan_rec* recs, long n, long tip,
+                   const unsigned char tip_hash[32],
+                   char* err, unsigned long errcap);
+
+/* Incremental tip-following & reorg-safe wallet catch-up:
+ * Given an existing walletscan.dat at `path`, advances from its recorded tip to
+ * `target_tip` (or rewinds across a detected chain reorg and replays forward),
+ * updating `path` atomically. Returns total record count on success, or -1 on
+ * error (leaving `path` untouched). Sets *changed_out = 1 if any block was
+ * scanned or rewound, 0 when already current. */
+long wscan_catchup(const char* path, long target_tip,
+                   const wscan_key* keys, int nkeys,
+                   long (*read_block)(long h, unsigned char* buf, long cap),
+                   unsigned char* blockbuf, long bufcap,
+                   int* changed_out, char* err, unsigned long errcap);
 
 /* The scriptPubKey forms this wallet recognises: P2WPKH, P2PKH, P2SH. Sets
  * *h to the 20-byte hash inside and returns 1, else 0. Exported so callers

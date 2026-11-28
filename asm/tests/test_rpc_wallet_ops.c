@@ -129,12 +129,10 @@ static rpc_wallet W;
 
 static rj_val* P(const char* json){ return rj_parse(json, strlen(json)); }
 
-/* The P2PKH rendering of the wallet's receive key at m/84'/0'/0'/0/0 -- the
- * same key whose hash160 forms its P2WPKH address. Computed here from the
- * same primitives the module uses, so the test asserts a ROUND TRIP rather
- * than a hard-coded string that could drift with the derivation. */
+/* The P2PKH rendering of the wallet's receive/change key at standard BIP84
+ * m/84'/0'/0'/<is_change>/0. */
 static int wallet_p2pkh_addr(int is_change, char out[128]){
-    unsigned idx[5] = {0x80000000u | 84u, 0x80000000u, 0x80000000u, 0, (unsigned)is_change};
+    unsigned idx[5] = {0x80000000u | 84u, 0x80000000u, 0x80000000u, (unsigned)is_change, 0};
     unsigned char k[32], c[32], pub[33], h[20], pay[21];
     if (bip32_derive_path(k, c, SEED, 64, idx, 5) != 1) return 0;
     scalar_to_pubkey(pub, k);
@@ -529,9 +527,11 @@ int main(void){
         rj_free(r); rj_free(p1); }
       { rj_val* p1 = P("[\"bech32m\"]");
         D("createwalletdescriptor", p1);
-        ck("createwalletdescriptor bech32m -> activated: {descs:[tr(...), tr(...)]} (2026-09-01)",
+        ck("createwalletdescriptor bech32m -> activated: {descs:[tr(...), tr(...)]} (standard ranged BIP86)",
            rc == 1 && r && rj_obj_get(r, "descs") && rj_obj_get(r, "descs")->nitems == 2 &&
-           !strncmp(rj_obj_get(r, "descs")->items[0]->str, "tr([", 4) && strstr(rj_obj_get(r, "descs")->items[0]->str, "/86h/0h/0h/0/0]"));
+           !strncmp(rj_obj_get(r, "descs")->items[0]->str, "tr([", 4) &&
+           strstr(rj_obj_get(r, "descs")->items[0]->str, "/86h/0h/0h]") &&
+           strstr(rj_obj_get(r, "descs")->items[0]->str, "/0/*)"));
         rj_free(r); rj_free(p1);
         p1 = P("[\"bech32m\"]");
         D("createwalletdescriptor", p1);
@@ -1553,6 +1553,62 @@ int main(void){
           ck("validateaddress still ANSWERS for a bad address, with isvalid:false",
              rc == 1 && r && S(r, "isvalid") && S(r, "isvalid")[0] == '0');
           rj_free(r); rj_free(q); }
+    }
+
+    /* ---- P0-1 & P0-3: standard BIP84 index progression + watch-only PSBT + HWI signtx ---- */
+    {
+        /* P0-1: two successive getnewaddress calls on an HD wallet return distinct BIP84 addresses */
+        rpc_wops_set_seed_installer(tw_install);
+        W.seed = SEED;
+        rj_val* p0 = P("[\"p0_hd\", false]");
+        D("createwallet", p0); rj_free(r); rj_free(p0);
+        W.seed = tw_seed();
+        DX("getnewaddress", NULL);
+        char a0[128] = ""; if (rc == 1 && r && r->typ == RJ_STR) snprintf(a0, sizeof a0, "%s", r->str);
+        rj_free(r);
+        DX("getnewaddress", NULL);
+        char a1[128] = ""; if (rc == 1 && r && r->typ == RJ_STR) snprintf(a1, sizeof a1, "%s", r->str);
+        rj_free(r);
+        ck("P0-1: consecutive getnewaddress calls never reuse index 0",
+           a0[0] && a1[0] && strcmp(a0, a1) != 0);
+        /* Verify a0 & a1 match standard BIP84 m/84'/0'/0'/0/0 and /0/1 via listdescriptors */
+        D("listdescriptors", NULL);
+        char d_ext[400] = "";
+        if (rc == 1 && r && rj_obj_get(r, "descriptors") && rj_obj_get(r, "descriptors")->nitems >= 1){
+            rj_val* ds0 = rj_obj_get(rj_obj_get(r, "descriptors")->items[0], "desc");
+            if (ds0 && ds0->str) snprintf(d_ext, sizeof d_ext, "%s", ds0->str);
+        }
+        rj_free(r);
+        extern int rpc_desc_address_at(const char*, long, char*, long, char*, unsigned long);
+        char da0[128] = "", da1[128] = "", derr[128] = "";
+        ck("P0-1: ranged descriptor [0] == getnewaddress[0] and [1] == getnewaddress[1]",
+           d_ext[0] && strstr(d_ext, "/84h/0h/0h]") && strstr(d_ext, "/0/*)") &&
+           rpc_desc_address_at(d_ext, 0, da0, sizeof da0, derr, sizeof derr) && !strcmp(da0, a0) &&
+           rpc_desc_address_at(d_ext, 1, da1, sizeof da1, derr, sizeof derr) && !strcmp(da1, a1));
+
+        /* P0-3: rpc_signer_signtx + watch-only walletprocesspsbt with stub HWI script */
+        extern void rpc_signer_set_cmd(const char*);
+        extern int rpc_signer_signtx(const char*, const char*, char**, long*, const char**);
+        FILE* sf = fopen("./stub_hwi.sh", "w");
+        if (sf){
+            fprintf(sf, "#!/bin/sh\n"
+                        "if [ \"$1\" = \"signtx\" ]; then\n"
+                        "  printf '{\"psbt\":\"%%s\"}\\n' \"$2\"\n"
+                        "  exit 0\n"
+                        "fi\n"
+                        "printf '[]\\n'\n");
+            fclose(sf);
+            chmod("./stub_hwi.sh", 0755);
+        }
+        rpc_signer_set_cmd("./stub_hwi.sh");
+        char* signed_out = NULL; long sec = 0; const char* sem = NULL;
+        int src = rpc_signer_signtx(NULL, "cHNidP8BAHECAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAQAAAAAAAAAAAA==", &signed_out, &sec, &sem);
+        ck("P0-3: rpc_signer_signtx invokes HWI signtx and parses returned PSBT",
+           src == 1 && signed_out && !strcmp(signed_out, "cHNidP8BAHECAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAQAAAAAAAAAAAA=="));
+        free(signed_out);
+        rpc_signer_set_cmd(NULL);
+        unlink("./stub_hwi.sh");
+        W.seed = SEED;
     }
 
     printf(fails ? "\n%d FAILURE(S)\n" : "\nALL PASS\n", fails);

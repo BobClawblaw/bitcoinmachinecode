@@ -315,6 +315,34 @@ int main(void){
       ck("a short file reads as absent, not as a partial scan",
          wscan_read("torn.dat", r, 4, &t) == 0 && t == -1); }
 
+    /* ---- P0-2: incremental tip-following catch-up + reorg rewind ---- */
+    { char ce[256]; int chg = 0;
+      long n0 = wscan_run(0, 2, KEYS, nk, fixture_read_block, blockbuf, sizeof blockbuf,
+                          "catchup.dat", 1024, NULL, NULL, ce, sizeof ce);
+      ck("initial partial scan [0..2] writes v5 header with tip_hash", n0 >= 0);
+      unsigned char th[32]; int have_th = 0; long tp = -1; wscan_rec rtmp[16];
+      long rd0 = wscan_read_ex("catchup.dat", rtmp, 16, &tp, th, &have_th);
+      ck("v5 reader recovers tip=2 and tip_hash", rd0 == n0 && tp == 2 && have_th == 1);
+      /* O(1) no-op catchup when already at tip 2 */
+      long n_same = wscan_catchup("catchup.dat", 2, KEYS, nk, fixture_read_block,
+                                  blockbuf, sizeof blockbuf, &chg, ce, sizeof ce);
+      ck("catchup at unchanged tip=2 is a no-op (changed=0)", n_same == n0 && chg == 0);
+      /* Incremental advance from tip=2 to tip=4 discovers remaining records */
+      long n_adv = wscan_catchup("catchup.dat", 4, KEYS, nk, fixture_read_block,
+                                 blockbuf, sizeof blockbuf, &chg, ce, sizeof ce);
+      wscan_rec rfin[16]; long tp2 = -1;
+      long rd2 = wscan_read("catchup.dat", rfin, 16, &tp2);
+      ck("incremental catchup [2..4] matches full scan [0..4] (5 records, tip=4)",
+         n_adv == 5 && chg == 1 && rd2 == 5 && tp2 == 4);
+      /* Simulated reorg: corrupt tip_hash on disk -> catchup detects mismatch & replays */
+      th[0] ^= 0xff;
+      ck("rewrite with stale tip_hash to simulate 1-block reorg",
+         wscan_write_ex("catchup.dat", rfin, rd2, 4, th, ce, sizeof ce) == 0);
+      long n_reorg = wscan_catchup("catchup.dat", 4, KEYS, nk, fixture_read_block,
+                                   blockbuf, sizeof blockbuf, &chg, ce, sizeof ce);
+      ck("reorg catchup detects mismatched tip_hash, rewinds & replays cleanly",
+         n_reorg == 5 && chg == 1); }
+
     printf("\n%s (%d checks, %d failures)\n", fails ? "TESTS FAILED" : "ALL TESTS PASSED", checks, fails);
     return fails ? 1 : 0;
 }

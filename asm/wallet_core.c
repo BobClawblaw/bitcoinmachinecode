@@ -472,11 +472,16 @@ int wallet_p2wpkh_script_pubkey(unsigned char out[22], const unsigned char h160[
     return 22;
 }
 
-/* Derive the BIP84 native-segwit m/84'/0'/0'/index/0 receive keypath from a seed
- * and render its P2WPKH bech32 address. index >= 0. Returns string length or -1. */
+static unsigned wallet_bip44_coin(void) {
+    return (g_wal_hrp && strcmp(g_wal_hrp, "bc") != 0) ? 1u : 0u;
+}
+
+/* Derive the standard BIP84 native-segwit m/84'/<coin>'/0'/0/<index> receive keypath
+ * from a seed and render its P2WPKH bech32 address. Returns string length or -1. */
 long wallet_derive_p2wpkh_address(char* out, long cap, const unsigned char seed[64],
                                   unsigned index) {
-    unsigned indexes[5] = {0x80000000u | 84u, 0x80000000u, 0x80000000u, index, 0};
+    unsigned indexes[5] = {0x80000000u | 84u, 0x80000000u | wallet_bip44_coin(),
+                           0x80000000u, 0u, index};
     unsigned char k[32], c[32], pub[33], h[20];
     if (bip32_derive_path(k, c, seed, 64, indexes, 5) != 1) return -1;
     scalar_to_pubkey(pub, k);
@@ -484,10 +489,11 @@ long wallet_derive_p2wpkh_address(char* out, long cap, const unsigned char seed[
     return wallet_p2wpkh_address(out, cap, h);
 }
 
-/* Derive the BIP84 change-keypath m/84'/0'/0'/index/1 P2WPKH address. */
+/* Derive the standard BIP84 change-keypath m/84'/<coin>'/0'/1/<index> P2WPKH address. */
 long wallet_derive_p2wpkh_change(char* out, long cap, const unsigned char seed[64],
                                  unsigned index) {
-    unsigned indexes[5] = {0x80000000u | 84u, 0x80000000u, 0x80000000u, index, 1};
+    unsigned indexes[5] = {0x80000000u | 84u, 0x80000000u | wallet_bip44_coin(),
+                           0x80000000u, 1u, index};
     unsigned char k[32], c[32], pub[33], h[20];
     if (bip32_derive_path(k, c, seed, 64, indexes, 5) != 1) return -1;
     scalar_to_pubkey(pub, k);

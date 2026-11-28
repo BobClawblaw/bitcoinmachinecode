@@ -237,6 +237,7 @@ static void ck_err(const char* label, const char* expect) {
 }
 
 int main(int argc, char** argv) {
+    remove("wallet.idx"); remove("data/wallet.idx");
     char portarg[64];
     if (argc >= 2) snprintf(portarg, sizeof portarg, "-rpcport=%s", argv[1]);
     else {
@@ -436,6 +437,7 @@ int main(int argc, char** argv) {
         if (okp) rpc_reply_free(&r);
         free(body);
     }
+    remove("wallet.idx"); remove("data/wallet.idx");
     printf("\n%s (%d failures)\n", fails ? "TESTS FAILED" : "ALL TESTS PASSED", fails);
     return fails ? 1 : 0;
 }

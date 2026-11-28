@@ -1,0 +1,1512 @@
+//! Native `egui` desktop UI for Bitcoin Machine Code (`bmc-gui`).
+
+use crate::qr::paint_qr;
+use crate::rpc::{btc_to_sats, build_bip21_uri, format_btc, format_sats, Chain, RpcConfig};
+use crate::state::{NodeSnapshot, RpcBridge, WalletSnapshot, WorkerCmd, WorkerEvent};
+use eframe::egui::{self, Color32, RichText, Rounding, Stroke, Vec2};
+use std::collections::HashSet;
+use std::fs;
+use std::time::{Duration, Instant};
+
+const BTC_ORANGE: Color32 = Color32::from_rgb(247, 147, 26);
+const GREEN: Color32 = Color32::from_rgb(63, 185, 80);
+const RED: Color32 = Color32::from_rgb(248, 81, 73);
+const AMBER: Color32 = Color32::from_rgb(210, 153, 34);
+const BLUE: Color32 = Color32::from_rgb(88, 166, 255);
+const PURPLE: Color32 = Color32::from_rgb(188, 140, 255);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Overview,
+    Receive,
+    Send,
+    Psbt,
+    History,
+    Wallets,
+    Node,
+}
+
+pub struct BmcApp {
+    bridge: RpcBridge,
+    cfg: RpcConfig,
+    port_text: String,
+    tab: Tab,
+    dark_mode: bool,
+
+    node: NodeSnapshot,
+    wallet: WalletSnapshot,
+    last_poll: Instant,
+    poll_secs: u64,
+
+    // Toast / status banner
+    toast: Option<(bool, String, Instant)>,
+
+    // Receive tab
+    recv_label: String,
+    recv_amount: String,
+    recv_type: String,
+    recv_address: String,
+    recv_device_status: Option<(bool, String)>,
+
+    // Send & Coin Control tab
+    send_recipient: String,
+    send_amount_btc: String,
+    send_comment: String,
+    send_fee_sat_vb: f64,
+    send_psbt_version: i64,
+    send_coin_control: bool,
+    selected_utxos: HashSet<(String, u32)>,
+    send_addr_check: Option<(String, bool, String)>,
+    confirm_hot_send: bool,
+
+    // Hardware & PSBT workbench
+    psbt_text: String,
+    psbt_combine_input: String,
+    psbt_file_path: String,
+    psbt_final_hex: String,
+    psbt_complete: bool,
+    psbt_decoded_summary: String,
+    psbt_decoded_json: String,
+    psbt_show_qr: bool,
+    last_broadcast_txid: Option<String>,
+
+    // Wallets & Security tab
+    new_wallet_name: String,
+    new_wallet_watchonly: bool,
+    import_desc_text: String,
+    import_range: i64,
+    rescan_start_height: String,
+    passphrase_input: String,
+    unlock_timeout_secs: i64,
+    backup_path: String,
+}
+
+impl BmcApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, cfg: RpcConfig) -> Self {
+        let ctx = cc.egui_ctx.clone();
+        let bridge = RpcBridge::spawn(
+            cfg.clone(),
+            Box::new(move || {
+                ctx.request_repaint();
+            }),
+        );
+        let _ = bridge.tx.send(WorkerCmd::RefreshAll);
+
+        let port_text = cfg.port.to_string();
+        Self {
+            bridge,
+            cfg,
+            port_text,
+            tab: Tab::Overview,
+            dark_mode: true,
+            node: NodeSnapshot::default(),
+            wallet: WalletSnapshot::default(),
+            last_poll: Instant::now(),
+            poll_secs: 5,
+            toast: None,
+            recv_label: String::new(),
+            recv_amount: String::new(),
+            recv_type: "bech32".to_string(),
+            recv_address: String::new(),
+            recv_device_status: None,
+            send_recipient: String::new(),
+            send_amount_btc: String::new(),
+            send_comment: String::new(),
+            send_fee_sat_vb: 5.0,
+            send_psbt_version: 0,
+            send_coin_control: false,
+            selected_utxos: HashSet::new(),
+            send_addr_check: None,
+            confirm_hot_send: false,
+            psbt_text: String::new(),
+            psbt_combine_input: String::new(),
+            psbt_file_path: "unsigned.psbt".to_string(),
+            psbt_final_hex: String::new(),
+            psbt_complete: false,
+            psbt_decoded_summary: String::new(),
+            psbt_decoded_json: String::new(),
+            psbt_show_qr: false,
+            last_broadcast_txid: None,
+            new_wallet_name: "cold_vault".to_string(),
+            new_wallet_watchonly: true,
+            import_desc_text: String::new(),
+            import_range: 1000,
+            rescan_start_height: "0".to_string(),
+            passphrase_input: String::new(),
+            unlock_timeout_secs: 300,
+            backup_path: "bmcwallet.backup".to_string(),
+        }
+    }
+
+    fn set_toast(&mut self, ok: bool, msg: impl Into<String>) {
+        self.toast = Some((ok, msg.into(), Instant::now()));
+    }
+
+    fn drain_events(&mut self) {
+        while let Ok(ev) = self.bridge.rx.try_recv() {
+            match ev {
+                WorkerEvent::Snapshot(ns, ws) => {
+                    if self.send_fee_sat_vb <= 5.0 {
+                        if let Some(f) = ns.fee_normal_sat_vb {
+                            self.send_fee_sat_vb = f.round().max(1.0);
+                        }
+                    }
+                    self.node = ns;
+                    self.wallet = ws;
+                }
+                WorkerEvent::AddressGenerated { address, label } => {
+                    self.recv_address = address.clone();
+                    self.recv_device_status = None;
+                    self.set_toast(
+                        true,
+                        if label.is_empty() {
+                            format!("Generated fresh address: {}", address)
+                        } else {
+                            format!("Generated '{}' address: {}", label, address)
+                        },
+                    );
+                }
+                WorkerEvent::AddressValidated {
+                    address,
+                    valid,
+                    detail,
+                } => {
+                    self.send_addr_check = Some((address, valid, detail));
+                }
+                WorkerEvent::DeviceVerified(res) => match res {
+                    Ok(addr) => {
+                        let matches = addr == self.recv_address;
+                        self.recv_device_status = Some((
+                            matches,
+                            if matches {
+                                format!("Hardware device confirmed EXACT match: {}", addr)
+                            } else {
+                                format!("MISMATCH! Device showed: {}", addr)
+                            },
+                        ));
+                    }
+                    Err(e) => {
+                        self.recv_device_status = Some((false, e));
+                    }
+                },
+                WorkerEvent::PsbtCreated {
+                    psbt,
+                    fee_btc,
+                    changepos,
+                } => {
+                    self.psbt_text = psbt.clone();
+                    self.psbt_final_hex.clear();
+                    self.psbt_complete = false;
+                    self.tab = Tab::Psbt;
+                    self.set_toast(
+                        true,
+                        format!(
+                            "Unsigned PSBT created (fee: {:.8} BTC, changepos: {}) — ready for hardware or air-gapped signing",
+                            fee_btc, changepos
+                        ),
+                    );
+                    let _ = self.bridge.tx.send(WorkerCmd::DecodeAndAnalyzePsbt { psbt });
+                }
+                WorkerEvent::PsbtProcessed {
+                    psbt,
+                    complete,
+                    hex,
+                    note,
+                } => {
+                    self.psbt_text = psbt.clone();
+                    self.psbt_complete = complete;
+                    if let Some(h) = hex {
+                        self.psbt_final_hex = h;
+                    }
+                    self.set_toast(true, note);
+                    let _ = self.bridge.tx.send(WorkerCmd::DecodeAndAnalyzePsbt { psbt });
+                }
+                WorkerEvent::PsbtDecoded { summary, raw_json } => {
+                    self.psbt_decoded_summary = summary;
+                    self.psbt_decoded_json = raw_json;
+                }
+                WorkerEvent::BroadcastResult(res) => match res {
+                    Ok(txid) => {
+                        self.last_broadcast_txid = Some(txid.clone());
+                        self.set_toast(true, format!("Transaction broadcast! txid: {}", txid));
+                    }
+                    Err(e) => {
+                        self.set_toast(false, format!("Broadcast failed: {}", e));
+                    }
+                },
+                WorkerEvent::SignersListed(res) => match res {
+                    Ok(signers) => {
+                        let n = signers.len();
+                        self.wallet.signers = signers;
+                        self.wallet.signer_error = None;
+                        self.set_toast(true, format!("Detected {} hardware signer(s)", n));
+                    }
+                    Err(e) => {
+                        self.wallet.signer_error = Some(e.clone());
+                        self.set_toast(false, format!("Signer scan failed: {}", e));
+                    }
+                },
+                WorkerEvent::Toast { ok, message } => {
+                    self.set_toast(ok, message);
+                }
+            }
+        }
+    }
+
+    fn chain_badge_color(&self) -> Color32 {
+        match Chain::from_chain_name(&self.node.chain) {
+            Chain::Main => BTC_ORANGE,
+            Chain::Signet => PURPLE,
+            Chain::Testnet4 => GREEN,
+            Chain::Regtest => BLUE,
+        }
+    }
+
+    fn render_topbar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("topbar")
+            .exact_height(46.0)
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(6.0);
+                    egui::Frame::none()
+                        .fill(BTC_ORANGE)
+                        .rounding(Rounding::same(6.0))
+                        .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("bmc")
+                                    .color(Color32::WHITE)
+                                    .strong()
+                                    .monospace(),
+                            );
+                        });
+                    ui.label(RichText::new("Bitcoin Machine Code").strong().size(16.0));
+
+                    let chain_name = if self.node.chain.is_empty() {
+                        self.cfg.chain.display_name().to_string()
+                    } else {
+                        Chain::from_chain_name(&self.node.chain)
+                            .display_name()
+                            .to_string()
+                    };
+                    badge(ui, &chain_name, self.chain_badge_color());
+
+                    if self.node.connected {
+                        badge(
+                            ui,
+                            &format!("Height {}", self.node.blocks),
+                            GREEN,
+                        );
+                        badge(
+                            ui,
+                            &format!("{} peers", self.node.connections),
+                            BLUE,
+                        );
+                    } else {
+                        badge(ui, "DISCONNECTED", RED);
+                    }
+
+                    if self.wallet.loaded {
+                        let posture = if self.wallet.watch_only {
+                            format!("WATCH-ONLY: {}", self.wallet.name)
+                        } else {
+                            format!("HOT WALLET: {}", self.wallet.name)
+                        };
+                        badge(
+                            ui,
+                            &posture,
+                            if self.wallet.watch_only { GREEN } else { AMBER },
+                        );
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(6.0);
+                        if ui
+                            .button(if self.dark_mode { "Light" } else { "Dark" })
+                            .clicked()
+                        {
+                            self.dark_mode = !self.dark_mode;
+                        }
+                        if ui.button("Refresh").clicked() {
+                            let _ = self.bridge.tx.send(WorkerCmd::RefreshAll);
+                            self.last_poll = Instant::now();
+                        }
+                    });
+                });
+            });
+    }
+
+    fn render_sidebar(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::left("sidebar")
+            .resizable(false)
+            .exact_width(196.0)
+            .show(ctx, |ui| {
+                ui.add_space(10.0);
+                ui.label(RichText::new("NAVIGATION").small().weak().strong());
+                ui.add_space(4.0);
+
+                let items = [
+                    (Tab::Overview, "Overview"),
+                    (Tab::Receive, "Receive & QR"),
+                    (Tab::Send, "Send & Coin Control"),
+                    (Tab::Psbt, "Hardware & PSBT"),
+                    (Tab::History, "UTXOs & History"),
+                    (Tab::Wallets, "Wallets & Security"),
+                    (Tab::Node, "Node & Connection"),
+                ];
+
+                for (tab, label) in items {
+                    let selected = self.tab == tab;
+                    let text = if selected {
+                        RichText::new(label).strong().color(BTC_ORANGE)
+                    } else {
+                        RichText::new(label)
+                    };
+                    if ui
+                        .add_sized([178.0, 32.0], egui::SelectableLabel::new(selected, text))
+                        .clicked()
+                    {
+                        self.tab = tab;
+                    }
+                }
+
+                ui.add_space(16.0);
+                ui.separator();
+                ui.add_space(8.0);
+                ui.label(RichText::new("CUSTODY POSTURE").small().weak().strong());
+                ui.add_space(4.0);
+                if self.wallet.loaded && self.wallet.watch_only {
+                    ui.colored_label(
+                        GREEN,
+                        "Watch-only mode active.\nKeys stay off-host on your hardware signer (PSBT/HWI).",
+                    );
+                } else {
+                    ui.colored_label(
+                        AMBER,
+                        "Watch-only + Hardware Signer (PSBT) is strongly recommended for real BTC. Hot wallets are experimental.",
+                    );
+                }
+            });
+    }
+
+    fn render_overview(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Wallet & Node Overview");
+        ui.add_space(6.0);
+
+        if !self.node.connected {
+            callout(
+                ui,
+                RED,
+                "Node Not Connected",
+                self.node
+                    .error
+                    .as_deref()
+                    .unwrap_or("Start bmcbitcoind or configure host/port/.cookie in the Node & Connection tab."),
+            );
+            if ui.button("Open Node & Connection Settings").clicked() {
+                self.tab = Tab::Node;
+            }
+            return;
+        }
+
+        if self.node.chain == "main" && self.wallet.loaded && !self.wallet.watch_only {
+            callout(
+                ui,
+                AMBER,
+                "Experimental Hot Wallet on Mainnet",
+                "bmc has not undergone an independent human cryptographic audit. For significant BTC, create a Watch-Only wallet and sign via Hardware Wallet (HWI / Air-Gapped PSBT).",
+            );
+        }
+
+        if self.wallet.loaded && self.wallet.needs_rescan {
+            callout(
+                ui,
+                AMBER,
+                "Initial Wallet Rescan Needed",
+                "No wallet scan has completed yet for this wallet. Run a rescan so bmc can track your UTXOs (after the first scan, new blocks and reorgs track automatically).",
+            );
+            if ui.button("Run rescanblockchain(0) Now").clicked() {
+                let _ = self.bridge.tx.send(WorkerCmd::RescanBlockchain { start_height: 0 });
+                self.set_toast(true, "Started blockchain rescan...");
+            }
+        }
+
+        // Balance cards
+        ui.columns(3, |cols| {
+            metric_card(
+                &mut cols[0],
+                "CONFIRMED BALANCE",
+                &format_btc(self.wallet.trusted_btc),
+                &format_sats(btc_to_sats(self.wallet.trusted_btc)),
+                GREEN,
+            );
+            metric_card(
+                &mut cols[1],
+                "UNCONFIRMED (MEMPOOL)",
+                &format_btc(self.wallet.pending_btc),
+                &format_sats(btc_to_sats(self.wallet.pending_btc)),
+                BLUE,
+            );
+            metric_card(
+                &mut cols[2],
+                "IMMATURE COINBASE",
+                &format_btc(self.wallet.immature_btc),
+                &format!("{} UTXO(s)", self.wallet.utxos.len()),
+                AMBER,
+            );
+        });
+
+        ui.add_space(10.0);
+
+        // Quick action row
+        ui.horizontal(|ui| {
+            if primary_btn(ui, "Receive Bitcoin").clicked() {
+                self.tab = Tab::Receive;
+            }
+            if ui.button("Send / Build PSBT").clicked() {
+                self.tab = Tab::Send;
+            }
+            if ui.button("Hardware & PSBT Workbench").clicked() {
+                self.tab = Tab::Psbt;
+            }
+            if !self.wallet.loaded && ui.button("Create Watch-Only Vault").clicked() {
+                self.tab = Tab::Wallets;
+            }
+        });
+
+        ui.add_space(14.0);
+
+        // Sync & Fee Estimator row
+        ui.columns(2, |cols| {
+            card(&mut cols[0], "Node Sync & Network", |ui| {
+                let frac = (self.node.progress as f32).clamp(0.0, 1.0);
+                ui.add(
+                    egui::ProgressBar::new(frac)
+                        .text(format!(
+                            "{:.2}% — Block {} / {} {}",
+                            frac * 100.0,
+                            self.node.blocks,
+                            self.node.headers,
+                            if self.node.ibd { "(IBD)" } else { "(Synced)" }
+                        )),
+                );
+                ui.add_space(6.0);
+                ui.monospace(format!("Client:  {}", self.node.subversion));
+                ui.monospace(format!(
+                    "Peers:   {} total ({} out / {} in)",
+                    self.node.connections, self.node.connections_out, self.node.connections_in
+                ));
+                ui.monospace(format!(
+                    "Mempool: {} txs ({:.2} MB)",
+                    self.node.mempool_txs,
+                    self.node.mempool_vbytes as f64 / 1_000_000.0
+                ));
+                if self.node.pruned {
+                    ui.colored_label(BLUE, "Pruned storage mode active");
+                }
+            });
+
+            card(&mut cols[1], "Live Fee Estimates (estimatesmartfee)", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Fast (~1 block):    ");
+                    ui.monospace(
+                        self.node
+                            .fee_fast_sat_vb
+                            .map(|f| format!("{:.1} sat/vB", f))
+                            .unwrap_or_else(|| "estimating...".to_string()),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Normal (~6 blocks): ");
+                    ui.monospace(
+                        self.node
+                            .fee_normal_sat_vb
+                            .map(|f| format!("{:.1} sat/vB", f))
+                            .unwrap_or_else(|| "estimating...".to_string()),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Economy (~144 blk): ");
+                    ui.monospace(
+                        self.node
+                            .fee_econ_sat_vb
+                            .map(|f| format!("{:.1} sat/vB", f))
+                            .unwrap_or_else(|| "estimating...".to_string()),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.monospace(format!(
+                    "Hardware Signers: {}",
+                    if self.wallet.signers.is_empty() {
+                        "none detected (-signer=hwi)".to_string()
+                    } else {
+                        self.wallet
+                            .signers
+                            .iter()
+                            .map(|s| format!("{} [{}]", s.name, s.fingerprint))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                ));
+            });
+        });
+
+        ui.add_space(14.0);
+
+        card(ui, "Recent Transactions", |ui| {
+            if self.wallet.txs.is_empty() {
+                ui.weak("No transactions recorded for this wallet yet.");
+            } else {
+                egui::Grid::new("recent_txs_grid")
+                    .striped(true)
+                    .num_columns(5)
+                    .spacing([14.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.strong("Type");
+                        ui.strong("Amount");
+                        ui.strong("Confs");
+                        ui.strong("Address");
+                        ui.strong("TXID");
+                        ui.end_row();
+                        for tx in self.wallet.txs.iter().take(8) {
+                            let col = if tx.amount_btc >= 0.0 { GREEN } else { BTC_ORANGE };
+                            ui.colored_label(col, &tx.category);
+                            ui.monospace(format!("{:+.8} BTC", tx.amount_btc));
+                            ui.monospace(tx.confirmations.to_string());
+                            ui.monospace(short_str(&tx.address, 22));
+                            ui.monospace(short_str(&tx.txid, 18));
+                            ui.end_row();
+                        }
+                    });
+            }
+        });
+    }
+
+    fn render_receive(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Receive Bitcoin (Standard BIP44/49/84/86)");
+        ui.weak("Each click derives a fresh unused address index (persisted in wallet.idx — never reuses index 0).");
+        ui.add_space(10.0);
+
+        ui.columns(2, |cols| {
+            card(&mut cols[0], "Generate Fresh Receive Address", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Address Type:");
+                    egui::ComboBox::from_id_salt("recv_type")
+                        .selected_text(&self.recv_type)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.recv_type, "bech32".to_string(), "bech32 (Native SegWit BIP84)");
+                            ui.selectable_value(&mut self.recv_type, "bech32m".to_string(), "bech32m (Taproot BIP86)");
+                            ui.selectable_value(&mut self.recv_type, "p2sh-segwit".to_string(), "p2sh-segwit (Nested BIP49)");
+                            ui.selectable_value(&mut self.recv_type, "legacy".to_string(), "legacy (P2PKH BIP44)");
+                        });
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Label (optional):");
+                    ui.text_edit_singleline(&mut self.recv_label);
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Amount BTC (QR):");
+                    ui.text_edit_singleline(&mut self.recv_amount);
+                });
+                ui.add_space(10.0);
+
+                ui.horizontal(|ui| {
+                    if primary_btn(ui, "Generate Fresh Address").clicked() {
+                        let _ = self.bridge.tx.send(WorkerCmd::GenerateAddress {
+                            label: self.recv_label.clone(),
+                            addr_type: if self.wallet.watch_only {
+                                String::new()
+                            } else {
+                                self.recv_type.clone()
+                            },
+                        });
+                    }
+                    if !self.recv_address.is_empty() && ui.button("Copy Address").clicked() {
+                        ui.ctx().copy_text(self.recv_address.clone());
+                        self.set_toast(true, "Address copied to clipboard");
+                    }
+                });
+
+                if !self.recv_address.is_empty() {
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("Receiving Address:").strong());
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.recv_address.clone())
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add_space(6.0);
+                    if ui.button("Verify on Hardware Wallet Screen (walletdisplayaddress)").clicked() {
+                        let _ = self.bridge.tx.send(WorkerCmd::VerifyAddressOnDevice {
+                            address: self.recv_address.clone(),
+                        });
+                    }
+                    if let Some((ok, msg)) = &self.recv_device_status {
+                        ui.add_space(4.0);
+                        ui.colored_label(if *ok { GREEN } else { RED }, msg);
+                    }
+                }
+            });
+
+            card(&mut cols[1], "BIP21 Payment QR Code", |ui| {
+                if self.recv_address.is_empty() {
+                    ui.weak("Generate an address on the left to display its BIP21 QR code.");
+                } else {
+                    let uri = build_bip21_uri(
+                        &self.recv_address,
+                        if self.recv_amount.trim().is_empty() {
+                            None
+                        } else {
+                            Some(&self.recv_amount)
+                        },
+                        if self.recv_label.trim().is_empty() {
+                            None
+                        } else {
+                            Some(&self.recv_label)
+                        },
+                    );
+                    ui.vertical_centered(|ui| {
+                        if let Err(e) = paint_qr(ui, &uri, 230.0) {
+                            ui.colored_label(RED, e);
+                        }
+                        ui.add_space(6.0);
+                        ui.monospace(&uri);
+                        if ui.button("Copy BIP21 URI").clicked() {
+                            ui.ctx().copy_text(uri);
+                            self.set_toast(true, "BIP21 URI copied");
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    fn render_send(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Send Bitcoin & Coin Control");
+        ui.add_space(6.0);
+
+        card(ui, "Transaction Details", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Recipient Address:");
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.send_recipient)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(420.0),
+                );
+                if (resp.lost_focus() || ui.button("Validate").clicked())
+                    && !self.send_recipient.trim().is_empty()
+                {
+                    let _ = self.bridge.tx.send(WorkerCmd::ValidateAddress {
+                        address: self.send_recipient.trim().to_string(),
+                    });
+                }
+            });
+            if let Some((addr, valid, detail)) = &self.send_addr_check {
+                if addr == self.send_recipient.trim() {
+                    ui.colored_label(if *valid { GREEN } else { RED }, detail);
+                }
+            }
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label("Amount (BTC):     ");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.send_amount_btc)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(180.0),
+                );
+                if let Ok(v) = self.send_amount_btc.trim().parse::<f64>() {
+                    if v > 0.0 {
+                        ui.weak(format!("= {}", format_sats(btc_to_sats(v))));
+                    }
+                }
+            });
+
+            ui.horizontal(|ui| {
+                ui.label("Label / Note:     ");
+                ui.add(egui::TextEdit::singleline(&mut self.send_comment).desired_width(300.0));
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label("Fee Rate (sat/vB):");
+                ui.add(egui::Slider::new(&mut self.send_fee_sat_vb, 1.0..=250.0).suffix(" sat/vB"));
+                if let Some(f) = self.node.fee_fast_sat_vb {
+                    if ui.small_button(format!("Fast ({:.0})", f)).clicked() {
+                        self.send_fee_sat_vb = f.max(1.0);
+                    }
+                }
+                if let Some(f) = self.node.fee_normal_sat_vb {
+                    if ui.small_button(format!("Normal ({:.0})", f)).clicked() {
+                        self.send_fee_sat_vb = f.max(1.0);
+                    }
+                }
+                if let Some(f) = self.node.fee_econ_sat_vb {
+                    if ui.small_button(format!("Econ ({:.0})", f)).clicked() {
+                        self.send_fee_sat_vb = f.max(1.0);
+                    }
+                }
+            });
+
+            ui.horizontal(|ui| {
+                ui.label("PSBT Version:");
+                ui.radio_value(&mut self.send_psbt_version, 0, "v0 (BIP174 — max hardware compat)");
+                ui.radio_value(&mut self.send_psbt_version, 2, "v2 (BIP370)");
+            });
+
+            ui.add_space(6.0);
+            ui.checkbox(&mut self.send_coin_control, "Manual Coin Control (select specific UTXOs)");
+
+            if self.send_coin_control {
+                ui.add_space(4.0);
+                let mut selected_sum = 0.0;
+                egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                    for u in &self.wallet.utxos {
+                        let key = (u.txid.clone(), u.vout);
+                        let mut checked = self.selected_utxos.contains(&key);
+                        ui.horizontal(|ui| {
+                            ui.add_enabled_ui(!u.locked && u.spendable, |ui| {
+                                if ui.checkbox(&mut checked, "").changed() {
+                                    if checked {
+                                        self.selected_utxos.insert(key.clone());
+                                    } else {
+                                        self.selected_utxos.remove(&key);
+                                    }
+                                }
+                            });
+                            if checked {
+                                selected_sum += u.amount_btc;
+                            }
+                            ui.monospace(format!("{:.8} BTC", u.amount_btc));
+                            ui.monospace(format!("{}:{}", short_str(&u.txid, 14), u.vout));
+                            ui.weak(format!("{} confs", u.confirmations));
+                            if u.locked {
+                                badge(ui, "FROZEN", AMBER);
+                            }
+                        });
+                    }
+                });
+                ui.monospace(format!(
+                    "Selected: {} input(s) totaling {:.8} BTC",
+                    self.selected_utxos.len(),
+                    selected_sum
+                ));
+            }
+
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if primary_btn(ui, "Build Unsigned PSBT (Hardware / Air-Gapped)").clicked() {
+                    match self.send_amount_btc.trim().parse::<f64>() {
+                        Ok(amt) if amt > 0.0 && !self.send_recipient.trim().is_empty() => {
+                            let inputs = if self.send_coin_control {
+                                self.selected_utxos.iter().cloned().collect()
+                            } else {
+                                Vec::new()
+                            };
+                            let _ = self.bridge.tx.send(WorkerCmd::CreateFundedPsbt {
+                                recipient: self.send_recipient.trim().to_string(),
+                                amount_btc: amt,
+                                fee_rate_sat_vb: self.send_fee_sat_vb,
+                                selected_inputs: inputs,
+                                psbt_version: self.send_psbt_version,
+                            });
+                        }
+                        _ => self.set_toast(false, "Enter a valid recipient address and positive BTC amount"),
+                    }
+                }
+
+                if !self.wallet.watch_only {
+                    if ui.button("Direct Hot-Wallet Send...").clicked() {
+                        if self.send_amount_btc.trim().parse::<f64>().unwrap_or(0.0) > 0.0
+                            && !self.send_recipient.trim().is_empty()
+                        {
+                            self.confirm_hot_send = true;
+                        } else {
+                            self.set_toast(false, "Enter a valid recipient address and positive BTC amount");
+                        }
+                    }
+                }
+            });
+        });
+
+        if self.confirm_hot_send {
+            egui::Window::new("Confirm Direct Hot-Wallet Broadcast")
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.colored_label(
+                        AMBER,
+                        "Double-check every character before signing & broadcasting!",
+                    );
+                    ui.add_space(6.0);
+                    ui.monospace(format!("To:     {}", self.send_recipient.trim()));
+                    ui.monospace(format!("Amount: {} BTC", self.send_amount_btc.trim()));
+                    ui.monospace(format!("Chain:  {}", self.node.chain));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if primary_btn(ui, "Confirm & Broadcast").clicked() {
+                            if let Ok(amt) = self.send_amount_btc.trim().parse::<f64>() {
+                                let _ = self.bridge.tx.send(WorkerCmd::HotSend {
+                                    recipient: self.send_recipient.trim().to_string(),
+                                    amount_btc: amt,
+                                    comment: self.send_comment.clone(),
+                                });
+                            }
+                            self.confirm_hot_send = false;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.confirm_hot_send = false;
+                        }
+                    });
+                });
+        }
+    }
+
+    fn render_psbt(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Hardware Signer (HWI) & PSBT Workbench");
+        ui.weak("Create, update, inspect, hardware-sign (via -signer=hwi), combine, finalize, dry-run, and broadcast PSBTs.");
+        ui.add_space(8.0);
+
+        // Connected Hardware Signers card
+        card(ui, "Connected Hardware Signers (HWI)", |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Scan USB Hardware Signers").clicked() {
+                    let _ = self.bridge.tx.send(WorkerCmd::EnumerateSigners);
+                }
+                if self.wallet.signers.is_empty() {
+                    ui.weak(
+                        self.wallet
+                            .signer_error
+                            .as_deref()
+                            .unwrap_or("No hardware signers detected. Start bmcbitcoind with -signer=hwi or use Air-Gapped QR/File below."),
+                    );
+                } else {
+                    for s in &self.wallet.signers {
+                        badge(ui, &format!("{} [{}]", s.name, s.fingerprint), GREEN);
+                    }
+                }
+            });
+        });
+
+        ui.add_space(8.0);
+
+        card(ui, "PSBT Base64 Payload", |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut self.psbt_text)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Paste a base64 PSBT here, load a .psbt file, or build one in the Send tab..."),
+            );
+            ui.add_space(6.0);
+
+            // File save / load row
+            ui.horizontal(|ui| {
+                ui.label("PSBT File:");
+                ui.text_edit_singleline(&mut self.psbt_file_path);
+                if ui.button("Save .psbt").clicked() {
+                    match fs::write(&self.psbt_file_path, self.psbt_text.trim()) {
+                        Ok(_) => self.set_toast(true, format!("Saved PSBT to {}", self.psbt_file_path)),
+                        Err(e) => self.set_toast(false, format!("Save failed: {}", e)),
+                    }
+                }
+                if ui.button("Load .psbt").clicked() {
+                    match fs::read_to_string(&self.psbt_file_path) {
+                        Ok(txt) => {
+                            self.psbt_text = txt.trim().to_string();
+                            let _ = self.bridge.tx.send(WorkerCmd::DecodeAndAnalyzePsbt {
+                                psbt: self.psbt_text.clone(),
+                            });
+                            self.set_toast(true, format!("Loaded PSBT from {}", self.psbt_file_path));
+                        }
+                        Err(e) => self.set_toast(false, format!("Load failed: {}", e)),
+                    }
+                }
+                if ui.button("Copy PSBT").clicked() {
+                    ui.ctx().copy_text(self.psbt_text.clone());
+                    self.set_toast(true, "PSBT copied to clipboard");
+                }
+                ui.checkbox(&mut self.psbt_show_qr, "Show QR");
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                let psbt = self.psbt_text.trim().to_string();
+                let has_psbt = !psbt.is_empty();
+                ui.add_enabled_ui(has_psbt, |ui| {
+                    if ui.button("1. Inspect (Decode + Analyze)").clicked() {
+                        let _ = self.bridge.tx.send(WorkerCmd::DecodeAndAnalyzePsbt { psbt: psbt.clone() });
+                    }
+                    if ui.button("2. Update Metadata (Air-Gap Export)").clicked() {
+                        let _ = self.bridge.tx.send(WorkerCmd::ProcessPsbt {
+                            psbt: psbt.clone(),
+                            sign: false,
+                            finalize: false,
+                        });
+                    }
+                    if primary_btn(
+                        ui,
+                        if self.wallet.watch_only {
+                            "3. Sign via Hardware Device (HWI signtx)"
+                        } else {
+                            "3. Sign with Active Wallet"
+                        },
+                    )
+                    .clicked()
+                    {
+                        let _ = self.bridge.tx.send(WorkerCmd::ProcessPsbt {
+                            psbt: psbt.clone(),
+                            sign: true,
+                            finalize: true,
+                        });
+                    }
+                    if ui.button("4. Finalize PSBT").clicked() {
+                        let _ = self.bridge.tx.send(WorkerCmd::FinalizePsbt { psbt: psbt.clone() });
+                    }
+                });
+            });
+
+            if self.psbt_show_qr && !self.psbt_text.trim().is_empty() {
+                ui.add_space(8.0);
+                if let Err(e) = paint_qr(ui, self.psbt_text.trim(), 240.0) {
+                    ui.colored_label(
+                        AMBER,
+                        format!("PSBT exceeds single static QR capacity ({}) — use Save .psbt for SD-card air-gap transfer.", e),
+                    );
+                }
+            }
+
+            if !self.psbt_decoded_summary.is_empty() {
+                ui.add_space(8.0);
+                ui.colored_label(BLUE, &self.psbt_decoded_summary);
+                egui::CollapsingHeader::new("Decoded PSBT JSON").show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                        ui.monospace(&self.psbt_decoded_json);
+                    });
+                });
+            }
+        });
+
+        ui.add_space(8.0);
+        card(ui, "Combine Multisig / Partial PSBTs", |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.psbt_combine_input)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(420.0)
+                        .hint_text("Paste second signed PSBT to combine with payload above..."),
+                );
+                if ui.button("Combine PSBTs").clicked()
+                    && !self.psbt_text.trim().is_empty()
+                    && !self.psbt_combine_input.trim().is_empty()
+                {
+                    let _ = self.bridge.tx.send(WorkerCmd::CombinePsbts {
+                        psbts: vec![
+                            self.psbt_text.trim().to_string(),
+                            self.psbt_combine_input.trim().to_string(),
+                        ],
+                    });
+                }
+            });
+        });
+
+        if !self.psbt_final_hex.is_empty() {
+            ui.add_space(8.0);
+            card(ui, "Finalized Transaction Ready to Broadcast", |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.psbt_final_hex)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Dry-Run (testmempoolaccept)").clicked() {
+                        let _ = self.bridge.tx.send(WorkerCmd::TestMempoolAccept {
+                            raw_hex: self.psbt_final_hex.trim().to_string(),
+                        });
+                    }
+                    if primary_btn(ui, "Broadcast to Bitcoin Network").clicked() {
+                        let _ = self.bridge.tx.send(WorkerCmd::BroadcastRawTx {
+                            raw_hex: self.psbt_final_hex.trim().to_string(),
+                        });
+                    }
+                });
+            });
+        }
+
+        if let Some(txid) = &self.last_broadcast_txid {
+            ui.add_space(8.0);
+            callout(ui, GREEN, "Last Broadcast TXID", txid);
+        }
+    }
+
+    fn render_history(&mut self, ui: &mut egui::Ui) {
+        ui.heading("UTXOs (Coin Control) & Transaction History");
+        ui.add_space(8.0);
+
+        card(ui, &format!("Unspent Outputs ({})", self.wallet.utxos.len()), |ui| {
+            if self.wallet.utxos.is_empty() {
+                ui.weak("No unspent outputs found.");
+            } else {
+                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    egui::Grid::new("utxo_table")
+                        .striped(true)
+                        .num_columns(6)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.strong("Amount");
+                            ui.strong("Confs");
+                            ui.strong("Address");
+                            ui.strong("Outpoint");
+                            ui.strong("Status");
+                            ui.strong("Action");
+                            ui.end_row();
+
+                            for u in &self.wallet.utxos {
+                                ui.monospace(format!("{:.8} BTC", u.amount_btc));
+                                ui.monospace(u.confirmations.to_string());
+                                ui.monospace(short_str(&u.address, 24));
+                                ui.monospace(format!("{}:{}", short_str(&u.txid, 14), u.vout));
+                                if u.locked {
+                                    badge(ui, "FROZEN", AMBER);
+                                } else if !u.spendable {
+                                    badge(ui, "IMMATURE", PURPLE);
+                                } else {
+                                    badge(ui, "SPENDABLE", GREEN);
+                                }
+                                let lbl = if u.locked { "Unfreeze" } else { "Freeze" };
+                                if ui.small_button(lbl).clicked() {
+                                    let _ = self.bridge.tx.send(WorkerCmd::ToggleLockUtxo {
+                                        txid: u.txid.clone(),
+                                        vout: u.vout,
+                                        unlock: u.locked,
+                                    });
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            }
+        });
+
+        ui.add_space(10.0);
+        card(ui, &format!("Transactions ({})", self.wallet.txs.len()), |ui| {
+            if self.wallet.txs.is_empty() {
+                ui.weak("No transactions in wallet history.");
+            } else {
+                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                    egui::Grid::new("tx_hist_table")
+                        .striped(true)
+                        .num_columns(6)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.strong("Category");
+                            ui.strong("Amount");
+                            ui.strong("Confs");
+                            ui.strong("Address");
+                            ui.strong("TXID");
+                            ui.strong("RBF");
+                            ui.end_row();
+                            for tx in &self.wallet.txs {
+                                let col = if tx.amount_btc >= 0.0 { GREEN } else { BTC_ORANGE };
+                                ui.colored_label(col, &tx.category);
+                                ui.monospace(format!("{:+.8} BTC", tx.amount_btc));
+                                ui.monospace(tx.confirmations.to_string());
+                                ui.monospace(short_str(&tx.address, 22));
+                                ui.monospace(short_str(&tx.txid, 18));
+                                if tx.confirmations == 0 && tx.category == "send" {
+                                    if ui.small_button("Bump Fee").clicked() {
+                                        let _ = self.bridge.tx.send(WorkerCmd::BumpFee {
+                                            txid: tx.txid.clone(),
+                                        });
+                                    }
+                                } else {
+                                    ui.weak("-");
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            }
+        });
+    }
+
+    fn render_wallets(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Wallets, Descriptors & Encryption");
+        ui.add_space(8.0);
+
+        ui.columns(2, |cols| {
+            card(&mut cols[0], "Active & Available Wallets", |ui| {
+                if self.wallet.loaded {
+                    ui.horizontal(|ui| {
+                        ui.label("Active:");
+                        ui.strong(&self.wallet.name);
+                        badge(
+                            ui,
+                            if self.wallet.watch_only { "WATCH-ONLY" } else { "HOT SEED" },
+                            if self.wallet.watch_only { GREEN } else { AMBER },
+                        );
+                        if ui.small_button("Unload").clicked() {
+                            let _ = self.bridge.tx.send(WorkerCmd::UnloadWallet);
+                        }
+                    });
+                } else {
+                    ui.weak("No wallet currently loaded.");
+                }
+
+                ui.add_space(8.0);
+                ui.label(RichText::new("Switch Wallet:").strong());
+                if self.wallet.available_wallets.is_empty() {
+                    ui.weak("No named wallets found yet.");
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        for wname in self.wallet.available_wallets.clone() {
+                            if ui.button(&wname).clicked() {
+                                let _ = self.bridge.tx.send(WorkerCmd::LoadWallet { name: wname });
+                            }
+                        }
+                    });
+                }
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.label(RichText::new("Create New Wallet").strong());
+                ui.horizontal(|ui| {
+                    ui.label("Name:");
+                    ui.text_edit_singleline(&mut self.new_wallet_name);
+                });
+                ui.checkbox(
+                    &mut self.new_wallet_watchonly,
+                    "Watch-Only (disable private keys — Recommended for Hardware Wallets)",
+                );
+                if primary_btn(ui, "Create Wallet").clicked() && !self.new_wallet_name.trim().is_empty() {
+                    let _ = self.bridge.tx.send(WorkerCmd::CreateWallet {
+                        name: self.new_wallet_name.trim().to_string(),
+                        disable_private_keys: self.new_wallet_watchonly,
+                    });
+                }
+            });
+
+            card(&mut cols[1], "Rescan & At-Rest Encryption", |ui| {
+                ui.label(RichText::new("Blockchain Rescan").strong());
+                ui.horizontal(|ui| {
+                    ui.label("Start height:");
+                    ui.add(egui::TextEdit::singleline(&mut self.rescan_start_height).desired_width(90.0));
+                    if ui.button("Rescan").clicked() {
+                        let h = self.rescan_start_height.trim().parse::<i64>().unwrap_or(0);
+                        let _ = self.bridge.tx.send(WorkerCmd::RescanBlockchain { start_height: h });
+                        self.set_toast(true, format!("Rescanning from height {}...", h));
+                    }
+                });
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.label(RichText::new("Wallet Encryption & Lock").strong());
+                ui.horizontal(|ui| {
+                    ui.label("Passphrase:");
+                    ui.add(egui::TextEdit::singleline(&mut self.passphrase_input).password(true));
+                });
+                ui.horizontal(|ui| {
+                    if !self.wallet.encrypted {
+                        if ui.button("Encrypt Wallet").clicked() && !self.passphrase_input.is_empty() {
+                            let pass = std::mem::take(&mut self.passphrase_input);
+                            let _ = self.bridge.tx.send(WorkerCmd::EncryptWallet { passphrase: pass });
+                        }
+                    } else {
+                        ui.add(egui::DragValue::new(&mut self.unlock_timeout_secs).suffix("s"));
+                        if ui.button("Unlock").clicked() && !self.passphrase_input.is_empty() {
+                            let pass = std::mem::take(&mut self.passphrase_input);
+                            let _ = self.bridge.tx.send(WorkerCmd::UnlockWallet {
+                                passphrase: pass,
+                                timeout_secs: self.unlock_timeout_secs,
+                            });
+                        }
+                        if ui.button("Lock Now").clicked() {
+                            let _ = self.bridge.tx.send(WorkerCmd::LockWallet);
+                        }
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label("Backup file:");
+                    ui.text_edit_singleline(&mut self.backup_path);
+                    if ui.button("Backup").clicked() && !self.backup_path.trim().is_empty() {
+                        let _ = self.bridge.tx.send(WorkerCmd::BackupWallet {
+                            destination: self.backup_path.trim().to_string(),
+                        });
+                    }
+                });
+            });
+        });
+
+        ui.add_space(10.0);
+        card(ui, "Import Watch-Only Output Descriptors (Coldcard / Jade / Trezor / Sparrow)", |ui| {
+            ui.weak("Paste one descriptor per line, e.g. wpkh([fingerprint/84h/0h/0h]xpub.../0/*) and .../1/*");
+            ui.add(
+                egui::TextEdit::multiline(&mut self.import_desc_text)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.horizontal(|ui| {
+                ui.label("Key range:");
+                ui.add(egui::DragValue::new(&mut self.import_range).range(10..=1000));
+                if primary_btn(ui, "Import Descriptors").clicked() {
+                    let descs: Vec<String> = self
+                        .import_desc_text
+                        .lines()
+                        .map(|l| l.trim().to_string())
+                        .filter(|l| !l.is_empty())
+                        .collect();
+                    if !descs.is_empty() {
+                        let _ = self.bridge.tx.send(WorkerCmd::ImportDescriptors {
+                            descriptors: descs,
+                            range: self.import_range,
+                        });
+                    }
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+        card(ui, "Active Wallet Descriptors (listdescriptors)", |ui| {
+            if self.wallet.descriptors.is_empty() {
+                ui.weak("No active descriptors.");
+            } else {
+                let mut copied = false;
+                for d in &self.wallet.descriptors {
+                    ui.horizontal(|ui| {
+                        ui.monospace(d);
+                        if ui.small_button("Copy").clicked() {
+                            ui.ctx().copy_text(d.clone());
+                            copied = true;
+                        }
+                    });
+                }
+                if copied {
+                    self.set_toast(true, "Descriptor copied");
+                }
+            }
+        });
+    }
+
+    fn render_node(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Node Connection, Peers & Indexes");
+        ui.add_space(8.0);
+
+        card(ui, "JSON-RPC Connection Settings", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Network:");
+                for c in [Chain::Main, Chain::Signet, Chain::Testnet4, Chain::Regtest] {
+                    if ui
+                        .selectable_label(self.cfg.chain == c, c.display_name())
+                        .clicked()
+                    {
+                        self.cfg.chain = c.clone();
+                        self.cfg.port = c.default_rpc_port();
+                        self.port_text = self.cfg.port.to_string();
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("Host:");
+                ui.add(egui::TextEdit::singleline(&mut self.cfg.host).desired_width(180.0));
+                ui.label("Port:");
+                ui.add(egui::TextEdit::singleline(&mut self.port_text).desired_width(70.0));
+            });
+            ui.checkbox(&mut self.cfg.use_cookie, "Authenticate via local .cookie file (recommended)");
+            if self.cfg.use_cookie {
+                ui.horizontal(|ui| {
+                    ui.label("Datadir:");
+                    ui.add(egui::TextEdit::singleline(&mut self.cfg.datadir).desired_width(360.0));
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label("RPC User:");
+                    ui.add(egui::TextEdit::singleline(&mut self.cfg.username).desired_width(160.0));
+                    ui.label("RPC Pass:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.cfg.password)
+                            .password(true)
+                            .desired_width(200.0),
+                    );
+                });
+            }
+            ui.add_space(6.0);
+            if primary_btn(ui, "Apply & Reconnect").clicked() {
+                if let Ok(p) = self.port_text.trim().parse::<u16>() {
+                    self.cfg.port = p;
+                }
+                let _ = self.bridge.tx.send(WorkerCmd::UpdateConfig(self.cfg.clone()));
+                self.set_toast(true, format!("Connecting to {}:{}...", self.cfg.host, self.cfg.port));
+            }
+        });
+
+        ui.add_space(10.0);
+        ui.columns(2, |cols| {
+            card(&mut cols[0], &format!("Connected Peers ({})", self.node.peers.len()), |ui| {
+                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                    egui::Grid::new("peers_grid")
+                        .striped(true)
+                        .num_columns(4)
+                        .spacing([10.0, 5.0])
+                        .show(ui, |ui| {
+                            ui.strong("Addr");
+                            ui.strong("Dir/Proto");
+                            ui.strong("Agent");
+                            ui.strong("Ping");
+                            ui.end_row();
+                            for p in &self.node.peers {
+                                ui.monospace(short_str(&p.addr, 24));
+                                let dir = if p.inbound { "IN" } else { "OUT" };
+                                let proto = if p.v2 { "v2" } else { "v1" };
+                                badge(ui, &format!("{} {}", dir, proto), if p.v2 { GREEN } else { BLUE });
+                                ui.monospace(short_str(&p.subver, 22));
+                                ui.monospace(
+                                    p.ping_ms
+                                        .map(|m| format!("{:.0} ms", m))
+                                        .unwrap_or_else(|| "-".to_string()),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                });
+            });
+
+            card(&mut cols[1], "Active Node Indexes", |ui| {
+                if self.node.indexes.is_empty() {
+                    ui.weak("No optional indexes reported.");
+                } else {
+                    for (name, synced, height) in &self.node.indexes {
+                        ui.horizontal(|ui| {
+                            ui.monospace(name);
+                            badge(
+                                ui,
+                                if *synced { "SYNCED" } else { "SYNCING" },
+                                if *synced { GREEN } else { AMBER },
+                            );
+                            ui.weak(format!("height {}", height));
+                        });
+                    }
+                }
+            });
+        });
+    }
+}
+
+impl eframe::App for BmcApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        ctx.set_visuals(if self.dark_mode {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        });
+
+        self.drain_events();
+
+        if self.last_poll.elapsed() >= Duration::from_secs(self.poll_secs) {
+            let _ = self.bridge.tx.send(WorkerCmd::RefreshAll);
+            self.last_poll = Instant::now();
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
+
+        self.render_topbar(ctx);
+        self.render_sidebar(ctx);
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if let Some((ok, msg, ts)) = self.toast.clone() {
+                if ts.elapsed() < Duration::from_secs(12) {
+                    callout(ui, if ok { GREEN } else { RED }, if ok { "Status" } else { "Error" }, &msg);
+                } else {
+                    self.toast = None;
+                }
+            }
+
+            egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
+                Tab::Overview => self.render_overview(ui),
+                Tab::Receive => self.render_receive(ui),
+                Tab::Send => self.render_send(ui),
+                Tab::Psbt => self.render_psbt(ui),
+                Tab::History => self.render_history(ui),
+                Tab::Wallets => self.render_wallets(ui),
+                Tab::Node => self.render_node(ui),
+            });
+        });
+    }
+}
+
+fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
+    let bg = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 36);
+    egui::Frame::none()
+        .fill(bg)
+        .stroke(Stroke::new(1.0_f32, color))
+        .rounding(Rounding::same(5.0))
+        .inner_margin(egui::Margin::symmetric(7.0, 2.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).color(color).strong().small().monospace());
+        });
+}
+
+fn primary_btn(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).color(Color32::WHITE).strong())
+            .fill(BTC_ORANGE)
+            .rounding(Rounding::same(6.0))
+            .min_size(Vec2::new(0.0, 28.0)),
+    )
+}
+
+fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::group(ui.style())
+        .rounding(Rounding::same(8.0))
+        .inner_margin(egui::Margin::same(12.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).strong().size(14.5));
+            ui.add_space(6.0);
+            body(ui);
+        });
+}
+
+fn metric_card(ui: &mut egui::Ui, title: &str, value: &str, sub: &str, accent: Color32) {
+    egui::Frame::group(ui.style())
+        .rounding(Rounding::same(8.0))
+        .inner_margin(egui::Margin::same(12.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).small().weak().strong());
+            ui.add_space(4.0);
+            ui.label(RichText::new(value).color(accent).strong().monospace().size(18.0));
+            ui.weak(sub);
+        });
+}
+
+fn callout(ui: &mut egui::Ui, color: Color32, title: &str, msg: &str) {
+    let bg = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26);
+    egui::Frame::none()
+        .fill(bg)
+        .stroke(Stroke::new(1.2_f32, color))
+        .rounding(Rounding::same(7.0))
+        .inner_margin(egui::Margin::same(10.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).color(color).strong());
+            ui.label(msg);
+        });
+    ui.add_space(6.0);
+}
+
+fn short_str(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let head: String = s.chars().take(max.saturating_sub(3)).collect();
+        format!("{}...", head)
+    }
+}

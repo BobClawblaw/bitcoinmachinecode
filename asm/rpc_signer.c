@@ -236,17 +236,23 @@ static long long signer_now_ms(void){
     return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
 }
 
+#define SIGNER_MAX_OUT (512u * 1024u)
+
 static rj_val* signer_run(const char* args, long* ec, const char** em){
     static __thread char errbuf[256];
     if (!g_signer_cmd[0]){
         *ec = -1; *em = "Error: restart bitcoind with -signer=<cmd>";
         return NULL;
     }
-    char cmd[2048];
-    if (snprintf(cmd, sizeof cmd, "%s %s", g_signer_cmd, args) >= (int)sizeof cmd){
-        *ec = -1; *em = "signer command too long"; return NULL; }
-    char* out = malloc(65536);
-    if (!out){ *ec = -1; *em = "out of memory"; return NULL; }
+    size_t cmdcap = strlen(g_signer_cmd) + strlen(args) + 4;
+    if (cmdcap > 512u * 1024u){
+        *ec = -1; *em = "signer command too long"; return NULL;
+    }
+    char* cmd = (char*)malloc(cmdcap);
+    if (!cmd){ *ec = -1; *em = "out of memory"; return NULL; }
+    snprintf(cmd, cmdcap, "%s %s", g_signer_cmd, args);
+    char* out = (char*)malloc(SIGNER_MAX_OUT);
+    if (!out){ free(cmd); *ec = -1; *em = "out of memory"; return NULL; }
     /* H-17: release g_exec_lock while waiting for the external signer process
      * so a slow/hung hardware signer never freezes the entire RPC server, and
      * enforce a bounded deadline via poll() + SIGTERM/SIGKILL cleanup. */
@@ -254,6 +260,7 @@ static rj_val* signer_run(const char* args, long* ec, const char** em){
     pthread_mutex_lock(&g_signer_mu);
     int rfd = -1;
     pid_t pid = signer_spawn(cmd, &rfd);
+    free(cmd);
     if (pid < 0){
         pthread_mutex_unlock(&g_signer_mu);
         if (rpc_exec_yield_end) rpc_exec_yield_end();
@@ -263,7 +270,7 @@ static rj_val* signer_run(const char* args, long* ec, const char** em){
     size_t n = 0;
     int timed_out = 0;
     long long deadline = signer_now_ms() + (long long)g_signer_timeout_ms;
-    while (n < 65535){
+    while (n < SIGNER_MAX_OUT - 1){
         long long rem = deadline - signer_now_ms();
         if (rem <= 0){ timed_out = 1; break; }
         struct pollfd pfd; pfd.fd = rfd; pfd.events = POLLIN; pfd.revents = 0;
@@ -273,7 +280,7 @@ static rj_val* signer_run(const char* args, long* ec, const char** em){
             if (errno == EINTR) continue;
             break;
         }
-        ssize_t k = read(rfd, out + n, 65535 - n);
+        ssize_t k = read(rfd, out + n, (SIGNER_MAX_OUT - 1) - n);
         if (k > 0){ n += (size_t)k; continue; }
         if (k < 0 && errno == EINTR) continue;
         break;
@@ -392,5 +399,62 @@ int rpc_signer_display(const char* fingerprint, const char* desc,
     rj_obj_set(o, "address", rj_str(addr->str));
     rj_free(v);
     *res = o;
+    return 1;
+}
+
+/* signtx: hand a base64 PSBT to the configured external hardware signer
+ * (`<cmd> [--fingerprint <fp>] signtx '<psbt>'`) and extract `{"psbt": "..."}`. */
+int rpc_signer_signtx(const char* fingerprint, const char* psbt_b64,
+                      char** signed_psbt_out, long* ec, const char** em){
+    static __thread char sigerr[256];
+    if (signed_psbt_out) *signed_psbt_out = NULL;
+    if (!psbt_b64 || !psbt_b64[0]){
+        *ec = -8; *em = "signtx requires a non-empty PSBT"; return 0;
+    }
+    size_t plen = strlen(psbt_b64);
+    if (plen > 384u * 1024u){
+        *ec = -8; *em = "PSBT too large for external signer"; return 0;
+    }
+    size_t qpcap = plen * 4 + 8;
+    char* qp = (char*)malloc(qpcap);
+    if (!qp){ *ec = -7; *em = "out of memory"; return 0; }
+    if (!sq(psbt_b64, qp, (unsigned long)qpcap)){
+        free(qp); *ec = -8; *em = "PSBT quoting failed"; return 0;
+    }
+    char qf[136]; qf[0] = 0;
+    if (fingerprint && fingerprint[0]){
+        if (!sq(fingerprint, qf, sizeof qf)){
+            free(qp); *ec = -8; *em = "fingerprint too long"; return 0;
+        }
+    }
+    size_t argcap = strlen(qp) + strlen(qf) + 64;
+    char* args = (char*)malloc(argcap);
+    if (!args){ free(qp); *ec = -7; *em = "out of memory"; return 0; }
+    if (qf[0]) snprintf(args, argcap, "--fingerprint %s signtx %s", qf, qp);
+    else       snprintf(args, argcap, "signtx %s", qp);
+    free(qp);
+
+    rj_val* v = signer_run(args, ec, em);
+    free(args);
+    if (!v) return 0;
+
+    rj_val* psbt = (v->typ == RJ_OBJ) ? rj_obj_get(v, "psbt") : NULL;
+    if (!psbt || psbt->typ != RJ_STR || !psbt->str || !psbt->str[0]){
+        rj_val* er = (v->typ == RJ_OBJ) ? rj_obj_get(v, "error") : NULL;
+        if (er && er->typ == RJ_STR && er->str && er->str[0]){
+            snprintf(sigerr, sizeof sigerr, "external signer error: %.220s", er->str);
+            *em = sigerr;
+        } else {
+            *em = "the external signer did not return a signed PSBT";
+        }
+        *ec = -1;
+        rj_free(v);
+        return 0;
+    }
+    char* dup = strdup(psbt->str);
+    rj_free(v);
+    if (!dup){ *ec = -7; *em = "out of memory"; return 0; }
+    if (signed_psbt_out) *signed_psbt_out = dup;
+    else free(dup);
     return 1;
 }

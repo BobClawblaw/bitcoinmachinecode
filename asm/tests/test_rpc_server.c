@@ -187,6 +187,7 @@ extern int rpc_method_lock_class(const char* m);
 extern int rpc_body_fast(const char* body, unsigned long blen);
 
 int main(void) {
+    remove("wallet.idx"); remove("data/wallet.idx");
     /* ---- spin up the REAL server daemon on an ephemeral port ---- */
     int pout[2]; if (pipe(pout) < 0){ perror("pipe"); return 1; }
     pid_t srv = fork();
@@ -292,9 +293,11 @@ int main(void) {
     raw_exchange(port, req, strlen(req));
     ck("V2 success HTTP 200", has_prefix(raw_out, "HTTP/1.1 200 OK"));
     {
+        /* Second getnewaddress call advances cleanly to BIP84 index 1 (no reuse). */
+        char addr1[96]; wallet_derive_p2wpkh_address(addr1, 96, seed, 1);
         char wenvel[256];
         snprintf(wenvel, sizeof wenvel,
-            "{\"jsonrpc\":\"2.0\",\"result\":\"%s\",\"id\":1}", addr);
+            "{\"jsonrpc\":\"2.0\",\"result\":\"%s\",\"id\":1}", addr1);
         char* body = strstr(raw_out, "\r\n\r\n");
         ck("V2 success envelope bit-exact (jsonrpc+result+id)",
            body && strncmp(body + 4, wenvel, strlen(wenvel)) == 0);
@@ -922,6 +925,7 @@ int main(void) {
         free(out);
     }
 
+    remove("wallet.idx"); remove("data/wallet.idx");
     printf("\n%s (%d failures)\n", fails ? "TESTS FAILED" : "ALL TESTS PASSED", fails);
     return fails ? 1 : 0;
 }
