@@ -282,9 +282,9 @@
           </p>
         </div>
         <div class="card">
-          <h3>5. Over-Scoped Assembly &amp; Monoliths</h3>
+          <h3>5. Assembly Tooling &amp; C Monoliths</h3>
           <p>
-            Hand-written assembly shines in ~8&ndash;12k LOC of pure cryptographic inner loops (<code>sha256</code>, <code>secp256k1</code>, <code>muhash</code>). Putting ~85k+ LOC of P2P state machines, LSM compaction, and block-store control flow in dual assembly&mdash;plus a 14,680-LOC <code>main.c</code>&mdash;creates a massive security and reviewer onboarding wall.
+            Keeping the core engine in hand-authored assembly is <code>bmc</code>'s defining mission, but maintaining ~97.5k LOC across two architectures without checked assembly cursor macros, single-source spec codegen, an automated AArch64 ABI/syscall auditor, and decomposed C modules (breaking up 14,680-LOC <code>main.c</code>) creates a steep review wall.
           </p>
         </div>
         <div class="card">
@@ -324,14 +324,14 @@
           </thead>
           <tbody>
             <tr>
-              <td><strong>Phase 1: Shrink Assembly &amp; Unify Parsers</strong></td>
+              <td><strong>Phase 1: Assembly-Native Hardening &amp; Shadow Consensus</strong></td>
               <td>Months 1&ndash;4</td>
-              <td>Confine assembly strictly to verified pure-function crypto/hashing kernels (~8&ndash;12k LOC). Migrate P2P framing, LSM/store control flow, and Script VM control flow into a single bounds-checked C23 or Rust layer. Replace all 7+ hand-rolled parsers with one checked <code>tx_cursor.h</code>. Add an optional <code>--consensus-engine=kernel</code> mode backed by Bitcoin Core's <code>libbitcoinkernel</code> for zero-split-risk production deployments.</td>
+              <td>Keep the core engine in hand-authored assembly while eliminating structural bug classes mechanically: standardize checked cursor/bounds macros (<code>asm/macros_safe.inc</code>, <code>port/osx/macros_safe.inc</code>), add an automated AArch64 ABI &amp; Darwin syscall auditor (<code>scripts/arm64_abi_audit.py</code>), generate shared consensus constants from one spec (<code>scripts/gen_consensus_inc.py</code>), and add selectable <code>--consensus-engine=bmc|dual|kernel</code> via <code>libbitcoinkernel</code> for 24/7 live mainnet shadow validation and optional zero-split deployments.</td>
             </tr>
             <tr>
-              <td><strong>Phase 2: Continuous Adversarial Fuzzing</strong></td>
-              <td>Months 2&ndash;6 (Ongoing)</td>
-              <td>Deploy 24/7 libFuzzer/AFL++ (and OSS-Fuzz) differential fuzzing against Bitcoin Core across P2P wire framing, BIP324, compact blocks, Script/Tapscript, PSBT/Miniscript, mempool policy, RPC JSON, and corrupted LSM files. Add an automated AArch64 ABI/frame static auditor for remaining <code>port/osx/*.S</code> kernels.</td>
+              <td><strong>Phase 2: Continuous Adversarial Fuzzing (Asm + C + Core Diff)</strong></td>
+              <td>Months 1&ndash;6 (Ongoing)</td>
+              <td>Run 24/7 coverage-guided fuzzing across C boundaries (ASan/UBSan + libFuzzer/AFL++) and <strong>double-sided <code>PROT_NONE</code> guard-page harnesses + hardware/binary branch coverage</strong> directly against <code>asm/*.asm</code> &amp; <code>port/osx/*.S</code>. Link Bitcoin Core's consensus libs <em>in-process</em> (10k&ndash;50k exec/sec) seeded with <code>qa-assets</code>, replay corpora across x86-64/ARM64 in GitHub Actions CI, plug into <code>bitcoinfuzz</code>, and expand Z3/SMT proofs in <code>formal/</code>.</td>
             </tr>
             <tr>
               <td><strong>Phase 3: Decompose Monoliths &amp; Operational Parity</strong></td>

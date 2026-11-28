@@ -236,10 +236,11 @@ Legitimate Bitcoin infrastructure requires verifiable supply-chain security:
 - **Tagged semantic releases** with clear upgrade/deprecation notes and multi-maintainer GPG attestations (repository tags stopped at `build-attestation-2026-09-10`, leaving `main` as a rolling branch).
 - **Independent review quorum and public CVE/security response process** so no single actor or model failure can silently introduce a consensus or wallet backdoor.
 
-### Barrier 5: Architectural Debt & Over-Scoped Assembly
-Hand-written assembly is genuinely valuable in **~5,000–10,000 LOC** of hot pure-function cryptographic and hashing inner loops (`sha256`, `secp256k1`, `muhash`, `chacha20`, `bech32`/`base58`), where register allocation and SIMD/ADX/SHA-NI instructions yield measurable speedups.
-
-Maintaining **~85,000+ LOC of assembly** for P2P protocol state machines (`bitcoind.asm`, `bitcoin_serve.asm`), block archive management (`bitcoin_store.asm`), LSM compaction (`bitcoin_utxo_lsm.asm`), and script interpreter control flow delivers little to no performance win over `-O3` C/Rust while imposing massive security, readability, and multi-architecture maintenance costs. Combined with 14,680-LOC `main.c` and 7+ duplicated binary parsers, this creates an extreme onboarding wall for independent human reviewers and contributors.
+### Barrier 5: Architectural Debt & Assembly Verification Tooling
+Keeping the core engine in hand-authored assembly is the defining thesis of `bmc`, and it delivers real speed on crypto, hashing, and archive paths. However, hand-authoring ~97.5k LOC across two assembly architectures without **assembly-native safety tooling** creates a steep maintenance and review barrier:
+- Linux x86-64 has automated ABI stack and callee-saved static auditors, whereas macOS ARM64 (`port/osx/*.S`) lacked an equivalent static AArch64 ABI/syscall auditor.
+- Binary/CompactSize parsing was hand-rolled in 7+ separate places rather than unified behind checked assembly cursor macros and single-source spec-generated `.inc` tables.
+- 14,680-LOC `asm/daemon/main.c` and four >4,500-LOC RPC/mempool C files make external contributor onboarding and independent human review unnecessarily difficult.
 
 ### Barrier 6: Ecosystem & Operational Maturity
 Production Bitcoin users rarely run a node in isolation; they connect LND, Core Lightning (CLN), LDK, Electrum servers, hardware signers, accounting pipelines, and monitoring stacks. Those ecosystems depend on:
@@ -268,16 +269,15 @@ Production Bitcoin users rarely run a node in isolation; they connect LND, Core 
 
 If the goal is to evolve `bmc` from an extraordinary high-speed experimental node into a **legitimate, trusted alternative Bitcoin client**, feature additions should stop and engineering should focus on four structural phases:
 
-### Phase 1: Shrink Assembly to Crypto Kernels & Unify Parsers (Months 1–4)
-1. **Confine assembly strictly to verified pure-function kernels** (`sha256`, `secp256k1`, `muhash`, `chacha20`, `base58` — ~8–12k LOC total).
-2. **Migrate P2P wire handling, storage/LSM control flow, and script VM control flow out of dual x86-64/ARM64 assembly** into a single memory-checked C23 or Rust implementation—eliminating 80%+ of the assembly attack surface and ending cross-architecture consensus drift permanently.
-3. **Unify all binary/CompactSize parsing** into one bounds-checked cursor library (`tx_cursor.h` / `buf_reader.h`) with zero raw pointer-addition bounds checks.
-4. **Add an optional `libbitcoinkernel` consensus backend (`--consensus-engine=kernel`)**: this single step lets operators enjoy `bmc`'s 3× faster IBD, monotonic archive, and zero-delay Esplora/index stack with **zero consensus-split risk** relative to Bitcoin Core.
+### Phase 1: Assembly-Native Hardening, Static Auditing & Shadow Consensus (Months 1–4)
+1. **Enforce assembly-native memory safety without abandoning assembly:** Standardize checked cursor & buffer-bounds macros (`asm/macros_safe.inc` and `port/osx/macros_safe.inc`) that always check unsigned remaining bytes (`remaining < len`) rather than `ptr + len > end`, eliminating pointer-wrap bugs across all assembly parsers by construction.
+2. **Close cross-architecture drift mechanically:** Add an automated AArch64 static ABI/frame/syscall auditor (`scripts/arm64_abi_audit.py`) matching Linux's `abi_stack_audit.py`, and generate shared consensus constants, limits, and error codes from a single spec (`scripts/gen_consensus_inc.py`) into both NASM and AArch64 `.inc` headers.
+3. **Add selectable `libbitcoinkernel` shadow/dual consensus (`--consensus-engine=bmc|dual|kernel`):** Keep `bmc`'s assembly engine as the primary validator while enabling `dual` shadow mode (validating every live mainnet block & mempool tx against Core and dumping instant reproducers on any mismatch) and an optional `kernel` mode for operators who want zero consensus-split risk alongside `bmc`'s 3× faster IBD, monotonic archive, and native Esplora stack.
 
-### Phase 2: Continuous Adversarial Fuzzing & Cross-Arch Static Verification (Months 2–6, Ongoing)
-1. **Stand up 24/7 libFuzzer/AFL++ (and apply for OSS-Fuzz)** covering P2P message framing, BIP324 transport, compact blocks, Script/Tapscript differential fuzzing against Core, PSBT/Miniscript, mempool policy, HTTP/JSON-RPC, and mutated LSM/archive files.
-2. **Build an AArch64 ABI/frame/register static auditor** for any remaining `port/osx/*.S` crypto kernels so macOS Apple Silicon matches Linux's static safety gate.
-3. **Run continuous differential mempool & reorg fuzzing** against Bitcoin Core v31.1+ in CI on every PR.
+### Phase 2: Continuous Adversarial Fuzzing (Assembly + C + In-Process Core Diff) (Months 1–6, Ongoing)
+1. **Deploy 24/7 coverage-guided fuzzing across C and assembly:** Run libFuzzer/AFL++ with ASan+UBSan on all C attack surfaces (HTTP/RPC, PSBT/Miniscript, mempool policy, compact blocks, BIP324) and **double-sided `PROT_NONE` guard-page harnesses + binary/hardware branch coverage (AFL++ QEMU/Frida or Honggfuzz)** directly against `asm/*.asm` and `port/osx/*.S`.
+2. **In-process Core differential fuzzing:** Link Bitcoin Core's consensus/script libraries directly into the fuzzing binary (eliminating slow pipe IPC) seeded with Core's public `qa-assets` corpus, comparing verdict, `ScriptError`, full stack, sigops, and txid/wtxid at 10k–50k exec/sec per core.
+3. **Cross-architecture lockstep replay & `bitcoinfuzz`:** Replay discovered corpora across Core, x86-64 `bmc`, and ARM64 `bmc` in CI (`.github/workflows/ci.yml`), register `bmc` in [`bitcoinfuzz`](https://github.com/bitcoinfuzz/bitcoinfuzz), and expand SMT/Z3 proofs in `formal/` over CompactSize varint decoding and `CScriptNum` arithmetic.
 
 ### Phase 3: Decompose Monoliths, Fix Operational Parity & Harden Wallet (Months 4–10)
 1. **Break up the monoliths:** Split `asm/daemon/main.c` (14,680 LOC) into cohesive subsystems (boot/config, process supervisor, IBD coordinator, peer manager, shutdown); decompose `rpc_chain.c`, `rpc_commands.c`, `utxo_live.c`, and `bitcoin_mempool_policy.c`.
@@ -297,4 +297,4 @@ If the goal is to evolve `bmc` from an extraordinary high-speed experimental nod
 
 `bmc` has already proven something genuinely important: Bitcoin full-node IBD and indexing do not have to take 10 hours or require a multi-daemon stack (`bitcoind` + `electrs`/`fulcrum`) to power modern explorers. Its custom LSM UTXO engine, pipelined monotonic archive, zero-delay sorted-run indexes, native Esplora facade, and `libsecp256k1`-speed assembly are real engineering achievements verified to the exact MuHash3072 UTXO digest against Bitcoin Core v31.1.
 
-However, **speed is not legitimacy in Bitcoin**. Legitimacy comes from minimal attack surface, provable consensus equivalence, continuous adversarial fuzzing, reproducible builds, and independent human scrutiny. Until `bmc` shrinks its assembly boundary, eliminates its monoliths, adds continuous fuzzing (and ideally optional `libbitcoinkernel` validation), and undergoes independent human security review, its honest role is clear: **a fast, impressive, experimental research and explorer node—not yet a replacement for Bitcoin Core in production custody or consensus validation.**
+However, **speed is not legitimacy in Bitcoin**. Legitimacy comes from verifiable invariants, provable consensus equivalence, continuous adversarial fuzzing across both C and assembly, reproducible builds, and independent human scrutiny. Until `bmc` backs its assembly core with continuous guard-paged/in-process differential fuzzing, automated cross-arch static auditing, optional `dual`/`kernel` shadow validation, decomposed C monoliths, and independent human security review, its honest role is clear: **a fast, impressive, experimental research and explorer node—not yet a replacement for Bitcoin Core in production custody or consensus validation.**

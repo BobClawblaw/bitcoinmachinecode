@@ -31,6 +31,9 @@ if [ -z "${CORE_BENCH_BLOCK:-}" ] && [ -f "$here/../../asm/tests/fixtures/block4
     export CORE_BENCH_BLOCK=tests/fixtures/block413567.raw
 fi
 if [ $build -eq 1 ]; then
+    echo "== static audits: AArch64 ABI/syscall & dual-arch consensus limits"
+    python3 "$here/../../scripts/arm64_abi_audit.py" --osxdir "$here" --check || exit 2
+    python3 "$here/../../scripts/gen_consensus_inc.py" --root "$here/../.." --check || exit 2
     echo "== building: daemon objects, tools, test helpers"
     bash "$here/build_daemon.sh" 2>&1 | tail -1 || exit 2
     bash "$here/build_tools.sh" 2>&1 | tail -1 || exit 2

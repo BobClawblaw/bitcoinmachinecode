@@ -364,10 +364,11 @@ _tx_txid:
 	b.hs	.Ltxi_fail
 	bl	.Ltx_varint
 	cbz	x11, .Ltxi_fail
-	/* width-conditional cap: only the 0xff branch is capped on x86 */
+	/* width-conditional cap: only the 0xff branch is capped on x86.
+	 * Use x13 for MAX_SIZE so x9 (varint_end cursor) is NEVER clobbered. */
 	cbz	w12, .Ltxi_s_nocap
-	mov	x9, #0x02000000
-	cmp	x10, x9
+	mov	x13, #0x02000000
+	cmp	x10, x13
 	b.hi	.Ltxi_fail
 .Ltxi_s_nocap:
 	/* next = varint_end + len + 4 */
@@ -403,8 +404,8 @@ _tx_txid:
 	bl	.Ltx_varint
 	cbz	x11, .Ltxi_fail
 	cbz	w12, .Ltxi_p_nocap
-	mov	x9, #0x02000000
-	cmp	x10, x9
+	mov	x13, #0x02000000
+	cmp	x10, x13
 	b.hi	.Ltxi_fail
 .Ltxi_p_nocap:
 	add	x9, x9, x10
@@ -453,13 +454,11 @@ _tx_txid:
 	mov	w0, #0
 .Ltxi_ret:
 	/* ldp x27,x27,[sp],#16 is CONSTRAINED UNPREDICTABLE (Rt==Rt2) and
-	 * raises SIGILL on Apple Silicon.  Pop the doubled x27 slot with a
-	 * single ldr; the pair's second 8 bytes are simply not addressed --
-	 * fold them into the next ldp by popping x27 from [sp] and letting
-	 * the following ldp take [sp+8].  Total pop must stay 96 bytes:
-	 * ldr (8) + add (8) + 5x ldp (80) = 96, sp stays 16-aligned. */
-	ldr	x27, [sp], #8
-	add	sp, sp, #8
+	 * raises SIGILL on Apple Silicon.  Pop the 16-byte x27 slot in one
+	 * post-indexed ldr so sp stays strictly 16-byte aligned at every
+	 * instruction boundary (verified by scripts/arm64_abi_audit.py):
+	 * ldr (16) + 5x ldp (80) = 96 bytes total. */
+	ldr	x27, [sp], #16
 	ldp	x25, x26, [sp], #16
 	ldp	x23, x24, [sp], #16
 	ldp	x21, x22, [sp], #16

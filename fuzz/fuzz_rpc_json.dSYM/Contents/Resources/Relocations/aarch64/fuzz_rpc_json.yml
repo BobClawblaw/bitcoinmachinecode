@@ -1,0 +1,5 @@
+---
+triple:          'arm64-apple-darwin'
+binary-path:     fuzz_rpc_json
+relocations:     []
+...

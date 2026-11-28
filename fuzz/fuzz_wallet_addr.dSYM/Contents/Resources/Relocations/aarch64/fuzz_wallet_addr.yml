@@ -1,0 +1,5 @@
+---
+triple:          'arm64-apple-darwin'
+binary-path:     fuzz_wallet_addr
+relocations:     []
+...

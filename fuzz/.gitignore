@@ -1,0 +1,13 @@
+# Built fuzz binaries and runtime artifacts
+fuzz_tx_asm
+fuzz_script_asm
+fuzz_cons_asm
+fuzz_miniscript
+fuzz_wallet_addr
+fuzz_rpc_json
+fuzz_script_diff_inproc
+lf_*
+*.o
+crashes/
+fuzz_continuous.log
+corpus/

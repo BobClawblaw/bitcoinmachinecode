@@ -1,0 +1,57 @@
+name: Static Audits, Sanitizers & Fuzz Corpus CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  static-audits-and-linux:
+    name: Linux x86-64 (Audits, ASan/UBSan & Guard-Paged Fuzz)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y nasm gcc g++ make python3
+
+      - name: Run cross-architecture static auditors
+        run: |
+          python3 scripts/gen_consensus_inc.py --check
+          python3 scripts/arm64_abi_audit.py --check
+          python3 scripts/abi_stack_audit.py --asmdir asm --external-only --check
+          python3 scripts/abi_callee_saved_audit.py --asmdir asm --check
+          python3 scripts/makefile_prereq_audit.py --check
+          python3 scripts/makefile_runlist_audit.py
+          python3 scripts/log_literal_len_check.py
+
+      - name: Run ASan/UBSan sanitizer gate & 2026-11-27 audit regression suite
+        run: |
+          make -C asm san-check
+          make -C asm tests/test_audit_2026_11_27
+          ./asm/tests/test_audit_2026_11_27
+
+      - name: Build & run guard-paged assembly + C fuzz corpus replay & smoke campaign
+        run: |
+          make -C fuzz replay
+          make -C fuzz smoke
+
+  macos-arm64:
+    name: macOS Apple Silicon (AArch64 Audit, Hardened Build & Fuzz)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run AArch64 ABI & dual-arch consensus checks
+        run: |
+          python3 scripts/gen_consensus_inc.py --check
+          python3 scripts/arm64_abi_audit.py --check
+
+      - name: Build hardened macOS daemon & run guard-paged ARM64 fuzz suite
+        run: |
+          bash port/osx/build_daemon.sh
+          make -C fuzz replay
+          make -C fuzz smoke

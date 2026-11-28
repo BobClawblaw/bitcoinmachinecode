@@ -1,0 +1,18 @@
+[Unit]
+Description=Bitcoin Machine Code (bmc) 24/7 Continuous Adversarial Fuzzer
+After=local-fs.target
+
+[Service]
+Type=simple
+WorkingDirectory=/path/to/bitcoinmachinecode/fuzz
+ExecStart=/path/to/bitcoinmachinecode/fuzz/run_continuous_fuzz.sh
+Environment=SLICE_SEC=120
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=200%
+MemoryMax=4G
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
