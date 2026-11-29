@@ -193,8 +193,8 @@
       <div class="callout ok">
         <div class="callout-title">Continuous Fuzzing Attestation (<a href="fuzzing.html">Full Fuzzing Page</a> &middot; <code>docs/audits/FUZZING_ATTESTATION.md</code>)</div>
         As of <code>2026-11-28</code> (commit <code>579e9b61</code>), the 24/7 <code>bmc-fuzz.service</code> runner has logged
-        <strong>143.62 billion (143,617,145,004)</strong> mutated executions across 7 targets (guard-paged x86-64 NASM, ASan/UBSan C,
-        and <strong>18.71 billion</strong> in-process Bitcoin Core v31.1 <code>EvalScript</code> differential comparisons) with
+        <strong>248.70 billion (248,702,148,162)</strong> mutated executions across 7 targets (guard-paged x86-64 NASM, ASan/UBSan C,
+        and <strong>36.44 billion</strong> in-process Bitcoin Core v31.1 <code>EvalScript</code> differential comparisons) with
         <strong>0 crashes and 0 consensus mismatches</strong>. Cumulative totals are persisted atomically in <code>fuzz/fuzz_stats.json</code>
         and rendered via <code>fuzz/record_fuzz_stats.py</code> into
         <a href="https://github.com/BobClawblaw/bitcoinmachinecode/blob/main/docs/audits/FUZZING_ATTESTATION.md" target="_blank" rel="noopener"><code>docs/audits/FUZZING_ATTESTATION.md</code></a>.
