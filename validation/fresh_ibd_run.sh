@@ -74,7 +74,7 @@ DLSHAPE=${DLSHAPE:-}
 READY_WAIT=${READY_WAIT:-auto}
 READY_TIMEOUT_S=${READY_TIMEOUT_S:-21600}
 . "$(dirname "$0")/lib/ibd_harness_lib.sh"
-ORACLE=${ORACLE:-"/storage/bitcoin-core-v31.1/bin/bitcoin-cli -conf=/storage/core-oracle/bitcoin.conf -datadir=/storage/core-oracle"}
+ORACLE=${ORACLE:-"/storage/bitcoin-core-v32.1/bin/bitcoin-cli -conf=/storage/core-oracle/bitcoin.conf -datadir=/storage/core-oracle"}
 PH="$DEST/phase.log"; PROG="$DEST/progress.log"
 ts(){ date -u +%Y-%m-%dT%H:%M:%SZ; }
 ph(){ echo "$(ts) $*" | tee -a "$PH"; }

@@ -87,7 +87,7 @@ int main(void){
     ck("mainnet carries a floor", g_chainp->min_chain_work_hex && g_chainp->min_chain_work_hex[0]);
     ck("  and it is Core's value",
        !strcmp(g_chainp->min_chain_work_hex,
-               "0000000000000000000000000000000000000001128750f82f4c366153a3a030"));
+               "000000000000000000000000000000000000000145ec036acc5ba740052af1a0"));
     chainparams_select("regtest");
     ck("regtest has NO floor, exactly as Core leaves it",
        !g_chainp->min_chain_work_hex || !g_chainp->min_chain_work_hex[0]);

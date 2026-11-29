@@ -45,8 +45,8 @@ OUT="$DD/watch.log"; LOG="$DD/debug.log"
 WATCH_READY=${WATCH_READY:-1}
 READY_MAX_S=${READY_MAX_S:-21600}   # give up on READY after 6 h past IBD_END
 TICK=${WATCH_TICK_S:-60}            # the look interval; only a test shortens it
-ORACLE=${ORACLE:-"/storage/bitcoin-core-v31.1/bin/bitcoin-cli -conf=/storage/core-oracle/bitcoin.conf -datadir=/storage/core-oracle"}
-CORE_CLI=${CORE_CLI:-/storage/bitcoin-core-v31.1/bin/bitcoin-cli}
+ORACLE=${ORACLE:-"/storage/bitcoin-core-v32.1/bin/bitcoin-cli -conf=/storage/core-oracle/bitcoin.conf -datadir=/storage/core-oracle"}
+CORE_CLI=${CORE_CLI:-/storage/bitcoin-core-v32.1/bin/bitcoin-cli}
 w(){ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >> "$OUT"; }
 hms(){ printf '%d h %d m %d s' $(($1/3600)) $(($1%3600/60)) $(($1%60)); }
 listening(){ ss -ltnH "( sport = :$PORT )" 2>/dev/null | grep -q .; }
@@ -54,14 +54,15 @@ w "START watching $DD (rpc :$PORT); bench started $(cat "$DD/BENCH_START.txt" 2>
 # CPU time and peak memory beside the run (operator rule 2026-10-05: every
 # run, both sides, the same way as bmc's harness). /proc only, plus systemd's
 # own accounting for the unit -- neither is an RPC to the node.
-SAMPLER="$(dirname "$0")/proc_sampler.sh"; CORE_EXE=${CORE_EXE:-/storage/bitcoin-core-v31.1/bin/bitcoind}
+SAMPLER="$(dirname "$0")/proc_sampler.sh"; CORE_EXE=${CORE_EXE:-/storage/bitcoin-core-v32.1/bin/bitcoind}
 if [ -f "$SAMPLER" ]; then
     setsid nohup bash "$SAMPLER" --exe "$CORE_EXE" "$DD/proc.log" 5 > /dev/null 2>&1 < /dev/null &
     SAMPLER_PID=$!; trap 'kill "$SAMPLER_PID" 2>/dev/null' EXIT
     w "SAMPLER pid=$SAMPLER_PID $DD/proc.log every 5 s (cpu, rss, pss, peaks) for $CORE_EXE"
 else w "WARN no $SAMPLER -- no CPU/memory sampling"; fi
+CORE_UNIT=${CORE_UNIT:-bitcoin-core-bench.service}
 mem_line(){ { [ -s "$DD/proc.log" ] && tail -1 "$DD/proc.log" | cut -d' ' -f2- || echo "no proc.log"; }
-            echo "systemd MemoryPeak=$(systemctl show bitcoin-core-bench.service -p MemoryPeak --value 2>/dev/null) CPUUsageNSec=$(systemctl show bitcoin-core-bench.service -p CPUUsageNSec --value 2>/dev/null)"; }
+            echo "systemd MemoryPeak=$(systemctl show "$CORE_UNIT" -p MemoryPeak --value 2>/dev/null) CPUUsageNSec=$(systemctl show "$CORE_UNIT" -p CPUUsageNSec --value 2>/dev/null)"; }
 seen=""; tw_said=0; off=0
 while :; do
     for c in $(ibd_rpc_clients "$PORT"); do

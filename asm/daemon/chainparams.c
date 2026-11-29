@@ -159,7 +159,7 @@ static const struct hdr_anchor MAIN_HDR_ANCHORS[] = {
 };
 static const chainparams_t PARAMS_MAIN = {
     .id = CHAIN_MAIN, .name = "main",
-    .min_chain_work_hex = "0000000000000000000000000000000000000001128750f82f4c366153a3a030",
+    .min_chain_work_hex = "000000000000000000000000000000000000000145ec036acc5ba740052af1a0",
     .magic = 0xd9b4bef9u,            /* f9 be b4 d9 on the wire            */
     .default_port = 8333, .default_rpc_port = 8332,
     .genesis = GENESIS_MAIN, .genesis_len = 285,
@@ -169,7 +169,7 @@ static const chainparams_t PARAMS_MAIN = {
     .p2pkh_version = 0x00, .p2sh_version = 0x05, .wif_version = 0x80,
     .bech32_hrp = "bc",
     .xpub_version = 0x0488B21Eu, .xprv_version = 0x0488ADE4u,
-    .assumevalid = "00000000000000000000ccebd6d74d9194d8dcdc1d177c478e094bfad51ba5ac",   /* Core v31.99 defaultAssumeValid, height 938343 */
+    .assumevalid = "00000000000000000000748969ec33043c0e52a763c6dd5193861f559f2c72e3",   /* Core v32.1 defaultAssumeValid, height 966143 */
     .hdr_anchors = MAIN_HDR_ANCHORS, .n_hdr_anchors = (int)(sizeof MAIN_HDR_ANCHORS / sizeof MAIN_HDR_ANCHORS[0]),
     .dns_seeds = 1,
     .allow_min_difficulty = 0,
@@ -204,7 +204,7 @@ static const chainparams_t PARAMS_TESTNET4 = {
      * testnet4 fork cleared reorg_work_meets_minimum when it should not.
      * Core kernel/chainparams.cpp testnet4 nMinimumChainWork. No mainnet
      * effect; testnet4 anti-DoS only. */
-    .min_chain_work_hex = "0000000000000000000000000000000000000000000009a0fe15d0177d086304",
+    .min_chain_work_hex = "000000000000000000000000000000000000000000000e346a558455ade8eca9",
     .magic = 0x283f161cu,            /* 1c 16 3f 28 on the wire            */
     .default_port = 48333, .default_rpc_port = 48332,
     .genesis = GENESIS_T4, .genesis_len = 261,
@@ -213,7 +213,7 @@ static const chainparams_t PARAMS_TESTNET4 = {
     .pow_no_retargeting = 0, .pow_limit_bits = 0x1d00ffffu,
     .p2pkh_version = 0x6f, .p2sh_version = 0xc4, .wif_version = 0xef,
     .bech32_hrp = "tb",
-    .assumevalid = "0000000002368b1e4ee27e2e85676ae6f9f9e69579b29093e9a82c170bf7cf8a",   /* Core v31.99, height 123613 */
+    .assumevalid = "0000000021df65b91665a342e26ceb05e54826ad7d8fcd40316230058fa3b865",   /* Core v32.1 testnet4 defaultAssumeValid */
     .xpub_version = 0x043587CFu, .xprv_version = 0x04358394u,
     .dns_seeds = 1,
     .allow_min_difficulty = 1,       /* fPowAllowMinDifficultyBlocks       */
@@ -227,7 +227,7 @@ static const chainparams_t PARAMS_TESTNET4 = {
 static chainparams_t PARAMS_SIGNET = {
     .id = CHAIN_SIGNET, .name = "signet",
     /* Core sets this only for the DEFAULT signet; a custom one gets uint256{} */
-    .min_chain_work_hex = "00000000000000000000000000000000000000000000000000000b463ea0a4b8",
+    .min_chain_work_hex = "00000000000000000000000000000000000000000000000000001090e9dc1520",
     .magic = 0x40cf030au,            /* 0a 03 cf 40 -- DERIVED, see select  */
     .default_port = 38333, .default_rpc_port = 38332,
     .genesis = genesis_sig, .genesis_len = 285,
@@ -236,7 +236,7 @@ static chainparams_t PARAMS_SIGNET = {
     .pow_no_retargeting = 0, .pow_limit_bits = 0x1e0377aeu,
     .p2pkh_version = 0x6f, .p2sh_version = 0xc4, .wif_version = 0xef,
     .bech32_hrp = "tb",
-    .assumevalid = "00000008414aab61092ef93f1aacc54cf9e9f16af29ddad493b908a01ff5c329",   /* Core v31.99 default signet, height 293175 */
+    .assumevalid = "00000002a5e0ba0498f1e9f4591af0b66b63c654665efe65206fd0ae7bbaf923",   /* Core v32.1 default signet defaultAssumeValid */
     .xpub_version = 0x043587CFu, .xprv_version = 0x04358394u,
     .dns_seeds = 1,
     .allow_min_difficulty = 0,       /* Core signet: false                  */
