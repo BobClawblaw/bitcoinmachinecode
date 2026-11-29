@@ -172,3 +172,29 @@ mutant M-CF-cap     cfilters.c "$D/serve_cfilters.c" "$CF_M;s/if (len > cap) ret
 proof  P-CFGHEX     cfg.c "$D/node_config.c" "-DFP_STUB_PRINTF -DFP_HEX --unwind 72"
 #OPEN mutant M-CFG-hcap   cfg.c "$D/node_config.c" 's/if(!hl || hl >= hcap) return 0;/if(!hl || hl > hcap) return 0;/' "" "-DFP_STUB_PRINTF -DFP_N=8 --unwind 10 --unwindset cfg_addlist.0:34"
 mutant M-CFG-hex    cfg.c "$D/node_config.c" 's/if(n==0 || n>64) return 0;/if(n==0 || n>66) return 0;/' "1..64 hex digits" "-DFP_STUB_PRINTF -DFP_HEX --unwind 72"
+
+# ---------------------------------------------------------------- wallet / PSBT (v0.2.1 additions)
+# MODEL CHANGE: PU_MAXIO 1000 -> 4 in a scratch copy so input_spk()'s static
+# ti[]/to[] stay small for CBMC; every check in walk_tx/input_spk is written
+# against PU_MAXIO.
+PSBT_M='s/#define PU_MAXIO 1000/#define PU_MAXIO 4/'
+proofm P-PSBTUPD      psbt_update.c "$A/psbt_update.c" "$PSBT_M" "--sat-solver cadical --unwind 10 --unwindset parse_map.0:14,walk_tx.0:6,walk_tx.1:6,rd_varint_b.0:9"
+mutant M-PSBT-wuwrap  psbt_update.c "$A/psbt_update.c" "$PSBT_M;s/sl <= wu->vl - 8 - cc/8 + cc + sl <= wu->vl/" "overflow" "--sat-solver cadical --unwind 10 --unwindset parse_map.0:14,walk_tx.0:6,walk_tx.1:6,rd_varint_b.0:9"
+mutant M-PSBT-txwrap  psbt_update.c "$A/psbt_update.c" "$PSBT_M;s/if (sl > len - p || len - p - sl < 4) return 0;/if (p + sl + 4 > len) return 0;/" "overflow" "--sat-solver cadical --unwind 10 --unwindset parse_map.0:14,walk_tx.0:6,walk_tx.1:6,rd_varint_b.0:9"
+mutant M-PSBT-varint  psbt_update.c "$A/psbt_update.c" "$PSBT_M;s/if (avail < 9) return 0;/if (avail < 1) return 0;/" "dereference failure" "--sat-solver cadical --unwind 10 --unwindset parse_map.0:14,walk_tx.0:6,walk_tx.1:6,rd_varint_b.0:9"
+
+# MODEL CHANGE: wallet_coinsel.c static scratch arrays 4096 -> 6, approx_best
+# passes 1000 -> 2, and rng() / Fisher-Yates modulo abstracted to 8-bit
+# nondet_uchar() (sound over-approximation for n <= 4: every draw in 0..i and
+# every coin flip bit is covered without 64-bit symbolic division).
+CS_M='s/4096/6/g;s/pass < 1000/pass < 1/;s/static unsigned long long rng(unsigned long long\* s){[^}]*}/static unsigned long long rng(unsigned long long* s){ (void)s; return (unsigned long long)nondet_uchar(); }/;s/rng(&s) % (unsigned long long)(i + 1)/(unsigned long long)(nondet_uchar() % (unsigned char)(i + 1))/'
+proofm P-COINSEL      wallet_coinsel.c "$A/wallet_coinsel.c" "$CS_M" "@noconv --sat-solver cadical --slice-formula --unwind 10 --unwindset wallet_srd_select.0:6,wallet_srd_select.1:6,wallet_srd_select.2:6,wallet_knapsack_select.0:6,wallet_knapsack_select.1:6,wallet_knapsack_select.2:6,wallet_knapsack_select.3:6,wallet_knapsack_select.4:6,wallet_knapsack_select.5:6,wallet_knapsack_select.6:6,approx_best.0:4,approx_best.1:4,approx_best.2:6"
+mutant M-CS-srd       wallet_coinsel.c "$A/wallet_coinsel.c" "$CS_M;s/if (sum >= target + change_cost) return k;/if (sum >= target) return k;/" "SRD satoshi conservation" "@noconv --sat-solver cadical --slice-formula --unwind 10 --unwindset wallet_srd_select.0:6,wallet_srd_select.1:6,wallet_srd_select.2:6,wallet_knapsack_select.0:6,wallet_knapsack_select.1:6,wallet_knapsack_select.2:6,wallet_knapsack_select.3:6,wallet_knapsack_select.4:6,wallet_knapsack_select.5:6,wallet_knapsack_select.6:6,approx_best.0:4,approx_best.1:4,approx_best.2:6"
+mutant M-CS-knap      wallet_coinsel.c "$A/wallet_coinsel.c" "$CS_M;s/if (eff\[i\] == target){ pick\[0\] = i; return 1; }/if (eff[i] <= target){ pick[0] = i; return 1; }/" "knapsack satoshi conservation" "@noconv --sat-solver cadical --slice-formula --unwind 10 --unwindset wallet_srd_select.0:6,wallet_srd_select.1:6,wallet_srd_select.2:6,wallet_knapsack_select.0:6,wallet_knapsack_select.1:6,wallet_knapsack_select.2:6,wallet_knapsack_select.3:6,wallet_knapsack_select.4:6,wallet_knapsack_select.5:6,wallet_knapsack_select.6:6,approx_best.0:4,approx_best.1:4,approx_best.2:6"
+
+# MODEL CHANGE: WBNB_MAX_COINS 128 -> 4, WBNB_TOTAL_TRIES 100000 -> 64 (a 4-coin
+# DFS tree has at most 31 nodes, so 64 explores every subset exhaustively).
+BNB_M='s/#define WBNB_TOTAL_TRIES 100000/#define WBNB_TOTAL_TRIES 64/;s/#define WBNB_MAX_COINS   128/#define WBNB_MAX_COINS   4/'
+proofm P-COINSEL-BNB  wallet_bnb.c "$A/wallet_bnb.c" "$BNB_M" "@noconv --sat-solver cadical --unwind 10 --unwindset wallet_bnb_select.4:40,main.4:18"
+mutant M-BNB-over     wallet_bnb.c "$A/wallet_bnb.c" "$BNB_M;s/if (sum > target + cost_of_change) backtrack = 1;/if (sum > target + cost_of_change + 1) backtrack = 1;/" "BnB exact changeless window" "@noconv --sat-solver cadical --unwind 10 --unwindset wallet_bnb_select.4:40,main.4:18"
+mutant M-BNB-sort     wallet_bnb.c "$A/wallet_bnb.c" "$BNB_M;s/if (i && eff\[i\] > eff\[i-1\]) return -1;/(void)0;/" "BnB rejects unsorted effective values" "@noconv --sat-solver cadical --unwind 10 --unwindset wallet_bnb_select.4:40,main.4:18"

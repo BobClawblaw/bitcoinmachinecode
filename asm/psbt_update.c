@@ -100,7 +100,7 @@ static const kv_t* find_kv(const kv_t* kv, int n, u8 t){ for (int i = 0; i < n; 
 static int has_key(const kv_t* kv, int n, const u8* k, unsigned long kl){ for (int i = 0; i < n; i++) if (kv[i].kl == kl && !memcmp(kv[i].k, k, kl)) return 1; return 0; }
 /* bump arena for the fields added in one call */
 static u8* g_arena; static unsigned long g_arena_n, g_arena_cap;
-static u8* ar(unsigned long n){ if (!g_arena || g_arena_n + n > g_arena_cap) return NULL; u8* p = g_arena + g_arena_n; g_arena_n += n; return p; }
+static u8* ar(unsigned long n){ if (!g_arena || n > g_arena_cap - g_arena_n) return NULL; u8* p = g_arena + g_arena_n; g_arena_n += n; return p; }
 static int add_kv(kv_t* kv, int* n, const u8* k, unsigned long kl, const u8* v, unsigned long vl){
     if (*n >= PU_MAXKV || has_key(kv, *n, k, kl)) return 0;
     u8* kk = ar(kl); u8* vv = ar(vl); if (!kk || (vl && !vv)) return 0;
@@ -118,7 +118,7 @@ static int walk_tx(const u8* tx, unsigned long len, tin_t* ins, int icap, int* n
     if (!rd_varint_b(tx+p, len - p, &ni, &cc)) return 0;
     p += cc; if (ni > (unsigned long)icap) return 0;
     for (unsigned long i = 0; i < ni; i++){
-        if (p + 36 > len) return 0;
+        if (len - p < 36) return 0;
         ins[i].op = tx+p; p += 36;
         unsigned long sl;
         if (!rd_varint_b(tx+p, len - p, &sl, &cc)) return 0;
@@ -132,7 +132,7 @@ static int walk_tx(const u8* tx, unsigned long len, tin_t* ins, int icap, int* n
     if (!rd_varint_b(tx+p, len - p, &no, &cc)) return 0;
     p += cc; if (no > (unsigned long)ocap) return 0;
     for (unsigned long i = 0; i < no; i++){
-        if (p + 9 > len) return 0;
+        if (len - p < 9) return 0;
         outs[i].value = tx+p; p += 8;
         unsigned long sl;
         if (!rd_varint_b(tx+p, len - p, &sl, &cc)) return 0;
@@ -303,10 +303,11 @@ long psbt_update_bytes_from_descs(const u8* buf, long blen, pu_desc_t* dv, int n
         fill(okv[i], &out_n[i], d, idx, 1, &changed);
     }
     if (!changed) return 0;
-    long need = 5; for (int i = 0; i < gn; i++) need += 20 + (long)gkv[i].kl + (long)gkv[i].vl;
+    long need = 5 + 1 + (long)n_in + (long)n_out;
+    for (int i = 0; i < gn; i++) need += 20 + (long)gkv[i].kl + (long)gkv[i].vl;
     for (int i = 0; i < n_in; i++) for (int k = 0; k < in_n[i]; k++) need += 20 + (long)ikv[i][k].kl + (long)ikv[i][k].vl;
     for (int i = 0; i < n_out; i++) for (int k = 0; k < out_n[i]; k++) need += 20 + (long)okv[i][k].kl + (long)okv[i][k].vl;
-    if (need + 8 > outcap) return -1;
+    if (need > outcap) return -1;
     long o = 0; memcpy(outbuf, "psbt\xff", 5); o = 5;
     o += ser_map(outbuf + o, gkv, gn);
     for (int i = 0; i < n_in; i++) o += ser_map(outbuf + o, ikv[i], in_n[i]);

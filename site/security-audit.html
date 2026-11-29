@@ -46,6 +46,7 @@
 
     <div class="nav-section">On This Page</div>
     <a class="nav-link nav-sub" href="#exec-summary">Executive Summary</a>
+    <a class="nav-link nav-sub" href="#formal-2026-11-29">2026-11-29 Formal Verification</a>
     <a class="nav-link nav-sub" href="#ledger">Complete Remediation Ledger</a>
     <a class="nav-link nav-sub" href="#verification">Cross-Platform Verification</a>
     <a class="nav-link nav-sub" href="#history">Audit History</a>
@@ -87,6 +88,59 @@
           <li><strong>Consensus, Funds &amp; Mempool Integrity:</strong> Fixed P2TR/P2WSH <code>prog32</code> zero-length bug (CRIT-08), <code>addhdkey</code> xprv corruption &amp; BnB overrun (CRIT-06), mempool duplicate-input / <code>MAX_MONEY</code> checks (CRIT-09), atomic multi-tx package rollback + ephemeral-dust lookup (CRIT-10), Miniscript <code>thresh(&gt;255)</code> (CRIT-11), live fee estimation &amp; BIP133 <code>feefilter</code> wiring (H-01, H-02), and contextual <code>bad-version</code>/BIP94 enforcement on submitted/pushed blocks (H-06).</li>
           <li><strong>DoS, Privacy &amp; Concurrency:</strong> Replaced O(N) chain scan in <code>getblocktxn</code> with O(1) <code>ht_idx</code> lookup + hash verification (H-08), eliminated Tor/proxy clearnet leaks in <code>addr_gather_from</code> &amp; added full SOCKS5 stream isolation (H-10), hardened HTTP framing against request smuggling (MED-09), yielded <code>g_exec_lock</code> + enforced 30s process-group timeout on external signers (H-17), and eliminated multithreaded data races in RPC, Esplora, and MuSig2 (H-16, H-18, MED-10).</li>
           <li><strong>Storage Durability &amp; Process Safety:</strong> Protected <code>store_truncate_to</code> against boundary holes (CRIT-12), fixed <code>store_prune</code> fd mismatch (CRIT-13), deduplicated &amp; fail-closed WAL tombstone reload (H-13), added on-disk tail truncation on reorg (H-14), added Darwin <code>F_FULLFSYNC</code> barriers &amp; hardened macOS compiler flags (H-20), and replaced unsafe <code>SIGCHLD=SIG_IGN</code> <code>waitpid()</code> calls with pipe synchronization (CRIT-14, CRIT-15).</li>
+        </ul>
+      </div>
+
+      <h2 id="formal-2026-11-29">2026-11-29 Formal Verification Campaign (<code>v0.2.1</code>)</h2>
+      <p>
+        Full 4-suite re-verification against <code>v0.2.1</code> using <strong>CBMC 6.11.0 + CaDiCaL</strong>, <strong>Z3 5.3.1</strong>, <strong>TLC2 2.19</strong>, and <strong>angr</strong>, expanded with <strong>3 new wallet &amp; PSBT CBMC proofs</strong> and a tightened <strong>zero-branch constant-time assertion</strong> in <code>formal/secp</code>.
+        Full attestation: <a href="https://github.com/BobClawblaw/bitcoinmachinecode/blob/main/docs/audits/FORMAL_VERIFICATION_2026-11-29.md" target="_blank" rel="noopener"><code>docs/audits/FORMAL_VERIFICATION_2026-11-29.md</code></a>.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Suite</th><th>Solver / Engine</th><th>Verified Proofs &amp; Checks</th><th>Mutants</th><th>Verdict</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>formal/secp</code></td>
+              <td>x86-64 Symbolic Lifter + Z3 5.3.1</td>
+              <td><strong>80 / 80</strong> unbounded ASM proofs (incl. <strong>27 / 27</strong> CT proofs with <strong>0 forced branches</strong> across <code>sc_split_lambda</code> &amp; GLV <code>avx2</code>/<code>cmov</code>) + <strong>2,342</strong> lifter-vs-CPU runs</td>
+              <td><code>ct_forced == []</code> enforced</td>
+              <td><span class="badge b-pass">ALL PASS</span></td>
+            </tr>
+            <tr>
+              <td><code>formal/arith</code></td>
+              <td>CBMC 6.11.0 + CaDiCaL + Z3 5.3.1 + angr</td>
+              <td><strong>142 / 142</strong> consensus arithmetic checks (<code>money</code>, <code>locks</code>, <code>pow</code>, <code>limits</code>, <code>scriptnum</code>) vs Bitcoin Core</td>
+              <td>All caught</td>
+              <td><span class="badge b-pass">ALL PASS</span></td>
+            </tr>
+            <tr>
+              <td><code>formal/storage</code></td>
+              <td>TLC2 2.19 (OpenJDK 21) + Crash Driver</td>
+              <td><strong>30 / 30</strong> TLA+ configs (<strong>80,970,455</strong> distinct states in <code>fixed-ext4-async-n3full</code>) + <strong>42 / 42</strong> <code>test_sto_crash</code> healed</td>
+              <td><strong>6/6</strong> TLA+ &amp; <strong>6/6</strong> C/ASM</td>
+              <td><span class="badge b-pass">ALL PASS</span></td>
+            </tr>
+            <tr>
+              <td><code>formal/parsers</code></td>
+              <td>CBMC 6.11.0 + CaDiCaL</td>
+              <td><strong>19 / 19</strong> bounded proofs (16 existing + <strong>3 new <code>v0.2.1</code></strong>: <code>P-PSBTUPD</code>, <code>P-COINSEL</code>, <code>P-COINSEL-BNB</code>), 100% cover goals, <strong>7 / 7</strong> Core divergences <code>GONE</code></td>
+              <td><strong>27 / 27</strong> caught</td>
+              <td><span class="badge b-pass">ALL PASS</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout ok">
+        <div class="callout-title">Real Bugs Caught &amp; Fixed by the 2026-11-29 Formal Campaign</div>
+        <ul>
+          <li><strong><code>FV-2026-11-29-01</code> (<code>asm/wallet_coinsel.c</code>):</strong> CBMC (<code>P-COINSEL</code>) caught a <code>pickcap &lt;= 0</code> out-of-bounds write to <code>pick[0]</code> and silent subset truncation in <code>wallet_knapsack_select()</code> that returned coin sets with <code>sum &lt; target</code> when selected coins exceeded <code>pickcap</code>. Fixed with strict bounds/overflow checks and <code>lowest_larger</code> fallback; verified by <code>P-COINSEL</code> (<code>7/7</code> cover, <code>2/2</code> mutants caught) and 5 new regression tests in <code>test_coinsel.c</code> (<code>18/18 PASS</code>).</li>
+          <li><strong><code>FV-2026-11-29-02</code> (<code>asm/psbt_update.c</code>):</strong> Identified missing <code>1 + n_in + n_out</code> map-terminator byte count in <code>psbt_update_bytes_from_descs()</code> <code>outcap</code> sizing (latent <code>outbuf</code> overrun above 26 empty maps) plus addition-overflow checks in <code>walk_tx()</code> and <code>ar()</code>. Fixed and verified by <code>P-PSBTUPD</code> (<code>10/10</code> cover, <code>3/3</code> mutants caught including the exact <code>v0.2.1</code> <code>witness_utxo</code> wraparound shape).</li>
+          <li><strong>Zero-Branch CT Exemption Removed (<code>formal/secp/proofs_ct.py</code>):</strong> Permanently deleted the obsolete <code>jne &lt;sc_split_lambda.bad&gt;</code> branch exemption after all 27 constant-time x86-64 proofs verified with <strong>0 forced branches</strong>.</li>
         </ul>
       </div>
 
@@ -201,6 +255,7 @@
         See <a href="fuzzing.html">Continuous Fuzzing &amp; Assembly Validation</a> for architecture diagrams, per-target rates, caught ARM64 bugs, and honest scope limits.
       </div>
       <ul>
+        <li><strong>2026-11-29 (<code>v0.2.1</code> Formal Verification):</strong> Full 4-suite re-verification (<code>formal/secp</code> 80/80 PROVED with 0 forced CT branches, <code>formal/arith</code> 142/142 PASS, <code>formal/storage</code> 30/30 TLC2 + 42/42 real-code crash tests + 6/6 mutants, <code>formal/parsers</code> 19/19 CBMC proofs + 27/27 mutants + 7/7 Core divergences GONE), adding 3 new wallet/PSBT CBMC proofs (<code>P-PSBTUPD</code>, <code>P-COINSEL</code>, <code>P-COINSEL-BNB</code>) and fixing <code>FV-2026-11-29-01</code> (<code>wallet_knapsack_select</code> OOB/truncation) and <code>FV-2026-11-29-02</code> (<code>psbt_update</code> map-terminator sizing). Full report: <code>docs/audits/FORMAL_VERIFICATION_2026-11-29.md</code>.</li>
         <li><strong>2026-11-28 (<code>v0.1.0</code>):</strong> Shipped assembly-first continuous hardening infrastructure &mdash; AArch64 static ABI/syscall auditor (<code>scripts/arm64_abi_audit.py</code>), checked assembly cursor macros (<code>asm/macros_safe.inc</code>, <code>port/osx/macros_safe.inc</code>), dual-arch consensus spec codegen (<code>scripts/gen_consensus_inc.py</code>), 7-target guard-paged assembly + ASan/UBSan C + <strong>2.06M exec/s in-process Core v31.1 differential script fuzzer</strong> (<code>fuzz/</code>, running 24/7 via <code>bmc-fuzz.service</code>), and cross-platform GitHub Actions CI + checksummed 3-platform release pipeline. Immediately caught and fixed <strong>2 additional real ARM64 assembly bugs</strong> in <code>port/osx/bitcoin_tx.S</code> (transient 8-byte SP misalignment + remote <code>0xff</code> CompactSize <code>x9</code>-clobber <code>SIGSEGV</code>).</li>
         <li><strong>2026-11-27:</strong> Full 8-track code audit (258 files / 363k LOC) &amp; Wave 1 + Wave 2 remediation (15/15 CRITICAL, 21/21 HIGH, 12 MEDIUM fixed; regression suite <code>asm/tests/test_audit_2026_11_27.c</code>).</li>
         <li><strong>2026-10-23:</strong> Security review &amp; formal verification across 4 areas (9 HIGH, 18 MEDIUM, 36 LOW fixed in PRs #424&ndash;#435; verified by from-genesis MuHash parity sync at height 972,848).</li>

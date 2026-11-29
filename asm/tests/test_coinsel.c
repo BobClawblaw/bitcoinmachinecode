@@ -32,5 +32,21 @@ int main(void){
     long b = wallet_bnb_select(e, NULL, n, 4100, 0, pick, 16);
     k = wallet_knapsack_select(e, n, 4100, 0, pick, 16, 1);
     ok(b <= 0 && k > 0, "control: BnB finds nothing for 4100 (no changeless match); knapsack does -- the pre-CC-10 wallet fell to largest-first");
+    printf("== formal-verification regressions (2026-11-29): pickcap==0 and truncation conservation ==\n");
+    { int guard = 0x5a5a5a5a;
+      ok(wallet_knapsack_select(e, n, 3000, 0, &guard, 0, 1) == -1 && guard == 0x5a5a5a5a,
+         "knapsack pickcap==0 returns -1 without writing pick[0]");
+      ok(wallet_srd_select(e, n, 3000, 0, &guard, 0, 1) == -1 && guard == 0x5a5a5a5a,
+         "SRD pickcap==0 returns -1 without writing pick[0]");
+      wcs_u64 small[] = { 1000, 1000, 1000 };
+      int p2cap[2] = { -1, -1 };
+      k = wallet_knapsack_select(small, 3, 3000, 0, p2cap, 2, 1);
+      ok(k == -1, "knapsack refuses silent truncation when total_lower==target needs > pickcap coins");
+      wcs_u64 small2[] = { 1000, 1000, 1000, 100 };
+      k = wallet_knapsack_select(small2, 4, 2500, 0, p2cap, 2, 1);
+      ok(k == -1, "knapsack refuses silent truncation when approx_best subset needs > pickcap coins");
+      wcs_u64 with_large[] = { 1000, 1000, 1000, 5000 };
+      k = wallet_knapsack_select(with_large, 4, 3000, 0, p2cap, 2, 1);
+      ok(k == 1 && with_large[p2cap[0]] == 5000, "knapsack falls back to lowest_larger when multi-coin subset exceeds pickcap"); }
     printf("\n%s (%d checks, %d failures)\n", fails?"TESTS FAILED":"ALL TESTS PASSED", checks, fails); return fails?1:0;
 }

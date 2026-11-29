@@ -73,11 +73,11 @@ def ct_check(R, pid, fn, setup, what, hooks=('fe_mul', 'fe_sqr'), allow=None, sc
     t0 = time.time()
     try:
         m, fin = run_ct(fn, setup, hooks, allow, scan)
-        res = 'PROVED' if len(fin) == 1 and not Cm.abi_ok(fin[0]) else 'VIOLATED'
+        res = 'PROVED' if len(fin) == 1 and not Cm.abi_ok(fin[0]) and not m.ct_forced else 'VIOLATED'
         steps = fin[0].steps
-        note = '%d instructions executed' % steps
+        note = '%d instructions executed, 0 forced branches' % steps
         if m.ct_forced:
-            note += '; forced %d x the documented identity-check branch' % len(m.ct_forced)
+            note += '; UNEXPECTED forced %d branch(es)' % len(m.ct_forced)
     except X.CTViolation as e:
         res, note = 'VIOLATED', str(e)[:300]
     R.add(pid, fn + ('' if scan is None else (' [scan=%s]' % ('avx2' if scan == 1 else 'cmov'))),
@@ -88,17 +88,8 @@ def ct_check(R, pid, fn, setup, what, hooks=('fe_mul', 'fe_sqr'), allow=None, sc
 
 def all_ct(R):
     B = Cm.BUF
-    img = Cm.image()
-    split = img.symbols['sc_split_lambda']
-    # the four `jne .bad` of the recombination check: SC-SPLIT proves they are
-    # never taken for k < n, the documented precondition of the GLV callers
-    allow = {}
-    a = split
-    while img.insns[a][0] != 'ret':
-        t = img.insns[a][0]
-        if t.startswith('jne') and '<sc_split_lambda.bad>' in t:
-            allow[a] = False
-        a = img.next_addr[a]
+    # As of v0.2.1 (2026-11-28 ctgrind fix), sc_split_lambda and both GLV CT
+    # scalar multipliers are 100% branchless; no branch exemptions are allowed.
 
     def two(fn_in=2):
         def s(st):
@@ -119,8 +110,8 @@ def all_ct(R):
     def split_setup(st):
         secret(st, B[2], 'k_')
         return [B[0], B[1], B[2]]
-    ct_check(R, 'CT-sc_split_lambda', 'sc_split_lambda', split_setup, 'k, except the identity check',
-             hooks=None, allow=allow)
+    ct_check(R, 'CT-sc_split_lambda', 'sc_split_lambda', split_setup, 'k (strict zero-branch)',
+             hooks=None)
 
     def pt2(st):
         secret(st, B[1], 'p_', 12)
@@ -151,5 +142,5 @@ def all_ct(R):
     ct_check(R, 'CT-mul_ct', 'point_scalar_mul_ct', kp, 'k')
     ct_check(R, 'CT-win_ct', 'point_scalar_mul_win_ct', kp, 'k')
     for scan in (1, 2):   # 1 = the AVX2 vpblendvb scan, 2 = the cmov scan
-        ct_check(R, 'CT-glv_ct.%d' % scan, 'point_scalar_mul_glv_ct', kp, 'k (k < n)', allow=allow, scan=scan)
-        ct_check(R, 'CT-glvj_ct.%d' % scan, 'point_scalar_mul_glvj_ct', kp, 'k (k < n)', allow=allow, scan=scan)
+        ct_check(R, 'CT-glv_ct.%d' % scan, 'point_scalar_mul_glv_ct', kp, 'k (strict zero-branch)', scan=scan)
+        ct_check(R, 'CT-glvj_ct.%d' % scan, 'point_scalar_mul_glvj_ct', kp, 'k (strict zero-branch)', scan=scan)

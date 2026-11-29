@@ -82,7 +82,7 @@ Tools: z3 5.3.1.0 (Python API, `$FORMAL_TOOLS/venv`, Python 3.12.3), NASM
 | SC-INRANGE | ecdsa_in_range | 1 iff 0 < x < n | none |
 | B340-RED | reduce_n (bip340_sign.c, real -O2 code; sub4+sel4 inlined) | r = a mod n for every a < 2^256; constant time | none |
 | B340-CNEG | cneg_n | r = (flag odd ? n - a : a), r in [1, n), for all a and all 32-bit flags, including the CRY-2 all-ones limbs; constant time in a and flag | a in [1, n) (needed: a = 0 gives n) |
-| CT-* | fe_add/sub/mul/sqr/inv/pow_sqrt, the macros, sc_add/sub/mul/sqr/mul_512/half_ct/inv, sc_split_lambda, pointh_add, pointh_double, pointj_add_ge_ct, point_scalar_mul_gen_ct / _ct / _win_ct, and _glv_ct / _glvj_ct (both the AVX2 and the cmov scan) | no branch or memory address depends on the secret | for the GLV routines: k < n. Their only data-dependent branch is the identity check in sc_split_lambda, which SC-SPLIT proves is never taken for k < n; the CT run forces it and reports it |
+| CT-* | fe_add/sub/mul/sqr/inv/pow_sqrt, the macros, sc_add/sub/mul/sqr/mul_512/half_ct/inv, sc_split_lambda, pointh_add, pointh_double, pointj_add_ge_ct, point_scalar_mul_gen_ct / _ct / _win_ct, and _glv_ct / _glvj_ct (both the AVX2 and the cmov scan) | no branch or memory address depends on the secret (strict: 0 forced branches anywhere) | none (as of v0.2.1, `sc_split_lambda` and both GLV CT routines are 100% branchless; the former `jne .bad` exemption was removed and `ct_forced == []` is asserted) |
 
 ### Preconditions, and why chains of operations stay valid
 
