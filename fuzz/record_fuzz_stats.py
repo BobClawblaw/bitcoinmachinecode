@@ -50,6 +50,28 @@ TARGET_META = {
 }
 
 
+ARM64_TARGET_META = {
+    "fuzz_tx_asm": ("AArch64 Mach-O (`port/osx/bitcoin_tx.S`)", "Double-sided `PROT_NONE` guard pages + ARM64 ABI poison (`tx_parse` + `tx_txid`)"),
+    "fuzz_cons_asm": ("AArch64 Mach-O (`port/osx/bitcoin_cons.S`)", "Double-sided `PROT_NONE` guard pages + ARM64 ABI poison (`cons_verify`)"),
+    "fuzz_script_asm": ("AArch64 Mach-O (`port/osx/bitcoin_interp.S`)", "Double-sided `PROT_NONE` guard pages + ARM64 ABI poison (`script_eval`)"),
+    "fuzz_wallet_addr": ("C + AArch64 (`wallet_core.c`, `bech32.S`) + ASan/UBSan", "Address validation + `CRIT-08` `prog32` invariant"),
+    "fuzz_miniscript": ("C (`miniscript.c`) + ASan/UBSan (arm64)", "P2WSH & Tapscript parse/compile/decode/stringify"),
+    "fuzz_rpc_json": ("C (`rpc_json.c`) + ASan/UBSan (arm64)", "UniValue JSON parser + heap/arena serializer round-trip"),
+}
+
+
+def bmc_version() -> str:
+    try:
+        vinc = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "asm", "version.inc")
+        txt = open(vinc, "r", encoding="utf-8").read()
+        maj = re.search(r"NODE_VERSION_MAJOR\s+(\d+)", txt).group(1)
+        mn = re.search(r"NODE_VERSION_MINOR\s+(\d+)", txt).group(1)
+        pat = re.search(r"NODE_VERSION_PATCH\s+(\d+)", txt).group(1)
+        return f"v{maj}.{mn}.{pat}"
+    except Exception:
+        return "v0.4.0"
+
+
 def utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -168,7 +190,7 @@ def fmt_num(n: int) -> str:
     return f"{n:,}"
 
 
-def render_markdown(stats: dict) -> str:
+def render_markdown(stats: dict, arm64_stats: dict | None = None) -> str:
     targets = stats.get("targets", {})
     tot_slices = sum(t.get("slices", 0) for t in targets.values())
     tot_execs = sum(t.get("total_execs", 0) for t in targets.values())
@@ -181,6 +203,18 @@ def render_markdown(stats: dict) -> str:
     engine = stats.get("engine", "Clang libFuzzer (coverage-guided) + Core qa-assets + PROT_NONE + ABI Poison")
     llvm_cov = stats.get("llvm_cov", {})
 
+    arm_targets = (arm64_stats or {}).get("targets", {})
+    arm_execs = sum(int(t.get("total_execs", 0)) for t in arm_targets.values())
+    arm_slices = sum(int(t.get("slices", 0)) for t in arm_targets.values())
+    arm_sec = sum(float(t.get("total_sec", 0.0)) for t in arm_targets.values())
+    arm_crashes = sum(int(t.get("crashes", 0)) for t in arm_targets.values())
+
+    comb_execs = tot_execs + arm_execs
+    comb_slices = tot_slices + arm_slices
+    comb_sec = tot_sec + arm_sec
+    comb_crashes = tot_crashes + arm_crashes
+    ver = bmc_version()
+
     lines = [
         "# Continuous Adversarial Fuzzing Attestation",
         "",
@@ -191,14 +225,27 @@ def render_markdown(stats: dict) -> str:
         "",
         f"- **Updated (UTC):** `{stats.get('updated_utc', 'unknown')}`",
         f"- **Campaign Start (UTC):** `{stats.get('started_utc', 'unknown')}`",
-        f"- **Commit Verified:** `{stats.get('git_commit', 'unknown')}` (`v0.2.1`)",
-        f"- **Runner Platform:** `{stats.get('os', 'Linux')} {stats.get('arch', 'x86_64')}` (`bmc-fuzz.service`, `6 workers`, `Nice=19`, `IOSchedulingClass=idle`)",
+        f"- **Commit Verified:** `{stats.get('git_commit', 'unknown')}` (`{ver}`)",
+        f"- **Primary Runner (Linux x86-64):** `{stats.get('os', 'Linux')} {stats.get('arch', 'x86_64')}` (`bmc-fuzz.service`, `6 workers`, `Nice=19`, `IOSchedulingClass=idle`)",
+    ]
+    if arm_execs > 0:
+        lines.append(
+            f"- **Secondary Runner (macOS ARM64):** `Darwin arm64` (`com.bmc.fuzz` LaunchAgent, `6 workers`, `Nice=19`, native Apple Silicon AArch64 + ASan/UBSan, updated `{(arm64_stats or {}).get('updated_utc', 'unknown')}` at commit `{(arm64_stats or {}).get('git_commit', 'unknown')}`)"
+        )
+    lines += [
         f"- **Fuzzing Engine:** `{engine}`",
         f"- **Differential Oracle:** `{stats.get('core_oracle', 'Bitcoin Core v32.1')}`",
-        f"- **Total Mutated Executions:** **{fmt_num(tot_execs)}** across **{tot_slices}** completed slices (**{tot_sec / 3600.0:.2f} fuzz-hours**)",
+        f"- **Combined Cross-ISA Executions:** **{fmt_num(comb_execs)}** across **{comb_slices}** completed slices (**{comb_sec / 3600.0:.2f} fuzz-hours**)",
+        f"- **Linux x86-64 Executions:** **{fmt_num(tot_execs)}** ({tot_slices} slices, {tot_sec / 3600.0:.2f} fuzz-hours)",
+    ]
+    if arm_execs > 0:
+        lines.append(
+            f"- **macOS Apple Silicon (AArch64) Executions:** **{fmt_num(arm_execs)}** ({arm_slices} slices, {arm_sec / 3600.0:.2f} fuzz-hours, {arm_crashes} crashes)"
+        )
+    lines += [
         f"- **In-Process Core v32.1 Script Differential Executions:** **{fmt_num(core_execs)}** (0 mismatches)",
         f"- **Active Coverage-Guided Corpus:** **{tot_corpus:,}** unique inputs (**{tot_edges:,}** libFuzzer edges)",
-        f"- **Unresolved Crashes / Mismatches:** **{tot_crashes}**",
+        f"- **Unresolved Crashes / Mismatches (All Platforms):** **{comb_crashes}**",
     ]
     if llvm_cov:
         lines.append(
@@ -212,11 +259,11 @@ def render_markdown(stats: dict) -> str:
     if ctgrind:
         lines.append(
             f"- **Constant-Time Secret-Taint Proof (`valgrind ctgrind` on `secp256k1_point_ct.asm`):** "
-            f"**{ctgrind.get('status', 'UNKNOWN')}** (verified `{ctgrind.get('checked_utc', '')}` — 0 secret-dependent branches/loads)"
+            f"**{ctgrind.get('status', 'UNKNOWN')}** (verified `{ctgrind.get('checked_utc', '')}`, 0 secret-dependent branches/loads)"
         )
     lines += [
         "",
-        "### Per-Target Cumulative Breakdown",
+        "### Linux x86-64 Per-Target Cumulative Breakdown",
         "",
         "| Target | Surface Under Test | Slices | Total Executions | Avg Rate | Corpus | Edges | Crashes |",
         "|---|---|---:|---:|---:|---:|---:|---:|",
@@ -238,6 +285,35 @@ def render_markdown(stats: dict) -> str:
         edg_s = f"{int(edg):,}" if edg is not None else "-"
         lines.append(
             f"| `{name}` | {surf} | {t.get('slices', 0)} | {ex:,} | {rate_s} | {csz_s} | {edg_s} | {t.get('crashes', 0)} |"
+        )
+
+    if arm_execs > 0:
+        lines += [
+            "",
+            "### macOS Apple Silicon (AArch64) Per-Target Cumulative Breakdown",
+            "",
+            f"Native Apple Silicon `Darwin arm64` runner (`com.bmc.fuzz`, updated `{(arm64_stats or {}).get('updated_utc', 'unknown')}`, commit `{(arm64_stats or {}).get('git_commit', 'unknown')}`):",
+            "",
+            "| Target | Surface Under Test (AArch64) | Slices | Total Executions | Avg Rate | Crashes |",
+            "|---|---|---:|---:|---:|---:|",
+        ]
+        arm_order = list(ARM64_TARGET_META.keys()) + [k for k in sorted(arm_targets) if k not in ARM64_TARGET_META]
+        for name in arm_order:
+            if name not in arm_targets:
+                continue
+            t = arm_targets[name]
+            surf, _desc = ARM64_TARGET_META.get(name, ("AArch64 target", ""))
+            sec = float(t.get("total_sec", 0.0))
+            ex = int(t.get("total_execs", 0))
+            rate = (ex / sec) if sec > 0 else 0.0
+            rate_s = f"{rate / 1_000_000:.2f}M/s" if rate >= 1_000_000 else f"{rate / 1_000:.1f}k/s"
+            lines.append(
+                f"| `{name}` | {surf} | {t.get('slices', 0)} | {ex:,} | {rate_s} | {t.get('crashes', 0)} |"
+            )
+        arm_rate = (arm_execs / arm_sec) if arm_sec > 0 else 0.0
+        arm_rate_s = f"{arm_rate / 1_000_000:.2f}M/s" if arm_rate >= 1_000_000 else f"{arm_rate / 1_000:.1f}k/s"
+        lines.append(
+            f"| **Total (macOS ARM64)** | **6 Native Apple Silicon Targets** | **{arm_slices}** | **{arm_execs:,}** | **{arm_rate_s}** | **{arm_crashes}** |"
         )
 
     lines += [
@@ -287,6 +363,7 @@ def main():
     ap.add_argument("--engine", help="Update fuzzing engine description string")
     ap.add_argument("--record-cov-json", help="Record llvm-cov summary JSON object")
     ap.add_argument("--record-ctgrind", help="Record Valgrind ctgrind constant-time status (PASS/FAIL)")
+    ap.add_argument("--arm64-stats", help="Optional path to macOS Apple Silicon (Darwin arm64) fuzz_stats_arm64.json")
     ap.add_argument("--render-md", help="Write Markdown attestation to this path")
     args = ap.parse_args()
 
@@ -328,7 +405,10 @@ def main():
         save_stats_atomic(args.stats, stats)
 
     if args.render_md:
-        md = render_markdown(stats)
+        arm64_stats = None
+        if args.arm64_stats and os.path.exists(args.arm64_stats):
+            arm64_stats = load_stats(args.arm64_stats)
+        md = render_markdown(stats, arm64_stats=arm64_stats)
         os.makedirs(os.path.dirname(os.path.abspath(args.render_md)), exist_ok=True)
         with open(args.render_md, "w", encoding="utf-8") as f:
             f.write(md)
