@@ -1523,7 +1523,7 @@ static char* rpc_tls_req_buf(void){
     return t_rpc_req_buf;
 }
 
-static inline void rpc_drop_buf(int is_heap, char* buf){ rpc_drop_buf(is_heap, buf); }
+static inline void rpc_drop_buf(int is_heap, char* buf){ if (is_heap) { free(buf); } }
 static void service_conn(int cfd, unsigned long long src, int uses) {
     if (uses == 0){
         int one = 1;
