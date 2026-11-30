@@ -125,7 +125,7 @@ int main(void){
     unlink("utxo_run_000001.dat");
     unlink("utxo_run_000002.dat");
     unlink("utxo_run_000003.dat");
-    chdir("/tmp");
+    if (chdir("/tmp") != 0) {}
     rmdir(dir);
 
     printf("test_lsm_mm_budget: %d passed, %d failed (pcache_hits=%llu, advise_drops=%llu)\n",

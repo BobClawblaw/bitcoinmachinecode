@@ -106,7 +106,8 @@ int main(void){
 
     /* Cleanup */
     unlink("undo.idx"); unlink("rev00000.dat");
-    (void)chdir("/tmp"); rmdir(dir);
+    if (chdir("/tmp") != 0) {}
+    rmdir(dir);
     printf("\n%s (%d checks, %d failures)\n", fails ? "TESTS FAILED" : "ALL TESTS PASSED", checks, fails);
     return fails ? 1 : 0;
 }

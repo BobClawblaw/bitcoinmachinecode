@@ -19,10 +19,11 @@ int main(void){
     };
     size_t n = sizeof(core_methods) / sizeof(core_methods[0]);
     for (size_t i = 0; i < n; i++){
-        const char* doc = rpc_help_lookup(core_methods[i]);
+        const char* m = core_methods[i];
+        const char* doc = rpc_help_lookup(m);
         char buf[128];
-        snprintf(buf, sizeof buf, "help lookup present for %s", core_methods[i]);
-        CK(buf, doc != NULL && strstr(doc, core_methods[i]) != NULL && strlen(doc) > 20);
+        snprintf(buf, sizeof buf, "help lookup present for %s", m ? m : "");
+        CK(buf, doc != NULL && m != NULL && strstr(doc, m) != NULL && strlen(doc) > 20);
     }
     CK("NULL returns NULL", rpc_help_lookup(NULL) == NULL);
     CK("empty returns NULL", rpc_help_lookup("") == NULL);
