@@ -32,8 +32,9 @@ int main(void){
         unsigned char raw[4] = { 1, 2, 3, 4 };
         bmc_cur_t c; bmc_cur_init(&c, raw, sizeof raw);
         const unsigned char* slice = NULL;
-        ck("skip SIZE_MAX rejected without wrap", !bmc_cur_skip(&c, (size_t)-1));
-        ck("bytes SIZE_MAX rejected without wrap", !bmc_cur_bytes(&c, (size_t)-1, &slice));
+        volatile size_t huge = (size_t)-1;
+        ck("skip SIZE_MAX rejected without wrap", !bmc_cur_skip(&c, huge));
+        ck("bytes SIZE_MAX rejected without wrap", !bmc_cur_bytes(&c, huge, &slice));
         ck("bytes 5 > 4 rejected", !bmc_cur_bytes(&c, 5, &slice));
         ck("bytes 4 exact accepted", bmc_cur_bytes(&c, 4, &slice) && slice == raw && bmc_cur_rem(&c) == 0);
     }
