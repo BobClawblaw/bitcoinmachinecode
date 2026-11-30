@@ -198,10 +198,12 @@ typedef struct {
     u32  page_len;
     u8   data[LSM_PCACHE_PAGE];
 } lsm_pcache_ent_t;
-static __thread lsm_pcache_ent_t g_pcache[LSM_PCACHE_SLOTS];
-static __thread unsigned long    t_pcache_epoch;
+static __thread lsm_pcache_ent_t *g_pcache = NULL;
+static __thread unsigned long     t_pcache_epoch;
+static pthread_key_t              g_pcache_key;
 
 static void pcache_clear(void){
+    if (!g_pcache) return;
     for (int i = 0; i < LSM_PCACHE_SLOTS; i++) g_pcache[i].valid = 0;
 }
 
@@ -272,7 +274,20 @@ static void mm_thread_dtor(void *p){
     for (int i = 0; i < LSM_MM_SLOTS; i++)
         if (cache[i].valid) slot_release(&cache[i]);
 }
-static void mm_key_init(void){ (void)pthread_key_create(&g_mm_key, mm_thread_dtor); }
+static void mm_key_init(void){
+    (void)pthread_key_create(&g_mm_key, mm_thread_dtor);
+    (void)pthread_key_create(&g_pcache_key, free);
+}
+static lsm_pcache_ent_t *pcache_get(void){
+    if (!g_pcache){
+        g_pcache = calloc(LSM_PCACHE_SLOTS, sizeof *g_pcache);
+        if (g_pcache){
+            pthread_once(&g_mm_key_once, mm_key_init);
+            (void)pthread_setspecific(g_pcache_key, g_pcache);
+        }
+    }
+    return g_pcache;
+}
 static void mm_arm_dtor(void){
     if (g_mm_dtor_armed) return;
     pthread_once(&g_mm_key_once, mm_key_init);
@@ -488,24 +503,27 @@ static const u8 *rec_at(lsm_run_t *s, u64 pos, u64 need, u64 rec_end, int pr){
     u64 pg = pos & ~((u64)LSM_PCACHE_PAGE - 1);
     u64 off_in_pg = pos - pg;
     if (off_in_pg + need <= LSM_PCACHE_PAGE){
-        unsigned slot = (unsigned)((s->run_no * 2654435761ULL ^ (pg >> 12)) & (LSM_PCACHE_SLOTS - 1));
-        lsm_pcache_ent_t *e = &g_pcache[slot];
-        if (e->valid && e->run_no == s->run_no && e->gen == s->gen &&
-            e->page_off == pg && off_in_pg + need <= e->page_len){
-            g_stat_pcache_hit++;
-            return e->data + off_in_pg;
-        }
-        u64 want_pg = LSM_PCACHE_PAGE;
-        if (pg + want_pg > rec_end) want_pg = rec_end - pg;
-        if (want_pg >= off_in_pg + need){
-            ssize_t got = pread(s->fd, e->data, (size_t)want_pg, (off_t)pg);
-            g_stat_pread++;
-            if (got >= (ssize_t)(off_in_pg + need)){
-                e->valid = 1; e->run_no = s->run_no; e->gen = s->gen;
-                e->page_off = pg; e->page_len = (u32)got;
+        lsm_pcache_ent_t *pc = pcache_get();
+        if (pc){
+            unsigned slot = (unsigned)((s->run_no * 2654435761ULL ^ (pg >> 12)) & (LSM_PCACHE_SLOTS - 1));
+            lsm_pcache_ent_t *e = &pc[slot];
+            if (e->valid && e->run_no == s->run_no && e->gen == s->gen &&
+                e->page_off == pg && off_in_pg + need <= e->page_len){
+                g_stat_pcache_hit++;
                 return e->data + off_in_pg;
             }
-            e->valid = 0;
+            u64 want_pg = LSM_PCACHE_PAGE;
+            if (pg + want_pg > rec_end) want_pg = rec_end - pg;
+            if (want_pg >= off_in_pg + need){
+                ssize_t got = pread(s->fd, e->data, (size_t)want_pg, (off_t)pg);
+                g_stat_pread++;
+                if (got >= (ssize_t)(off_in_pg + need)){
+                    e->valid = 1; e->run_no = s->run_no; e->gen = s->gen;
+                    e->page_off = pg; e->page_len = (u32)got;
+                    return e->data + off_in_pg;
+                }
+                e->valid = 0;
+            }
         }
     }
     if (g_win_fd == s->fd && g_win_len && pos >= g_win_pos && pos + need <= g_win_pos + g_win_len)
