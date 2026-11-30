@@ -129,7 +129,7 @@ int main(void){
 
     /* Clean temp files */
     snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
-    (void)system(cmd);
+    if (system(cmd) != 0) {}
 
     printf("\n%s (%d checks, %d failures)\n", fails ? "TESTS FAILED" : "ALL TESTS PASSED", checks, fails);
     return fails ? 1 : 0;
