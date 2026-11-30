@@ -56,8 +56,8 @@
     <div class="container">
       <h1>Consensus, Mempool &amp; Core v32.1 Parity</h1>
       <p class="lead">
-        Bitcoin Core v32.1 is the consensus and behavioral oracle for <code>bmc</code> (<code>v0.3.0</code>; Core v32.1 <code>defaultAssumeValid</code> 966,143 &amp; <code>nMinimumChainWork</code> synced). Every soft-fork activation,
-        script flag, UTXO set digest, and mempool policy rule is validated differentially against Core, and operators can now enable optional live <code>libbitcoinkernel</code> shadow or primary validation via <code>--consensus-engine=bmc|dual|kernel</code>.
+        Bitcoin Core v32.1 is the consensus and behavioral oracle for <code>bmc</code> (<code>v0.4.0</code>; Core v32.1 <code>defaultAssumeValid</code> 966,143 &amp; <code>nMinimumChainWork</code> synced). Every soft-fork activation,
+        script flag, UTXO set digest, and mempool policy rule is validated differentially against Core, and operators can enable live <code>libbitcoinkernel.so</code> shadow or primary validation via <code>--consensus-engine=bmc|dual|kernel</code> (verified end-to-end against real Bitcoin Core v32.1 <code>libbitcoinkernel.so</code> on 2,500 real mainnet blocks).
       </p>
 
       <h2 id="consensus-rules">1. Consensus Rules Enforced</h2>

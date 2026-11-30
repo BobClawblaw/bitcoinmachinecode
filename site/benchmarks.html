@@ -154,28 +154,28 @@
         </table>
       </div>
 
-      <h2 id="rpc-bench">3. Post-Sync Sustained RPC Throughput &amp; Tail Latency (32 Workers vs. Core v32.1)</h2>
+      <h2 id="rpc-bench">3. Post-Sync Sustained RPC Throughput &amp; Tail Latency (32 Workers: <code>bmc v0.4.0</code> vs. Core v32.1)</h2>
       <p>
-        Measured on 2026-11-30 with <code>validation/rpc_sustained_bench.py --workers 32 --duration 8</code> over loopback HTTP keep-alive against both live mainnet nodes at identical tip height (block 900,000, 0 errors across 365,423 <code>bmc</code> requests and 347,863 Core v32.1 requests):
+        Measured on 2026-11-30 with <code>validation/rpc_sustained_bench.py --workers 32 --duration 8</code> over loopback HTTP/1.1 keep-alive against both live mainnet nodes (block 900,000; <strong>0 errors across 470,246 <code>bmc v0.4.0</code> requests</strong> and 379,214 Core v32.1 requests). With <code>v0.4.0</code>'s zero-mmap 64 KiB thread-local buffers, single-parse FAST lane, <code>TCP_NODELAY</code>, <code>listen(128)</code>, and <code>poll()</code>-parked HTTP/1.1 keep-alive, metadata RPC throughput jumped +35% to +60% over <code>v0.3.0</code> while keeping worst-case max latency under <code>17.28 ms</code>:
       </p>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>Method (32 Workers, 8s Sustained)</th>
-              <th class="num">bmc RPS</th>
+              <th class="num">bmc v0.4.0 RPS</th>
               <th class="num">Core v32.1 RPS</th>
-              <th class="num">bmc p50 / p99 / max</th>
+              <th class="num">bmc v0.4.0 p50 / p99 / max</th>
               <th class="num">Core v32.1 p50 / p99 / max</th>
               <th>Winner &amp; Tradeoff</th>
             </tr>
           </thead>
           <tbody>
-            <tr><td><code>getblockchaininfo</code></td><td class="num">10,412</td><td class="num cell-win">14,406</td><td class="num">2.90 / 6.17 / <strong>17.3 ms</strong></td><td class="num"><strong>0.98 / 3.17</strong> / 7,994 ms</td><td><span class="badge b-info">Core</span> 1.38&times; RPS &amp; p99; <span class="badge b-pass">bmc</span> 463&times; lower max</td></tr>
-            <tr><td><code>getpeerinfo</code></td><td class="num">10,115</td><td class="num cell-win">10,726</td><td class="num">2.98 / 6.41 / <strong>14.1 ms</strong></td><td class="num"><strong>1.35 / 3.75</strong> / 7,996 ms</td><td><span class="badge b-info">Core</span> 1.06&times; RPS &amp; p99; <span class="badge b-pass">bmc</span> 567&times; lower max</td></tr>
-            <tr><td><code>getmempoolinfo</code></td><td class="num">9,287</td><td class="num cell-win">14,571</td><td class="num">3.24 / 7.24 / <strong>27.4 ms</strong></td><td class="num"><strong>0.96 / 3.13</strong> / 7,997 ms</td><td><span class="badge b-info">Core</span> 1.57&times; RPS &amp; p99; <span class="badge b-pass">bmc</span> 292&times; lower max</td></tr>
-            <tr><td><code>getchaintips</code></td><td class="num cell-win"><strong>9,394</strong></td><td class="num">9.9</td><td class="num cell-win"><strong>3.23 / 6.77 / 13.0 ms</strong></td><td class="num">1,621 / 11,133 / 11,243 ms</td><td><span class="badge b-pass">bmc</span> <strong>949&times; RPS / 1,644&times; lower p99</strong></td></tr>
-            <tr><td><code>getblock 900000 1</code></td><td class="num cell-win"><strong>6,451</strong></td><td class="num">3,625</td><td class="num">4.71 / 8.74 / <strong>18.8 ms</strong></td><td class="num"><strong>4.11 / 7.79</strong> / 8,004 ms</td><td><span class="badge b-pass">bmc</span> <strong>1.78&times; RPS / 425&times; lower max</strong></td></tr>
+            <tr><td><code>getblockchaininfo</code></td><td class="num"><strong>14,105</strong> <small>(+35.5%)</small></td><td class="num cell-win">14,727</td><td class="num">2.04 / 5.76 / <strong>14.95 ms</strong></td><td class="num"><strong>0.95 / 3.17</strong> / 8,001 ms</td><td><span class="badge b-med">Parity RPS (-4%)</span>; <span class="badge b-pass">bmc</span> <strong>535&times; lower max</strong></td></tr>
+            <tr><td><code>getpeerinfo</code></td><td class="num cell-win"><strong>14,288</strong> <small>(+41.3%)</small></td><td class="num">11,820</td><td class="num">2.02 / 5.59 / <strong>14.10 ms</strong></td><td class="num"><strong>1.21 / 3.41</strong> / 8,000 ms</td><td><span class="badge b-pass">bmc</span> <strong>+20.9% RPS / 567&times; lower max</strong></td></tr>
+            <tr><td><code>getmempoolinfo</code></td><td class="num">9,492</td><td class="num cell-win">16,423</td><td class="num">3.11 / 7.90 / <strong>17.28 ms</strong></td><td class="num"><strong>0.84 / 2.89</strong> / 8,065 ms</td><td><span class="badge b-info">Core</span> 1.73&times; RPS; <span class="badge b-pass">bmc</span> <strong>467&times; lower max</strong></td></tr>
+            <tr><td><code>getchaintips</code></td><td class="num cell-win"><strong>14,979</strong> <small>(+59.5%)</small></td><td class="num">9.7</td><td class="num cell-win"><strong>1.91 / 5.59 / 11.45 ms</strong></td><td class="num">1,516 / 11,070 / 11,183 ms</td><td><span class="badge b-pass">bmc</span> <strong>1,544&times; RPS / 1,980&times; lower p99</strong></td></tr>
+            <tr><td><code>getblock 900000 1</code></td><td class="num cell-win"><strong>5,890</strong></td><td class="num">4,141</td><td class="num">5.37 / <strong>6.57 / 9.72 ms</strong></td><td class="num"><strong>3.75</strong> / 6.95 / 8,007 ms</td><td><span class="badge b-pass">bmc</span> <strong>+42.2% RPS / 824&times; lower max</strong></td></tr>
           </tbody>
         </table>
       </div>
@@ -200,7 +200,7 @@
             <tr><td><code>blockfilterindex</code></td><td class="num cell-tie">13.35 GB</td><td class="num cell-tie">13.45 GB</td><td><span class="badge b-med">Tie</span> Parity (-0.1 GB)</td></tr>
             <tr><td><code>txindex</code></td><td class="num">29.87 GB</td><td class="num cell-win">29.34 GB</td><td><span class="badge b-med">Near tie</span> Core v32.1 compacted txindex (was 68.8 GB in v31.1)</td></tr>
             <tr><td><code>coinstatsindex</code></td><td class="num">1.00 GB</td><td class="num cell-win">0.24 GB</td><td><span class="badge b-info">Core</span> 4.2&times; smaller</td></tr>
-            <tr><td>Undo data (<code>rev*.dat</code>, v1 default)</td><td class="num">271.1 GB</td><td class="num cell-win">110.0 GB</td><td><span class="badge b-info">Core</span> 2.46&times; smaller (<code>bmc.compactundo=1</code> shrinks new runs ~27%)</td></tr>
+            <tr><td>Undo data (<code>rev*.dat</code>)</td><td class="num">271.1 GB (v1) / ~223 GB (v2 default in v0.4.0)</td><td class="num cell-win">110.0 GB</td><td><span class="badge b-info">Core</span> smaller (<code>v0.4.0</code> default <code>bmc.compactundo=1</code> measured 17.83% real-mainnet savings on blocks 900k-902k while keeping self-contained txids)</td></tr>
             <tr><td><strong>Total datadir (3 indexes, <code>du -sh</code>)</strong></td><td class="num">1.1 TiB</td><td class="num cell-win"><strong>891 GiB</strong></td><td><span class="badge b-info">Core</span> ~20% smaller (delta is v1 undo format)</td></tr>
             <tr><td>Post-sync steady-state PSS</td><td class="num cell-win"><strong>9.75 GB</strong></td><td class="num">23.67 GB</td><td><span class="badge b-pass">bmc</span> <strong>2.43&times; lower PSS at ready</strong></td></tr>
             <tr><td>IBD peak PSS (unbounded <code>mmap</code>)</td><td class="num">56.35 GB</td><td class="num cell-win"><strong>23.67 GB</strong> (54.7 GB cgroup)</td><td><span class="badge b-info">Core</span> 2.38&times; lower (<code>bmc.lsmmaxmapmb</code> / <code>pread</code> bounds bmc)</td></tr>
@@ -230,7 +230,7 @@
             <tr><td><code>abi-check</code></td><td><code>scripts/abi_stack_audit.py --external-only --check</code></td><td>Every C-to-asm call honours SysV 16-byte stack alignment (0 external violations across 482 x86-64 functions).</td></tr>
             <tr><td><code>callee-saved-check</code></td><td><code>scripts/abi_callee_saved_audit.py --check</code></td><td>Zero callee-saved register leaks (<code>rbx/rbp/r12-r15</code>) across all 482 x86-64 functions.</td></tr>
             <tr><td><code>arm64-abi-check</code></td><td><code>scripts/arm64_abi_audit.py --check</code></td><td>Audits all 50 <code>port/osx/*.S</code> files (323 global fns, 1,293 SP-align ops, 25 Darwin <code>svc #0x80</code> carry-flag checks; 0 violations).</td></tr>
-            <tr><td><code>cursor-check</code></td><td><code>scripts/cursor_audit.py</code></td><td>Verifies overflow-free binary cursor header (<code>asm/bmc_cursor.h</code>) and bans unsafe pointer-addition patterns in audited parsers.</td></tr>
+            <tr><td><code>cursor-check</code></td><td><code>scripts/cursor_audit.py</code></td><td>Verifies overflow-free binary cursor header (<code>asm/bmc_cursor.h</code>) and bans unsafe pointer-addition patterns across 9 enforced C parsers.</td></tr>
             <tr><td><code>repro-build</code></td><td><code>scripts/repro_build.sh</code> / <code>flake.nix</code></td><td>Builds <code>bmcbitcoind</code> twice in independent directories with normalized timestamps/prefix-maps and asserts bit-identical SHA-256 digests on Linux &amp; macOS.</td></tr>
             <tr><td><code>consensus-inc-check</code></td><td><code>scripts/gen_consensus_inc.py --check</code></td><td>Single-source codegen keeping 25 consensus constants synchronized across <code>asm/consensus_limits.inc</code> and <code>port/osx/consensus_limits.inc</code>.</td></tr>
             <tr><td><code>fuzz-gate</code></td><td><code>make -C fuzz replay &amp;&amp; make -C fuzz smoke</code></td><td>Double-sided <code>PROT_NONE</code> guard-page assembly fuzzers (<code>tx</code> 6.08M/s, <code>cons</code> 5.08M/s, <code>script</code> 1.72M/s), ASan/UBSan C fuzzers, 2.13M exec/s in-process Core v32.1 diff fuzzer, plus <code>fuzz/bitcoinfuzz/</code> module (<a href="fuzzing.html">Continuous Fuzzing</a>).</td></tr>

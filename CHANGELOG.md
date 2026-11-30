@@ -2,6 +2,23 @@
 
 All notable changes to Bitcoin Machine Code (`bmc`) are documented in this file.
 
+## [0.4.0] - 2026-11-30
+
+Engineering and performance release shipping live Bitcoin Core `v32.1` `libbitcoinkernel.so` validation, HTTP/1.1 persistent keep-alive RPC optimization, compact undo v2 as default, full C binary-parser migration onto `bmc_cursor.h`, major monolith decomposition, `posix_spawn()` notify hooks, and ELF TLS hardening.
+
+### Highlights
+- **HTTP/1.1 persistent keep-alive & zero-mmap RPC server** (`asm/rpc_server.c`): replaced per-request `malloc(262144)`/`malloc(65536)` with thread-local reusable 64 KiB read/write buffers, eliminated double `rj_parse()` on FAST-lane RPCs, added `TCP_NODELAY`, raised `listen()` backlog (`16` -> `128`), and added `poll()`-parked HTTP/1.1 keep-alive across both intake and execution pool workers. Under 32 concurrent workers (8s sustained, 470,246 requests, 0 errors): `getblockchaininfo` jumped +35.5% to `14,104.5 req/s` (`max 14.95 ms`), `getpeerinfo` jumped +41.3% to `14,287.9 req/s` (1.21x Core `v32.1`, `max 14.10 ms`), `getchaintips` jumped +59.5% to `14,979.4 req/s` (1,544x Core `v32.1`, `max 11.45 ms`), and `getblock 900000 1` sustained `5,889.7 req/s` (1.42x Core `v32.1`, `p99 6.57 ms`, `max 9.72 ms`) with worst-case max latency `<= 17.28 ms` across all 5 RPCs (vs Core `v32.1`'s `8,000 - 11,183 ms` queue stalls).
+- **Live Bitcoin Core `v32.1` `libbitcoinkernel.so` verification** (`asm/daemon/kernel_shadow.c`, `asm/tests/test_kernel_shadow.c`): built and verified against real Core `v32.1` `libbitcoinkernel.so` (`btck_*` C ABI), accepting 2,500/2,500 real mainnet blocks in 39 ms, advancing the kernel active chain tip, and halting immediately on 1-byte block corruption divergence; added optional `BMC_TEST_KERNEL_LIB` live-library integration hook in `test_kernel_shadow.c` (24/24 checks pass).
+- **`bmc.compactundo=1` enabled by default** (`asm/daemon/node_config.c`): new blocks now write Core-compressed `UNDO_TAG_V2` (`UND2`) undo records by default while transparently reading legacy v1 undo files. Benchmarked on real mainnet blocks `900,000..901,999` (1,995 blocks, 13,513,619 spent coins): `1,036.01 MB` (v1) -> `851.25 MB` (v2) = **17.83% real-mainnet savings** (~48 GB across a full chain).
+- **Full C parser migration onto `bmc_cursor.h` + 9-parser static audit** (`asm/daemon/blk_submit.c`, `asm/psbt_update.c`, `asm/daemon/cmpct_recv.c`, `asm/rpc_chain.c`, `asm/rpc_commands.c`, `scripts/cursor_audit.py`): eliminated raw pointer-wrap arithmetic in `blk_submit.c`, `psbt_update.c`, `cmpct_recv.c`, `rpc_chain.c` (`gbf_count_spends`), and `rpc_commands.c` (`fin_spk`, also fixing an unbounded `srw_varint` read in `finalizepsbt`); expanded `cursor_audit.py` to enforce 9 critical C parsers.
+- **Monolith decomposition & `posix_spawn()` notify hooks**:
+  - Split `asm/daemon/main.c` from `11,674` -> `5,463` LOC (-67% from `v0.2.1`'s 16,600 LOC) across 10 focused `main_*.h` headers (`main_net_book.h`, `main_tip_sync.h`, `main_outbound_dial.h`, `main_dlc_workers.h`, `main_tx_choke.h` added in `v0.4.0`), all enforced by `MAIN_C_HDRS`, `makefile_header_audit.py`, and updated `test_leg_close_labels.c`.
+  - Split `asm/rpc_chain.c` (`6,411` -> `3,089` LOC, -52%) into `rpc_chain_mining.h`, `rpc_chain_indexes.h`, and `rpc_chain_addr.h`.
+  - Split `asm/rpc_commands.c` (`5,561` -> `2,493` LOC, -55%) into `rpc_cmd_psbt.h`, `rpc_cmd_signing.h`, and `rpc_cmd_musig_desc.h`.
+  - Replaced double-`fork()`/`execl()` in `asm/daemon/notify.c` with `posix_spawn()` using atomic FD close-from (`posix_spawn_file_actions_addclosefrom_np` on glibc >= 2.34, `POSIX_SPAWN_CLOEXEC_DEFAULT` on macOS).
+- **ELF static TLS hardening (`PT_TLS` < 1 MiB)** (`asm/utxo_lsm_mm.c`): converted the 1 MiB per-thread pread block cache (`g_pcache`) from a static `__thread` array to lazy heap allocation with a `pthread_key_t` destructor, reducing `PT_TLS` from `1.21 MiB` down to `272 KiB` across all 19 Linux x86-64 binaries (`test_elf_hardening` 19/19 PASS).
+- **Full verification gate**: 491/491 Linux x86-64 gated tests PASS (`GATE LOG AUDIT OK`), 0 warnings under GCC `-Wall -Werror -D_FORTIFY_SOURCE=2`, bit-identical reproducible build verified (`scripts/repro_build.sh`), 6/6 fuzz harnesses clean, `bmc-gui v0.4.0` 4/4 tests PASS, deployed live on mainnet.
+
 ## [0.3.0] - 2026-11-29
 
 Comprehensive 4-track engineering release closing every actionable technical gap from the 2026-11-27 project assessment against Bitcoin Core v32.1.

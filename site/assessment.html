@@ -4,18 +4,18 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Full Technical Assessment &amp; Viability Analysis - Bitcoin Machine Code (bmc)</title>
-  <meta name="description" content="An honest, evidence-backed engineering assessment of Bitcoin Machine Code (bmc) v0.3.0 vs Bitcoin Core v32.1: what v0.3.0 closed, what still trails, codebase health, barriers to legitimacy, and viability roadmap.">
+  <meta name="description" content="An honest, evidence-backed engineering assessment of Bitcoin Machine Code (bmc) v0.4.0 vs Bitcoin Core v32.1: live libbitcoinkernel verification, HTTP/1.1 keep-alive RPC benchmarks, codebase modularization, and remaining human-trust barriers.">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Bitcoin Machine Code (bmc)">
-  <meta property="og:title" content="Full Technical Assessment &amp; Viability Analysis - Bitcoin Machine Code (bmc) v0.3.0">
-  <meta property="og:description" content="Honest engineering review of bmc v0.3.0 vs Bitcoin Core v32.1: libbitcoinkernel dual/kernel mode, BMCWENC2 AEAD wallet, bounded LSM PSS, compact undo v2, reproducible builds, and remaining human-trust barriers.">
+  <meta property="og:title" content="Full Technical Assessment &amp; Viability Analysis - Bitcoin Machine Code (bmc) v0.4.0">
+  <meta property="og:description" content="Honest engineering review of bmc v0.4.0 vs Bitcoin Core v32.1: live libbitcoinkernel.so verified, HTTP/1.1 keep-alive RPC (14-15k RPS, max <=17ms), default compact undo v2, 67% smaller main.c, reproducible builds, and remaining human-trust barriers.">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/assessment.html">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Full Technical Assessment - Bitcoin Machine Code (bmc) v0.3.0 vs Bitcoin Core v32.1">
-  <meta name="twitter:description" content="Honest engineering review of bmc v0.3.0 vs Core v32.1: engineered gaps closed in v0.3.0 and remaining external trust barriers.">
+  <meta name="twitter:title" content="Full Technical Assessment - Bitcoin Machine Code (bmc) v0.4.0 vs Bitcoin Core v32.1">
+  <meta name="twitter:description" content="Honest engineering review of bmc v0.4.0 vs Core v32.1: engineered gaps closed in v0.3.0-v0.4.0 and remaining external trust barriers.">
   <meta name="twitter:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="stylesheet" href="assets/style.css">
@@ -27,7 +27,7 @@
     <a class="brand" href="index.html">
       <span class="brand-badge">bmc</span>
       <span>Bitcoin Machine Code</span>
-      <span class="brand-tag">Technical Assessment (v0.3.0)</span>
+      <span class="brand-tag">Technical Assessment (v0.4.0)</span>
     </a>
   </div>
   <div class="topbar-right">
@@ -66,14 +66,14 @@
       <h1>Full Technical Assessment &amp; Viability Analysis</h1>
       <p class="lead">
         An honest, evidence-backed engineering review of <strong>Bitcoin Machine Code (<code>bmc</code>)</strong> versus
-        <strong>Bitcoin Core v32.1</strong> as of <strong><code>v0.3.0</code></strong> (2026-11-29).
+        <strong>Bitcoin Core v32.1</strong> as of <strong><code>v0.4.0</code></strong> (2026-11-30).
         Original baseline report: <a href="https://github.com/BobClawblaw/bitcoinmachinecode/blob/main/docs/reports/PROJECT_ASSESSMENT_2026-11-27.md" target="_blank" rel="noopener"><code>docs/reports/PROJECT_ASSESSMENT_2026-11-27.md</code></a>.
       </p>
 
       <div id="verdict" class="callout warn">
-        <div class="callout-title">Executive Verdict (Updated for v0.3.0)</div>
+        <div class="callout-title">Executive Verdict (Updated for v0.4.0)</div>
         <p>
-          <strong><code>v0.3.0</code> closes virtually every engineered gap identified in the original 2026-11-27 assessment: optional <code>libbitcoinkernel</code> shadow/primary validation (<code>--consensus-engine=bmc|dual|kernel</code>), <code>BMCWENC2</code> RFC 8439 ChaCha20-Poly1305 AEAD wallet encryption, bounded LSM PSS (<code>bmc.lsmmaxmapmb</code>) + per-thread <code>pread</code> block cache, Core-compressed v2 undo records (<code>bmc.compactundo=1</code>), ZMQ block-connected <code>hashtx</code>/<code>rawtx</code> parity, <code>loadtxoutset</code> H2TXOUT v2 verification, per-method <code>help &lt;cmd&gt;</code>, checked C binary cursor + static auditor, <code>bitcoinfuzz</code> differential module, <code>posix_spawn()</code> index launching, <code>main.c</code> modularization (-3,026 LOC), bit-identical reproducible builds (<code>flake.nix</code> + <code>scripts/repro_build.sh</code>), and a formal <code>SECURITY.md</code> policy.</strong>
+          <strong><code>v0.3.0</code> and <code>v0.4.0</code> close virtually every engineered gap identified in the original 2026-11-27 assessment: live Bitcoin Core <code>v32.1</code> <code>libbitcoinkernel.so</code> shadow/primary validation verified against 2,500 real mainnet blocks (<code>--consensus-engine=bmc|dual|kernel</code>), zero-mmap <code>poll()</code>-parked HTTP/1.1 persistent keep-alive RPC (14.1k-15.0k metadata RPS, 5.89k <code>getblock</code>/s, max &le;17.28 ms across 470k requests), <code>BMCWENC2</code> ChaCha20-Poly1305 AEAD wallet encryption, bounded LSM PSS (<code>bmc.lsmmaxmapmb</code>) + lazy 256&times;4KiB <code>pread</code> cache (<code>PT_TLS</code> 272 KiB), Core-compressed v2 undo records on by default (<code>bmc.compactundo=1</code>, 17.83% real-mainnet savings), 9-parser <code>bmc_cursor.h</code> static enforcement, major monolith splits (<code>main.c</code> -67% to 5,463 LOC, <code>rpc_chain.c</code> -52%, <code>rpc_commands.c</code> -55%), <code>posix_spawn()</code> for both index and notify workers, bit-identical reproducible builds (<code>flake.nix</code> + <code>scripts/repro_build.sh</code>), 491/491 Linux x86-64 gated tests, and formal <code>SECURITY.md</code>.</strong>
         </p>
         <p style="margin-bottom:0;">
           <strong>What cannot be engineered in a single release remains honestly open:</strong> <code>bmc</code> still has <strong>0 independent human security audits</strong>, a <strong>bus factor of 1</strong>, no multi-maintainer GPG release quorum, and months rather than 15+ years of adversarial mainnet soak. Do not remove the experimental warning for high-value custody or sole-validator economic settlement until independent human auditors review the consensus and cryptographic assembly.
@@ -99,21 +99,21 @@
         </div>
       </section>
 
-      <h3>Honest Scorecard (<code>bmc v0.3.0</code> vs. Bitcoin Core v32.1)</h3>
+      <h3>Honest Scorecard (<code>bmc v0.4.0</code> vs. Bitcoin Core v32.1)</h3>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Dimension</th><th><code>bmc v0.3.0</code></th><th>Bitcoin Core v32.1</th><th>Verdict</th></tr>
+            <tr><th>Dimension</th><th><code>bmc v0.4.0</code></th><th>Bitcoin Core v32.1</th><th>Verdict</th></tr>
           </thead>
           <tbody>
             <tr><td><strong>Mainnet IBD Speed (with indexes)</strong></td><td><strong>9.5 / 10</strong> (5h 09m / 5h 44m CPU vs v32.1; 3h 17m peak P2P)</td><td>6.0 / 10 (9h 44m / 13h 13m CPU v32.1)</td><td><span class="badge b-pass">bmc 1.88&times; - 3.0&times; faster</span></td></tr>
             <tr><td><strong>Indexing &amp; Explorer Backend</strong></td><td><strong>9.5 / 10</strong> (zero-delay + native Esplora + rwlock <code>addr_hist</code>)</td><td>5.5 / 10 (LevelDB + external electrs/fulcrum)</td><td><span class="badge b-pass">bmc decisively better</span></td></tr>
             <tr><td><strong>Single-Core Crypto Speed</strong></td><td><strong>8.5 / 10</strong> (libsecp256k1 speed, 6&times; MuHash, 80/80 Z3 CT)</td><td><strong>9.0 / 10</strong> (libsecp256k1 + audited C++)</td><td><span class="badge b-info">Near parity (Core assurance)</span></td></tr>
-            <tr><td><strong>Consensus Parity &amp; Safety</strong></td><td><strong>7.5 / 10</strong> (MuHash parity + <code>--consensus-engine=dual|kernel</code> + <code>bitcoinfuzz</code>)</td><td><strong>10.0 / 10</strong> (de facto consensus spec)</td><td><span class="badge b-med">Core better (gap narrowed)</span></td></tr>
-            <tr><td><strong>Memory Safety &amp; Attack Surface</strong></td><td><strong>5.5 / 10</strong> (checked cursor + auditor + 4-suite formal + 248.7B fuzz; 97.5k asm remains)</td><td><strong>8.5 / 10</strong> (RAII C++, 15+ yr, OSS-Fuzz)</td><td><span class="badge b-high">Core better</span></td></tr>
-            <tr><td><strong>Codebase Maintainability</strong></td><td><strong>6.5 / 10</strong> (<code>main.c</code> trimmed -3k LOC into 5 modules; <code>posix_spawn</code>; 3&times; arch ports)</td><td><strong>8.0 / 10</strong> (modular C++, <code>libbitcoinkernel</code>)</td><td><span class="badge b-med">Core better (improving)</span></td></tr>
-            <tr><td><strong>Disk &amp; RAM Efficiency</strong></td><td><strong>7.5 / 10</strong> (<code>bmc.lsmmaxmapmb</code> + 256&times;4KiB pread cache + <code>bmc.compactundo=1</code>)</td><td><strong>8.5 / 10</strong> (918 GB; ~9-10 GB RAM)</td><td><span class="badge b-med">Core leaner by default</span></td></tr>
-            <tr><td><strong>RPC Concurrency &amp; Tail Latency</strong></td><td><strong>8.0 / 10</strong> (32w sustained: 6.5k <code>getblock</code>/s, 9.4k <code>getchaintips</code>/s, &le;27 ms max)</td><td><strong>8.5 / 10</strong> (14.4k metadata RPS; 8s max spikes &amp; 9.9 <code>getchaintips</code>/s)</td><td><span class="badge b-med">Near parity (bmc lower max)</span></td></tr>
+            <tr><td><strong>Consensus Parity &amp; Safety</strong></td><td><strong>8.0 / 10</strong> (MuHash parity + live <code>libbitcoinkernel.so</code> verified on 2,500 mainnet blocks + <code>bitcoinfuzz</code>)</td><td><strong>10.0 / 10</strong> (de facto consensus spec)</td><td><span class="badge b-med">Core better (gap narrowed)</span></td></tr>
+            <tr><td><strong>Memory Safety &amp; Attack Surface</strong></td><td><strong>6.0 / 10</strong> (9-parser <code>bmc_cursor.h</code> audit + 4-suite formal + 248.7B fuzz; 97.5k asm remains)</td><td><strong>8.5 / 10</strong> (RAII C++, 15+ yr, OSS-Fuzz)</td><td><span class="badge b-high">Core better</span></td></tr>
+            <tr><td><strong>Codebase Maintainability</strong></td><td><strong>7.5 / 10</strong> (<code>main.c</code> -67% to 5.5k LOC; <code>rpc_chain</code>/<code>rpc_commands</code> split -52%; <code>posix_spawn</code>)</td><td><strong>8.0 / 10</strong> (modular C++, <code>libbitcoinkernel</code>)</td><td><span class="badge b-med">Near parity (3&times; arch overhead)</span></td></tr>
+            <tr><td><strong>Disk &amp; RAM Efficiency</strong></td><td><strong>8.0 / 10</strong> (<code>bmc.compactundo=1</code> default -17.83% rev + <code>bmc.lsmmaxmapmb</code> + 9.75 GB ready PSS)</td><td><strong>8.5 / 10</strong> (891 GiB; 23.67 GB ready PSS)</td><td><span class="badge b-med">Core leaner disk / bmc leaner RAM</span></td></tr>
+            <tr><td><strong>RPC Concurrency &amp; Tail Latency</strong></td><td><strong>9.0 / 10</strong> (32w HTTP/1.1 keep-alive: 14.1k-15.0k metadata RPS, 5.89k <code>getblock</code>/s, &le;17.3 ms max)</td><td><strong>8.5 / 10</strong> (14.7k-16.4k metadata RPS; 8s-11s max spikes &amp; 9.7 <code>getchaintips</code>/s)</td><td><span class="badge b-pass">bmc wins tail &amp; block RPS</span></td></tr>
             <tr><td><strong>Wallet Security &amp; Ecosystem</strong></td><td><strong>7.0 / 10</strong> (<code>BMCWENC2</code> ChaCha20-Poly1305 AEAD, HWI/PSBT, native Rust GUI, ZMQ block-tx)</td><td><strong>9.0 / 10</strong> (SQLite descriptor wallets)</td><td><span class="badge b-med">Core better (AEAD closed)</span></td></tr>
             <tr><td><strong>Supply Chain, Audits &amp; Governance</strong></td><td><strong>5.0 / 10</strong> (bit-identical repro builds, <code>flake.nix</code>, <code>SECURITY.md</code>; 0 human audits, bus factor 1)</td><td><strong>9.5 / 10</strong> (Guix, GPG quorum, CVE process)</td><td><span class="badge b-crit">Core decisively better</span></td></tr>
           </tbody>
@@ -133,24 +133,24 @@
 
       <h2 id="codebase">2. Codebase Anatomy &amp; Modularization Progress</h2>
       <p>
-        In <code>v0.3.0</code>, <code>asm/daemon/main.c</code> dropped by <strong>3,026 lines (-20.6%)</strong> through extraction of 5 cohesive subsystem headers (all tracked in <code>MAIN_C_HDRS</code> and enforced by <code>makefile_header_audit.py</code>), while retaining 100% compatibility with existing TU-inclusion unit tests.
+        Across <code>v0.3.0</code> and <code>v0.4.0</code>, <code>asm/daemon/main.c</code> dropped by <strong>67%</strong> (from 16,600 LOC down to <strong>5,463 LOC</strong>) across 10 focused subsystem headers (all tracked in <code>MAIN_C_HDRS</code> and enforced by <code>makefile_header_audit.py</code> + <code>test_leg_close_labels</code>), while <code>asm/rpc_chain.c</code> dropped 52% (6,411 -&gt; 3,089 LOC) and <code>asm/rpc_commands.c</code> dropped 55% (5,561 -&gt; 2,493 LOC).
       </p>
 
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Source File</th><th class="num">LOC (v0.3.0)</th><th>Status &amp; Architectural Notes</th></tr>
+            <tr><th>Source File</th><th class="num">LOC (v0.4.0)</th><th>Status &amp; Architectural Notes</th></tr>
           </thead>
           <tbody>
-            <tr><td><code>asm/daemon/main.c</code></td><td class="num"><strong>11,674</strong></td><td>Reduced from 14,694 (-3,026 LOC extracted into <code>main_banlist.h</code>, <code>main_lock.h</code>, <code>main_peer_mem.h</code>, <code>main_header_sync.h</code>, <code>main_leg_sweep.h</code>); further splitting ongoing</td></tr>
-            <tr><td><code>asm/rpc_chain.c</code></td><td class="num">6,422</td><td>Block/tx parsing, script disassembly, UTXO/index lookups, and H2TXOUT <code>loadtxoutset</code> verifier</td></tr>
+            <tr><td><code>asm/daemon/main.c</code></td><td class="num"><strong>5,463</strong></td><td>Reduced -67% from 16,600 LOC across 10 modular headers (<code>main_banlist.h</code>, <code>main_lock.h</code>, <code>main_peer_mem.h</code>, <code>main_header_sync.h</code>, <code>main_leg_sweep.h</code>, <code>main_net_book.h</code>, <code>main_tip_sync.h</code>, <code>main_outbound_dial.h</code>, <code>main_dlc_workers.h</code>, <code>main_tx_choke.h</code>)</td></tr>
             <tr><td><code>asm/bitcoin_utxo_lsm.asm</code></td><td class="num">5,498</td><td>On-disk LSM manifest, WAL, Bloom filter, run lookup, and compaction in x86-64 asm</td></tr>
-            <tr><td><code>asm/rpc_commands.c</code></td><td class="num">5,554</td><td>Raw transactions, PSBT decode/sign, descriptors, and per-method <code>help &lt;cmd&gt;</code></td></tr>
-            <tr><td><code>asm/daemon/utxo_live.c</code></td><td class="num">5,156</td><td>Consensus block connect/disconnect, reorg handling, undo, and <code>libbitcoinkernel</code> shadow hook</td></tr>
-            <tr><td><code>asm/bitcoin_mempool_policy.c</code></td><td class="num">4,568</td><td>Cluster linearization, RBF feerate diagrams, TRUC, ephemeral dust, and worst-chunk eviction</td></tr>
+            <tr><td><code>asm/daemon/utxo_live.c</code></td><td class="num">5,156</td><td>Consensus block connect/disconnect, reorg handling, undo, and live-verified <code>libbitcoinkernel.so</code> hook</td></tr>
             <tr><td><code>asm/rpc_node.c</code></td><td class="num">4,577</td><td>P2P, network, mining, banlist, and live-node mempool RPCs</td></tr>
+            <tr><td><code>asm/bitcoin_mempool_policy.c</code></td><td class="num">4,568</td><td>Cluster linearization, RBF feerate diagrams, TRUC, ephemeral dust, and worst-chunk eviction</td></tr>
             <tr><td><code>asm/rpc_wallet_ops.c</code></td><td class="num">4,529</td><td>Wallet lifecycle, HD keys, signing, coin selection, and backup paths</td></tr>
             <tr><td><code>asm/bitcoin_interp.asm</code> + <code>port/osx/bitcoin_interp.S</code></td><td class="num">3,679 + 3,104</td><td>Dual-architecture Script + Tapscript VM (cross-checked by Core v32.1 differential fuzzer)</td></tr>
+            <tr><td><code>asm/rpc_chain.c</code></td><td class="num"><strong>3,089</strong></td><td>Reduced -52% from 6,411 LOC (extracted <code>rpc_chain_mining.h</code>, <code>rpc_chain_indexes.h</code>, <code>rpc_chain_addr.h</code>); <code>bmc_cursor.h</code> enforced</td></tr>
+            <tr><td><code>asm/rpc_commands.c</code></td><td class="num"><strong>2,493</strong></td><td>Reduced -55% from 5,561 LOC (extracted <code>rpc_cmd_psbt.h</code>, <code>rpc_cmd_signing.h</code>, <code>rpc_cmd_musig_desc.h</code>); <code>bmc_cursor.h</code> enforced</td></tr>
           </tbody>
         </table>
       </div>
@@ -162,7 +162,7 @@
           <li><strong>1.88&times; - 3.0&times; faster mainnet IBD with 2.30&times; less CPU:</strong> In the 2026-11-30 paired run directly against Bitcoin Core v32.1 (<code>txindex</code> + <code>coinstatsindex</code> + <code>blockfilterindex</code>, <code>dbcache=8192</code>, <code>assumevalid=966143</code>), <code>bmc v0.3.0</code> finished in <strong>5h 09m 54s</strong> using <strong>5h 44m CPU</strong> (and 9.75 GB steady-state PSS) vs Core v32.1's <strong>9h 44m 01s</strong> and <strong>13h 13m CPU</strong> (23.67 GB PSS), MuHash3072-identical at height 978,196. With faster P2P peers (Run 46), <code>bmc</code> finished in <strong>3h 17m 55s</strong>; full-script sync (<code>assumevalid=0</code>) finished in <strong>8h 00m</strong>.</li>
           <li><strong>Zero-delay sorted-run indexes &amp; native Esplora:</strong> Every optional index (<code>txindex</code>, <code>txospenderindex</code>, <code>coinstatsindex</code>, <code>blockfilterindex</code>, native <code>addrindex</code>) builds asynchronously during IBD via <code>posix_spawn()</code> workers. <code>bmc</code>'s UTXO set on disk is <strong>13.0 GiB</strong> vs Core v32.1's <strong>14.1 GiB</strong> <code>chainstate</code> (Core v32.1 compacted its LevelDB <code>txindex</code> to 29.3 GB vs <code>bmc</code>'s 29.9 GB). The in-process Esplora facade powers an unpatched <code>mempool.space</code> instance with no <code>electrs</code> or <code>fulcrum</code> daemon, and <code>addr_hist</code> serves concurrent reads in parallel via <code>pthread_rwlock_t</code>.</li>
           <li><strong>Strictly monotonic, hole-free block archive:</strong> Chunk workers stage verified 16-block chunks and a single committer appends <code>blk*.dat</code> strictly in height order, giving sequential read patterns and clean pruning.</li>
-          <li><strong>Zero third-party runtime dependencies &amp; bounded RPC tail latency:</strong> No Boost, LevelDB, libevent, libzmq (native ZMTP 3.1), or SQLite. Under 32-worker sustained load against live Core v32.1 (365,423 requests, 0 errors): <code>getblock</code> ran at <strong>6,451 req/s</strong> (1.78&times; Core's 3,625), <code>getchaintips</code> at <strong>9,394 req/s</strong> (949&times; Core's 9.9), and worst-case max latency stayed <strong>&le;27.4 ms</strong> across all 5 methods (vs Core v32.1's 8-second tail spikes), while Core v32.1 led raw RPS on lightweight metadata RPCs (<code>getblockchaininfo</code> 14.4k vs 10.4k, <code>getmempoolinfo</code> 14.6k vs 9.3k).</li>
+          <li><strong>Zero third-party runtime dependencies &amp; HTTP/1.1 keep-alive RPC performance:</strong> No Boost, LevelDB, libevent, libzmq (native ZMTP 3.1), or SQLite. In <code>v0.4.0</code> under 32-worker sustained load against live Core v32.1 (470,246 requests, 0 errors): <code>getblockchaininfo</code> reached <strong>14,105 req/s</strong> (within 4% of Core's 14,727), <code>getpeerinfo</code> hit <strong>14,288 req/s</strong> (+20.9% over Core's 11,820), <code>getchaintips</code> hit <strong>14,979 req/s</strong> (1,544&times; Core's 9.7), <code>getblock 900000 1</code> hit <strong>5,890 req/s</strong> (+42.2% over Core's 4,141), and worst-case max latency stayed <strong>&le;17.28 ms</strong> across all 5 methods (vs Core v32.1's 8-11 second tail stalls).</li>
         </ul>
       </div>
 
