@@ -324,7 +324,7 @@ def update_fuzzing_html(path: str, stats: dict, totals: dict, arm64_stats: dict 
         txt = sub_once(
             txt,
             r'(\s*<h2 id="bugs-caught">)',
-            f"\n\n      {arm_html}\n\g<1>",
+            f"\n\n      {arm_html}\n\\g<1>",
             "fuzzing.html insert arm64 ledger block",
         )
 
