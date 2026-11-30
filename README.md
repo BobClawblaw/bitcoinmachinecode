@@ -55,6 +55,15 @@ testnet4, signet (public or custom) and regtest.
   8 h 0 m to the tip at nice 10, with the UTXO set's per-height MuHash equal
   to Core's at every height checked
   ([`docs/releases/2026-09-27-crypto-parity-and-the-full-verification-sync.md`](docs/releases/2026-09-27-crypto-parity-and-the-full-verification-sync.md)).
+- Verified head-to-head against Bitcoin Core `v32.1` (2026-11-30 paired IBD,
+  `txindex` + `coinstatsindex` + `blockfilterindex`, `dbcache=8192`): `bmc v0.3.0`
+  finished in **5h 09m 54s** using **5h 44m CPU** (2.30x less CPU, 2.43x lower
+  post-sync PSS, 13.0 GiB UTXO set vs Core's 14.1 GiB) versus Core `v32.1`'s
+  **9h 44m 01s** and **13h 13m CPU**, with exact MuHash3072 parity at height
+  `978,196` (`7eb376bbf323b891...`). Under 32-worker sustained RPC load, `bmc`
+  served `getblock` at `6,451 req/s` (1.78x Core), `getchaintips` at `9,394 req/s`
+  (949x Core), and kept worst-case max latency `<= 27.4 ms` across 365k requests
+  ([`docs/reports/CORE32_VS_BMC_V030_2026-11-30.md`](docs/reports/CORE32_VS_BMC_V030_2026-11-30.md)).
 - Optional `libbitcoinkernel` shadow/primary consensus mode (`--consensus-engine=bmc|dual|kernel`,
   `bmc.kernellib=`, `bmc.kernelhalt=1`): dynamically loads Bitcoin Core v32.1's official
   `btck_*` C API via `dlopen()` to cross-check every block or delegate authoritative validation,
