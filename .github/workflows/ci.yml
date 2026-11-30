@@ -25,7 +25,12 @@ jobs:
           python3 scripts/abi_callee_saved_audit.py --asmdir asm --check
           python3 scripts/makefile_prereq_audit.py --check
           python3 scripts/makefile_runlist_audit.py
+          python3 scripts/makefile_header_audit.py --asmdir asm --check
+          python3 scripts/cursor_audit.py
           python3 scripts/log_literal_len_check.py
+
+      - name: Verify deterministic reproducible build (Linux x86-64)
+        run: bash scripts/repro_build.sh
 
       - name: Run ASan/UBSan sanitizer gate & 2026-11-27 audit regression suite
         run: |
@@ -50,9 +55,10 @@ jobs:
           python3 scripts/gen_consensus_inc.py --check
           python3 scripts/arm64_abi_audit.py --check
 
-      - name: Build hardened macOS daemon & run guard-paged ARM64 fuzz suite
+      - name: Build hardened macOS daemon, verify repro build & run guard-paged ARM64 fuzz suite
         run: |
           bash port/osx/build_daemon.sh
+          bash scripts/repro_build.sh
           make -C fuzz replay
           make -C fuzz smoke
 

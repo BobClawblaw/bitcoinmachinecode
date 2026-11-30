@@ -4040,6 +4040,20 @@ int utxo_live_init(const char* dir){
 
     long ustruct = utxo_struct_size(slots);
     { extern void lsm_mm_set_reads(int); lsm_mm_set_reads(g_cfg.lsm_reads_pread); }   /* bmc.lsmreads (2026-10-11): records by pread, the run files out of the PSS */
+    { extern void lsm_mm_set_max_mapped_mb(unsigned long) __attribute__((weak));
+      if (lsm_mm_set_max_mapped_mb) lsm_mm_set_max_mapped_mb(g_cfg.lsm_max_map_mb); }
+    { extern void undo_set_compact(int) __attribute__((weak));
+      if (undo_set_compact) undo_set_compact(g_cfg.compact_undo); }
+    if (g_cfg.consensus_engine != 0){
+        extern int ks_init(int, const char*, const char*, const char*, int) __attribute__((weak));
+        if (!ks_init || !ks_init(g_cfg.consensus_engine,
+                                 g_cfg.kernel_lib[0] ? g_cfg.kernel_lib : NULL,
+                                 g_cfg.chain[0] ? g_cfg.chain : "main",
+                                 ".", g_cfg.kernel_halt)){
+            fprintf(stderr, "[utxo_live] FATAL: consensus-engine init failed (mode=%d)\n", g_cfg.consensus_engine);
+            return 0;
+        }
+    }
     if (g_cfg.memtable_anon){                       /* B11: anonymous table and blob, the files kept (see mmap_anon_kept_file) */
         g_utxo_table = mmap_anon_kept_file("utxo_lsm_table.map", (u64)ustruct, 1);
     } else {
@@ -4628,7 +4642,23 @@ static long catchup_run(void* store_buf, long max_ms, int stop_at_hole){
               arch_retry = 0;
               if (h == g_arch_stuck_h){ g_arch_stuck_h = -1; g_arch_stuck_passes = 0; }
           } }
-        if (!apply_block_at(blockbuf, (u64)len, h)) {
+        int ok_bmc = apply_block_at(blockbuf, (u64)len, h);
+        if (g_cfg.consensus_engine != 0){
+            extern int ks_check_block(long, const unsigned char*, size_t, int) __attribute__((weak));
+            if (ks_check_block){
+                int ks_rc = ks_check_block(h, blockbuf, (size_t)len, ok_bmc ? 1 : 0);
+                if (ks_rc <= 0 && ok_bmc){
+                    fprintf(stderr, "[utxo_live] FATAL: libbitcoinkernel rejected/diverged at height %ld (rc=%d) -- halting catch-up\n", h, ks_rc);
+                    g_last_fail_kind = UTXO_FAIL_REJECT;
+                    g_last_fail_height = h;
+                    g_halted = 1;
+                    tm_lap(TM_WALL, tm_call_t0); if (g_tm_on) g_tm_total_blocks += (u64)applied;
+                    g_last_stop_reason = UTXO_STOP_FAIL;
+                    return -1;
+                }
+            }
+        }
+        if (!ok_bmc) {
             /* a MUTATED block (Core BLOCK_MUTATED): the bytes are dropped and
              * fetched again; nothing is marked -- see utxo_live_set_mutated_fn */
             if (g_last_fail_kind == UTXO_FAIL_MUTATED && !g_halted){

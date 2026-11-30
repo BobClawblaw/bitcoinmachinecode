@@ -30,11 +30,15 @@
  * so the reload's messages are owed, not noise. */
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <pthread.h>
 #include <unistd.h>
 #include "log_ts.h"   /* timestamped fprintf(stderr), like every other daemon line */
 #include "../rpc_node.h"
+#include "../bmc_cursor.h"
 #include "mempool_seq.h"
+
+extern void sha256d(unsigned char out[32], const unsigned char* in, unsigned long len) __attribute__((weak));
 
 extern void zmqpub_notify(const char* topic, const void* body, unsigned long blen);
 extern int  zmqpub_active(void);
@@ -244,4 +248,110 @@ int zmqn_drain(void){
         if (!st || __atomic_load_n(&st->zmq_seq, __ATOMIC_ACQUIRE) == cur) break;
     }
     return n;
+}
+
+/* ---- Block-connected hashtx / rawtx parity (Core CZMQNotificationInterface) --
+ * Core's BlockConnected publishes hashtx (display order) and rawtx (witness
+ * wire bytes) for EVERY transaction in a connected block, including coinbase
+ * and transactions never seen in the mempool. Lightning daemons (LND, CLN)
+ * rely on this stream to confirm sweeps and channel opens even across restarts.
+ *
+ * Uses the checked cursor (asm/bmc_cursor.h) so malformed blocks cannot
+ * overrun. Returns the number of transactions published, or 0 if neither
+ * hashtx nor rawtx is subscribed. */
+int zmqn_publish_block_txs(const unsigned char* blk, unsigned long blen){
+    if (!blk || blen < 81) return 0;
+    if (!zmqpub_active()) return 0;
+    int pub_hash = zmqpub_topic_active("hashtx");
+    int pub_raw  = zmqpub_topic_active("rawtx");
+    if (!pub_hash && !pub_raw) return 0;
+
+    bmc_cur_t c;
+    bmc_cur_init(&c, blk, (size_t)blen);
+    if (!bmc_cur_skip(&c, 80)) return 0;   /* block header */
+    uint64_t ntx = 0;
+    if (!bmc_cur_cs_canon(&c, (uint64_t)blen, &ntx) || ntx == 0) return 0;
+
+    int published = 0;
+    unsigned char stack_nw[65536];
+    for (uint64_t ti = 0; ti < ntx; ti++){
+        const uint8_t* tx_start = c.p;
+        uint32_t ver = 0;
+        if (!bmc_cur_u32le(&c, &ver)) break;
+        (void)ver;
+
+        int segwit = 0;
+        if (bmc_cur_rem(&c) >= 2 && c.p[0] == 0x00 && c.p[1] == 0x01){
+            segwit = 1;
+            bmc_cur_skip(&c, 2);
+        }
+        const uint8_t* body_start = c.p;
+
+        uint64_t nin = 0;
+        if (!bmc_cur_cs_canon(&c, (uint64_t)blen, &nin)) break;
+        int ok = 1;
+        for (uint64_t i = 0; i < nin; i++){
+            uint64_t slen = 0;
+            if (!bmc_cur_skip(&c, 36) || !bmc_cur_cs_canon(&c, (uint64_t)blen, &slen) ||
+                !bmc_cur_skip(&c, (size_t)slen) || !bmc_cur_skip(&c, 4)){
+                ok = 0; break;
+            }
+        }
+        if (!ok) break;
+
+        uint64_t nout = 0;
+        if (!bmc_cur_cs_canon(&c, (uint64_t)blen, &nout)) break;
+        for (uint64_t o = 0; o < nout; o++){
+            uint64_t spklen = 0;
+            if (!bmc_cur_skip(&c, 8) || !bmc_cur_cs_canon(&c, (uint64_t)blen, &spklen) ||
+                !bmc_cur_skip(&c, (size_t)spklen)){
+                ok = 0; break;
+            }
+        }
+        if (!ok) break;
+        const uint8_t* body_end = c.p;
+
+        if (segwit){
+            for (uint64_t i = 0; i < nin; i++){
+                uint64_t nitems = 0;
+                if (!bmc_cur_cs_canon(&c, (uint64_t)blen, &nitems)){ ok = 0; break; }
+                for (uint64_t w = 0; w < nitems; w++){
+                    uint64_t ilen = 0;
+                    if (!bmc_cur_cs_canon(&c, (uint64_t)blen, &ilen) || !bmc_cur_skip(&c, (size_t)ilen)){
+                        ok = 0; break;
+                    }
+                }
+                if (!ok) break;
+            }
+            if (!ok) break;
+        }
+
+        const uint8_t* lt_ptr = c.p;
+        if (!bmc_cur_skip(&c, 4)) break;
+        size_t tx_len = (size_t)(c.p - tx_start);
+
+        if (pub_hash && sha256d){
+            unsigned char txid[32], rev[32];
+            if (!segwit){
+                sha256d(txid, tx_start, (unsigned long)tx_len);
+            } else {
+                size_t body_len = (size_t)(body_end - body_start);
+                size_t nw_len = 4 + body_len + 4;
+                unsigned char* nw = nw_len <= sizeof stack_nw ? stack_nw : (unsigned char*)malloc(nw_len);
+                if (!nw) break;
+                memcpy(nw, tx_start, 4);
+                memcpy(nw + 4, body_start, body_len);
+                memcpy(nw + 4 + body_len, lt_ptr, 4);
+                sha256d(txid, nw, (unsigned long)nw_len);
+                if (nw != stack_nw) free(nw);
+            }
+            for (int b = 0; b < 32; b++) rev[b] = txid[31 - b];
+            zmqpub_notify("hashtx", rev, 32);
+        }
+        if (pub_raw){
+            zmqpub_notify("rawtx", tx_start, (unsigned long)tx_len);
+        }
+        published++;
+    }
+    return published;
 }

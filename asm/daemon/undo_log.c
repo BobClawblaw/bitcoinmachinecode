@@ -44,11 +44,15 @@ typedef unsigned long long u64;
 static int  g_undo_fd = -1;          /* the current rev file, O_APPEND */
 static long g_undo_fd_height = -1;   /* the height whose run is being written */
 static unsigned g_undo_file = 0;     /* its file number */
+static int  g_undo_compact = 0;      /* v0.3.0: compact v2 format (varint + Core CompressScript) */
+static int  g_undo_cur_compact = 0;  /* format of the currently open height's run */
+void undo_set_compact(int on){ g_undo_compact = on ? 1 : 0; }
+int  undo_is_compact(void){ return g_undo_compact; }
 /* ST2-4: the rev files written since the last undo_sync (lo > hi: none) */
 static unsigned g_undo_dirty_lo = 1, g_undo_dirty_hi = 0;
 void undo_close_current(void){
     if (g_undo_fd >= 0) close(g_undo_fd);
-    g_undo_fd = -1; g_undo_fd_height = -1;
+    g_undo_fd = -1; g_undo_fd_height = -1; g_undo_cur_compact = 0;
 }
 /* open the current rev file (rotating at UNDO_REV_MAX) and, for a height with
  * no entry yet, register the run's start = the file's end */
@@ -58,27 +62,34 @@ static int undo_fd_for(long height){
      * nobody rolled back yet): close it with END so the next run in the file
      * can never be read as its continuation. Its records stay as they are. */
     if (g_undo_fd >= 0 && g_undo_fd_height >= 0 && g_undo_fd_height != height){
-        u8 end[UNDO_REC_HDR]; us_make_end(end, g_undo_fd_height);
-        if (write(g_undo_fd, end, UNDO_REC_HDR) != UNDO_REC_HDR){ undo_close_current(); return -1; }
+        if (g_undo_cur_compact){
+            u8 endv2[16]; endv2[0] = 0x00;
+            size_t el = 1 + us_put_uvarint(endv2 + 1, (unsigned long long)g_undo_fd_height);
+            if (write(g_undo_fd, endv2, el) != (ssize_t)el){ undo_close_current(); return -1; }
+        } else {
+            u8 end[UNDO_REC_HDR]; us_make_end(end, g_undo_fd_height);
+            if (write(g_undo_fd, end, UNDO_REC_HDR) != UNDO_REC_HDR){ undo_close_current(); return -1; }
+        }
     }
     undo_close_current();
     int ifd = us_idx_open_rw(); if (ifd < 0) return -1;
     undo_slot_t s; int have = us_slot_get(height, &s);
-    unsigned file; unsigned long long off;
-    if (have == 1){ file = s.file; off = s.off; }
+    unsigned file; unsigned long long off; int is_comp;
+    if (have == 1){ file = s.file; off = s.off; is_comp = s.compact; }
     else {
         file = us_cur_file(ifd);
         char name[32]; us_rev_name(name, file);
         struct stat sb; unsigned long long sz = (stat(name, &sb) == 0) ? (unsigned long long)sb.st_size : 0;
         if (sz >= UNDO_REV_MAX){ file++; if (us_set_cur_file(ifd, file) != 0){ close(ifd); return -1; } sz = 0; }
         off = sz;
-        if (us_slot_put(ifd, height, file, off) != 0){ close(ifd); return -1; }
+        is_comp = g_undo_compact;
+        if (us_slot_put_tag(ifd, height, file, off, is_comp ? UNDO_TAG_V2 : UNDO_TAG) != 0){ close(ifd); return -1; }
     }
     close(ifd);
     char name[32]; us_rev_name(name, file);
     int fd = open(name, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) return -1;
-    g_undo_fd = fd; g_undo_fd_height = height; g_undo_file = file;
+    g_undo_fd = fd; g_undo_fd_height = height; g_undo_file = file; g_undo_cur_compact = is_comp;
     if (g_undo_dirty_lo > g_undo_dirty_hi){ g_undo_dirty_lo = g_undo_dirty_hi = file; }
     else { if (file < g_undo_dirty_lo) g_undo_dirty_lo = file; if (file > g_undo_dirty_hi) g_undo_dirty_hi = file; }
     return fd;
@@ -218,12 +229,19 @@ long undo_commit(long height){
     u64 t0 = g_undo_split_timing ? undo_clock_ns() : 0;
     int fd = undo_fd_for(height);
     if (fd < 0) return -1;
-    u8 end[UNDO_REC_HDR]; us_make_end(end, height);
-    long w = write(fd, end, UNDO_REC_HDR);
-    if (w == UNDO_REC_HDR) undo_drop_behind(fd, g_undo_file);   /* B16: the stream behind this block out of the page cache */
+    long ok = 0;
+    if (g_undo_cur_compact){
+        u8 endv2[16]; endv2[0] = 0x00;
+        size_t el = 1 + us_put_uvarint(endv2 + 1, (unsigned long long)height);
+        ok = (write(fd, endv2, el) == (ssize_t)el);
+    } else {
+        u8 end[UNDO_REC_HDR]; us_make_end(end, height);
+        ok = (write(fd, end, UNDO_REC_HDR) == UNDO_REC_HDR);
+    }
+    if (ok) undo_drop_behind(fd, g_undo_file);   /* B16: the stream behind this block out of the page cache */
     undo_close_current();
     if (g_undo_split_timing) g_undo_split_ns[3] += undo_clock_ns() - t0;
-    return w == UNDO_REC_HDR ? 1 : -1;
+    return ok ? 1 : -1;
 }
 
 long undo_append_record(long height, const u8 txid[32], u32 index, u64 value,
@@ -231,6 +249,19 @@ long undo_append_record(long height, const u8 txid[32], u32 index, u64 value,
                          const u8* script, u16 slen){
     int fd = undo_fd_for(height);
     if (fd < 0) return -1;
+
+    if (g_undo_cur_compact){
+        u8 buf[64 + 16 + UNDO_MAX_SCRIPT];
+        size_t o = 0;
+        buf[o++] = 0x01;
+        memcpy(buf + o, txid, 32); o += 32;
+        o += us_put_uvarint(buf + o, (unsigned long long)index);
+        o += us_put_uvarint(buf + o, (unsigned long long)value);
+        o += us_put_uvarint(buf + o, (((unsigned long long)utxo_height) << 1) | (is_coinbase ? 1ULL : 0ULL));
+        o += us_compress_script(script, slen, buf + o);
+        if (write(fd, buf, o) != (ssize_t)o){ undo_close_current(); return -1; }
+        return 1;
+    }
 
     u8 hdr[UNDO_HEADER_BYTES];
     memcpy(hdr, txid, 32);

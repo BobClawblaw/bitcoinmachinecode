@@ -257,6 +257,8 @@ int nodecfg_known_key(const char* key){
     static const char* known[] = {
         "maxconnections","dbcache","maxmempool","mempoolexpiry","minrelaytxfee",
         "bmc.mempooljournal","bmc.indexrunblocks","txospenderindex",
+        "bmc.lsmmaxmapmb","bmc.compactundo","bmc.consensusengine","consensusengine",
+        "bmc.kernellib","bmc.kernelhalt",
         "incrementalrelayfee","dustrelayfee","blockmintxfee","datacarrier",
         "datacarriersize","permitbaremultisig","acceptnonstdtxn","blocksonly",
         "whitelistrelay","whitelistforcerelay","listen","discover","dnsseed",
@@ -324,6 +326,11 @@ static void set_defaults(void){
     g_cfg.rpccookie             = 1;
     g_cfg.permitbaremultisig    = 1;
     g_cfg.v2transport           = 1;
+    g_cfg.lsm_max_map_mb        = 0;
+    g_cfg.compact_undo          = 0;
+    g_cfg.consensus_engine      = 0;
+    g_cfg.kernel_lib[0]         = 0;
+    g_cfg.kernel_halt           = 1;
     g_cfg.bytespersigop         = 20;    /* Core DEFAULT_BYTES_PER_SIGOP */
     g_cfg.disablewallet         = 0;
     g_cfg.reindex               = 0;
@@ -958,6 +965,19 @@ long node_config_load(const char* path){
             if(!strcmp(val,"pread"))     { g_cfg.lsm_reads_pread = 1; applied++; }
             else if(!strcmp(val,"mmap")) { g_cfg.lsm_reads_pread = 0; applied++; }
             else { fprintf(stderr,"[config] bmc.lsmreads=%s: expected mmap or pread -- ignoring\n", val); bad++; } }
+        else if(!strcmp(key,"bmc.lsmmaxmapmb")){ /* EXTENSION (v0.3.0): soft PSS cap (MB) for mmap'd LSM run records; 0 = unbounded */
+            t=clamp_int(IV,0,1048576,key,&bad); if(t>=0){ g_cfg.lsm_max_map_mb=(unsigned long)t; applied++; } }
+        else if(!strcmp(key,"bmc.compactundo")){ /* EXTENSION (v0.3.0): Core-compressed v2 undo records (UNDO_TAG_V2) */
+            g_cfg.compact_undo = IV?1:0; applied++; }
+        else if(!strcmp(key,"bmc.consensusengine") || !strcmp(key,"consensusengine")){ /* EXTENSION (v0.3.0): bmc|dual|kernel */
+            if(!strcmp(val,"bmc"))         { g_cfg.consensus_engine = 0; applied++; }
+            else if(!strcmp(val,"dual"))   { g_cfg.consensus_engine = 1; applied++; }
+            else if(!strcmp(val,"kernel")) { g_cfg.consensus_engine = 2; applied++; }
+            else { fprintf(stderr,"[config] %s=%s: expected bmc, dual, or kernel -- ignoring\n", key, val); bad++; } }
+        else if(!strcmp(key,"bmc.kernellib")){   /* EXTENSION (v0.3.0): path to libbitcoinkernel.so/.dylib */
+            snprintf(g_cfg.kernel_lib, sizeof g_cfg.kernel_lib, "%s", val); applied++; }
+        else if(!strcmp(key,"bmc.kernelhalt")){  /* EXTENSION (v0.3.0): halt on dual-mode divergence (default 1) */
+            g_cfg.kernel_halt = IV?1:0; applied++; }
         else if(!strcmp(key,"bmc.dropappends")){   /* EXTENSION (2026-10-11, plan B16): drop the blk/rev append streams from the page cache behind the applier; 0 = leave them */
             g_cfg.drop_appends = IV?1:0; applied++; }
         else if(!strcmp(key,"bmc.esploraport")){   /* EXTENSION: the Esplora facade (rpc_esplora.c), 0 = off */

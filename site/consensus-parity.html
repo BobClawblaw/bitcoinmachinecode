@@ -56,8 +56,8 @@
     <div class="container">
       <h1>Consensus, Mempool &amp; Core v32.1 Parity</h1>
       <p class="lead">
-        Bitcoin Core v32.1 is the consensus and behavioral oracle for <code>bmc</code> (<code>v0.2.1</code>; Core v32.1 introduces zero consensus changes over v31.1 and updates mempool/deployment/wallet RPC shapes &amp; Tor PoW defenses). Every soft-fork activation,
-        script flag, UTXO set digest, and mempool policy rule is validated differentially against Core.
+        Bitcoin Core v32.1 is the consensus and behavioral oracle for <code>bmc</code> (<code>v0.3.0</code>; Core v32.1 <code>defaultAssumeValid</code> 966,143 &amp; <code>nMinimumChainWork</code> synced). Every soft-fork activation,
+        script flag, UTXO set digest, and mempool policy rule is validated differentially against Core, and operators can now enable optional live <code>libbitcoinkernel</code> shadow or primary validation via <code>--consensus-engine=bmc|dual|kernel</code>.
       </p>
 
       <h2 id="consensus-rules">1. Consensus Rules Enforced</h2>
@@ -96,6 +96,11 @@
               <td><strong>Signet (BIP325)</strong></td>
               <td>Public and custom <code>signetchallenge</code> block-signature enforcement via the same script VM, with challenge-derived network magic.</td>
               <td><code>test_signet_solution</code>, live signet nodes</td>
+            </tr>
+            <tr>
+              <td><strong><code>libbitcoinkernel</code> Engine</strong></td>
+              <td>Optional <code>--consensus-engine=bmc|dual|kernel</code> (<code>asm/daemon/kernel_shadow.c</code>) dynamically loading Core v32.1's <code>btck_*</code> C ABI via <code>dlopen()</code>; <code>dual</code> shadow-validates every block and halts on any 1-bit verdict divergence (<code>bmc.kernelhalt=1</code>).</td>
+              <td><code>test_kernel_shadow</code> (21/21 checks)</td>
             </tr>
             <tr>
               <td><strong>Reorgs &amp; Fork Choice</strong></td>
@@ -156,7 +161,7 @@
             <tr><td><strong>Binary Names</strong></td><td><code>bmcbitcoind</code>, <code>bmc_cli</code>, <code>bmc_rpcd</code>, <code>bmcbitcoind.pid</code> (coexists on same host with Core)</td><td><code>bitcoind</code>, <code>bitcoin-cli</code>, <code>bitcoind.pid</code></td></tr>
             <tr><td><strong>Indexes</strong></td><td>Built incrementally as sorted runs during IBD; adds native <code>addrindex</code> and Esplora facade</td><td>Built via sequential index threads; no address index or Esplora</td></tr>
             <tr><td><strong><code>gettxoutsetinfo</code></strong></td><td>Defaults to <code>muhash</code> (via <code>coinstatsindex</code>); <code>hash_serialized_3</code> explicitly refused</td><td>Supports <code>hash_serialized_3</code> and <code>muhash</code></td></tr>
-            <tr><td><strong>Legacy / Omitted</strong></td><td>Refuses deprecated testnet3; omits GUI, UPnP/NAT-PMP, BIP37 bloom filters, and <code>loadtxoutset</code> (export <code>dumptxoutset</code> works)</td><td>Includes Qt GUI, <code>loadtxoutset</code>, optional BIP37</td></tr>
+            <tr><td><strong>Legacy / Omitted</strong></td><td>Refuses deprecated testnet3; omits UPnP/NAT-PMP and BIP37 bloom filters. Ships native Rust <code>bmc-gui</code>, Core H2TXOUT v2 <code>dumptxoutset</code>/<code>loadtxoutset</code> verification, and per-method <code>help &lt;cmd&gt;</code>.</td><td>Includes Qt GUI, dual-chainstate <code>loadtxoutset</code>, optional BIP37</td></tr>
           </tbody>
         </table>
       </div>

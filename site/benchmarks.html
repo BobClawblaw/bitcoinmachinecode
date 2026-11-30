@@ -56,8 +56,8 @@
     <div class="container">
       <h1>Benchmarks &amp; Verification Gate</h1>
       <p class="lead">
-        Head-to-head measurements against Bitcoin Core v31.1 on identical hardware (Ryzen 9 9950X3D, 16 cores, 123 GiB RAM, NVMe,
-        <code>dbcache=8192</code>, <code>txindex</code> + <code>coinstatsindex</code> + <code>blockfilterindex</code>) plus the full 483-command static &amp; dynamic QA gate.
+        Head-to-head measurements against Bitcoin Core v31.1 and live Core v32.1 on identical hardware (Ryzen 9 9950X3D, 16 cores, 123 GiB RAM, NVMe,
+        <code>dbcache=8192</code>, <code>txindex</code> + <code>coinstatsindex</code> + <code>blockfilterindex</code>) plus the full 491-command static &amp; dynamic QA gate (<code>v0.3.0</code>).
       </p>
 
       <div class="bench-legend" role="note" aria-label="Table highlight key">
@@ -201,7 +201,14 @@
         </table>
       </div>
 
-      <h2 id="qa-gate">5. Static Audits &amp; 483-Command QA Gate</h2>
+      <div class="callout info">
+        <div class="callout-title">Live Bitcoin Core v32.1 Comparison &amp; Active IBD Benchmark</div>
+        <p style="margin-bottom:0;">
+          A fresh sequential logged IBD benchmark comparing <strong>Bitcoin Core v32.1</strong> vs. <strong><code>bmc</code></strong> on identical NVMe hardware (<code>validation/core32_vs_bmc_pair.sh</code>, <code>assumevalid=966143</code>) is currently in progress. Post-sync RPC, concurrency, and sustained-load p50/p95/p99 harnesses (<code>validation/rpc_sustained_bench.py</code>) are updated for <code>v0.3.0</code>.
+        </p>
+      </div>
+
+      <h2 id="qa-gate">5. Static Audits &amp; 491-Command QA Gate</h2>
       <p>
         Every merge to <code>main</code> must pass the full static &amp; dynamic gate on both Linux x86-64 (<code>make -C asm test</code>)
         and macOS Apple Silicon (<code>port/osx/run_tests.sh</code>), audited by <code>make gate-log-check</code>:
@@ -215,16 +222,19 @@
             <tr><td><code>abi-check</code></td><td><code>scripts/abi_stack_audit.py --external-only --check</code></td><td>Every C-to-asm call honours SysV 16-byte stack alignment (0 external violations across 482 x86-64 functions).</td></tr>
             <tr><td><code>callee-saved-check</code></td><td><code>scripts/abi_callee_saved_audit.py --check</code></td><td>Zero callee-saved register leaks (<code>rbx/rbp/r12-r15</code>) across all 482 x86-64 functions.</td></tr>
             <tr><td><code>arm64-abi-check</code></td><td><code>scripts/arm64_abi_audit.py --check</code></td><td>Audits all 50 <code>port/osx/*.S</code> files (323 global fns, 1,293 SP-align ops, 25 Darwin <code>svc #0x80</code> carry-flag checks; 0 violations).</td></tr>
+            <tr><td><code>cursor-check</code></td><td><code>scripts/cursor_audit.py</code></td><td>Verifies overflow-free binary cursor header (<code>asm/bmc_cursor.h</code>) and bans unsafe pointer-addition patterns in audited parsers.</td></tr>
+            <tr><td><code>repro-build</code></td><td><code>scripts/repro_build.sh</code> / <code>flake.nix</code></td><td>Builds <code>bmcbitcoind</code> twice in independent directories with normalized timestamps/prefix-maps and asserts bit-identical SHA-256 digests on Linux &amp; macOS.</td></tr>
             <tr><td><code>consensus-inc-check</code></td><td><code>scripts/gen_consensus_inc.py --check</code></td><td>Single-source codegen keeping 25 consensus constants synchronized across <code>asm/consensus_limits.inc</code> and <code>port/osx/consensus_limits.inc</code>.</td></tr>
-            <tr><td><code>fuzz-gate</code></td><td><code>make -C fuzz replay &amp;&amp; make -C fuzz smoke</code></td><td>Double-sided <code>PROT_NONE</code> guard-page assembly fuzzers (<code>tx</code> 6.08M/s, <code>cons</code> 5.08M/s, <code>script</code> 1.72M/s), ASan/UBSan C fuzzers, plus 2.13M exec/s in-process Core v31.1 differential script fuzzer (<a href="fuzzing.html">Continuous Fuzzing</a>).</td></tr>
-            <tr><td><code>github-ci</code></td><td><code>.github/workflows/ci.yml</code> &amp; <code>release.yml</code></td><td>Automated Linux x86-64, macOS Apple Silicon, and Windows x86-64 static audits, sanitizers, fuzz smoke, and tagged release builds.</td></tr>
-            <tr><td><code>prereq-check</code></td><td><code>scripts/makefile_prereq_audit.py --check</code></td><td>Every Makefile recipe (629 rules) declares every object/binary it consumes (GNU Make &ge; 4.0 enforced).</td></tr>
-            <tr><td><code>runlist-check</code></td><td><code>scripts/makefile_runlist_audit.py</code></td><td>All 487 test sources are either gated (474) or explicitly declared manual (13).</td></tr>
+            <tr><td><code>fuzz-gate</code></td><td><code>make -C fuzz replay &amp;&amp; make -C fuzz smoke</code></td><td>Double-sided <code>PROT_NONE</code> guard-page assembly fuzzers (<code>tx</code> 6.08M/s, <code>cons</code> 5.08M/s, <code>script</code> 1.72M/s), ASan/UBSan C fuzzers, 2.13M exec/s in-process Core v32.1 diff fuzzer, plus <code>fuzz/bitcoinfuzz/</code> module (<a href="fuzzing.html">Continuous Fuzzing</a>).</td></tr>
+            <tr><td><code>github-ci</code></td><td><code>.github/workflows/ci.yml</code> &amp; <code>release.yml</code></td><td>Automated Linux x86-64, macOS Apple Silicon, and Windows x86-64 static audits, sanitizers, reproducible builds, fuzz smoke, and tagged release builds.</td></tr>
+            <tr><td><code>prereq-check</code></td><td><code>scripts/makefile_prereq_audit.py --check</code></td><td>Every Makefile recipe declares every object/binary it consumes (GNU Make &ge; 4.0 enforced).</td></tr>
+            <tr><td><code>runlist-check</code></td><td><code>scripts/makefile_runlist_audit.py</code></td><td>All 495 test sources are either gated (482) or explicitly declared manual (13).</td></tr>
+            <tr><td><code>header-check</code></td><td><code>scripts/makefile_header_audit.py --asmdir asm --check</code></td><td>Every rule compiling <code>daemon/main.c</code> lists every local header it includes (including all 5 extracted <code>main_*.h</code> modules).</td></tr>
             <tr><td><code>link-check</code></td><td><code>make -C asm link-check</code></td><td>Every rule links every object defining symbols referenced by its sources.</td></tr>
             <tr><td><code>san-check</code></td><td><code>make -C asm san-check</code></td><td>AddressSanitizer + UndefinedBehaviorSanitizer passes on core parsers, mempool, script, and wallet modules.</td></tr>
-            <tr><td><code>script-flags-check</code></td><td><code>validation/gen_script_flags.py</code></td><td>Script activation heights &amp; exception hashes match Bitcoin Core v31.1 source verbatim.</td></tr>
+            <tr><td><code>script-flags-check</code></td><td><code>validation/gen_script_flags.py</code></td><td>Script activation heights &amp; exception hashes match Bitcoin Core v32.1 source verbatim.</td></tr>
             <tr><td><code>log-literal-check</code></td><td><code>scripts/log_literal_len_check.py</code></td><td>Every counted write/log literal matches its exact byte length.</td></tr>
-            <tr><td><code>gate-log-check</code></td><td><code>make -C asm gate-log-check LOG=...</code></td><td>Verifies <code>make</code> exited 0, all 483 gated tests executed, and zero failure markers appeared.</td></tr>
+            <tr><td><code>gate-log-check</code></td><td><code>make -C asm gate-log-check LOG=...</code></td><td>Verifies <code>make</code> exited 0, all 491 gated tests executed, and zero failure markers appeared.</td></tr>
           </tbody>
         </table>
       </div>

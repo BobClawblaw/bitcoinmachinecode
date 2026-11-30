@@ -1,6 +1,6 @@
 [package]
 name = "bmc-gui"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 description = "Native cross-platform Bitcoin wallet & node desktop GUI for Bitcoin Machine Code (bmc)"
 license = "MIT"

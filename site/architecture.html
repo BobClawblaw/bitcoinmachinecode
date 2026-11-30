@@ -132,7 +132,7 @@
             Background compaction performs a streaming k-way merge with 256 KiB read-ahead buffers per run, dropping obsolete tombstones
             when merging from the oldest prefix. Read lookups use a per-thread 64-slot LRU <code>mmap</code> cache (<code>utxo_lsm_mm.c</code>)
             tagged by <code>(epoch, run_no, gen)</code> with a <code>pthread_key</code> destructor to guarantee zero FD/mapping leaks on thread exit.
-            An opt-in <code>bmc.lsmreads=pread</code> mode keeps record pages out of process PSS.
+            An opt-in <code>bmc.lsmreads=pread</code> mode (backed by a per-thread 256&times;4 KiB block cache) keeps record pages out of process PSS, and <code>bmc.lsmmaxmapmb</code> bounds mmap PSS via <code>madvise(MADV_DONTNEED)</code> on cold runs.
           </p>
         </div>
       </div>
@@ -142,7 +142,7 @@
         <li><strong>Block Files (<code>blkNNNNN.dat</code>):</strong> Append-only 128 MiB framed files (<code>[magic:4][len:4][raw_block]</code>) accompanied by a positional 48-byte-per-height <code>index.dat</code>, 80-byte-per-height <code>headers.dat</code>, and 16-byte cumulative <code>chainwork.dat</code>.</li>
         <li><strong>Monotonic Layout:</strong> During parallel IBD, chunk workers stage verified blocks to temporary chunk files and a single committer appends them strictly in height order. As a result, <code>blk*.dat</code> files are monotonic with zero holes (simplifying pruning and range truncation).</li>
         <li><strong>Boundary Hole &amp; Prune Safety:</strong> <code>store_truncate_to</code> refuses to truncate across an all-zero index hole (preventing archive destruction), and <code>store_prune</code> resets cached descriptors/mappings before unlinking pruned files.</li>
-        <li><strong>Full-Chain Undo (<code>rev*.dat</code>):</strong> Every spent coin's value, height, coinbase bit, and scriptPubKey is recorded in packed undo files, enabling reorgs of arbitrary depth and full fee/prevout queries without re-scanning old blocks.</li>
+        <li><strong>Full-Chain Undo (<code>rev*.dat</code>):</strong> Every spent coin's value, height, coinbase bit, and scriptPubKey is recorded in packed undo files (with opt-in Core-compressed v2 format via <code>bmc.compactundo=1</code> / <code>UNDO_TAG_V2</code>), enabling reorgs of arbitrary depth and full fee/prevout queries without re-scanning old blocks.</li>
       </ul>
 
       <h2 id="indexes">5. Sorted-Run Trailing Indexes</h2>
@@ -153,7 +153,7 @@
       <ul>
         <li><strong>Immutable Sorted Runs:</strong> Background child builders fold ranges of <code>bmc.indexrunblocks</code> (default 20,000) heights into compact sorted run files with sparse indexes during IBD, merging runs as they accumulate.</li>
         <li><strong>Bounded Live Tail:</strong> Blocks above the highest committed run are appended to a small unsorted tail journal (<code>*.tail</code>), which is rotated once folded into a run and truncated on disk during chain reorganizations so post-reorg restarts never skip replacement blocks.</li>
-        <li><strong>Reliable Builder Supervision:</strong> Child builder exit status is verified over a dedicated <code>CLOEXEC</code> status pipe rather than relying on <code>waitpid()</code> under <code>SIGCHLD=SIG_IGN</code>, ensuring a crashed builder never triggers tail deletion.</li>
+        <li><strong>Reliable Builder Supervision (<code>posix_spawn</code>):</strong> Index builders and mergers launch via <code>posix_spawn()</code> with kernel FD close-from / <code>POSIX_SPAWN_CLOEXEC_DEFAULT</code> (avoiding multi-GB <code>fork()</code> page-table duplication and leaked descriptors), verifying on-disk output atomically before tail deletion.</li>
       </ul>
 
       <h2 id="ibd">6. Headers-First Parallel Initial Block Download</h2>

@@ -11,16 +11,29 @@ mkdir -p "$OUT"
 # -Wall -Werror (2026-11-05): the same bar as the x86 Makefile; a warning
 # fails the build instead of scrolling past in compile_errors.log
 CC="cc -O2 -Wall -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 -arch arm64 -I. -Idaemon -Itests -I../port/osx/compat -D_DARWIN_C_SOURCE -Dst_mtim=st_mtimespec -Dst_atim=st_atimespec -Dst_ctim=st_ctimespec"
+LINK_EXTRA=""
+if [ "${BMC_REPRO:-0}" = "1" ]; then
+  PMAP="${BMC_PREFIX_MAP:-$(cd .. && pwd)}"
+  CC="$CC -ffile-prefix-map=$PMAP=/bmc -DBMC_BUILD_DATE=\\\"reproducible\\\" -DBMC_BUILD_TIME=\\\"00:00:00\\\""
+  LINK_EXTRA="-Wl,-no_uuid"
+fi
 ERRLOG="$OUT/compile_errors.log"
 : > "$ERRLOG"
 
 # ---- version header ----
-[ -f version_gen.h ] || python3 gen_version_header.py --out version_gen.h --version-inc version.inc
+if [ ! -f version_gen.h ] || [ version.inc -nt version_gen.h ]; then
+  python3 gen_version_header.py --out version_gen.h --version-inc version.inc
+fi
 
 # ---- build stamp (rpc_node.c includes build_gen.h since the 09-10 RPC
 # parity wave; mirror the x86 Makefile's build-stamp rule) ----
-c=$(git -C .. rev-parse --short HEAD 2>/dev/null || echo unknown)
-d=$(git -C .. diff --quiet HEAD 2>/dev/null && echo 0 || echo 1)
+if [ "${BMC_REPRO:-0}" = "1" ]; then
+  c="repro"
+  d="0"
+else
+  c=$(git -C .. rev-parse --short HEAD 2>/dev/null || echo unknown)
+  d=$(git -C .. diff --quiet HEAD 2>/dev/null && echo 0 || echo 1)
+fi
 printf '/* build_gen.h -- GENERATED. Do not edit. */\n#ifndef BMC_BUILD_GEN_H\n#define BMC_BUILD_GEN_H\n#define BMC_BUILD_COMMIT "%s"\n#define BMC_BUILD_DIRTY %s\n#endif\n' "$c" "$d" > build_gen.h.tmp
 cmp -s build_gen.h.tmp build_gen.h 2>/dev/null || mv build_gen.h.tmp build_gen.h
 rm -f build_gen.h.tmp
@@ -44,7 +57,7 @@ CSRC=(
   crypto_bip324.c crypto_bip324_fs.c crypto_chacha20.c crypto_poly1305.c crypto_ellswift_ecdh.c
   crypto_ellswift.c crypto_ellswift_enc.c crypto_fe_sqrt.c daemon/stale_tip.c daemon/peer_timeout.c daemon/sd_watchdog.c
   daemon/txann.c daemon/inbound_evict.c daemon/anchors.c daemon/archive_seed.c daemon/ibd_pipeline.c
-  daemon/hdr_lowwork.c daemon/invalid_set.c daemon/cmpct_recv.c daemon/banlist.c
+  daemon/hdr_lowwork.c daemon/invalid_set.c daemon/cmpct_recv.c daemon/banlist.c daemon/kernel_shadow.c
   daemon/addrbook.c daemon/addr_hist.c daemon/netaddr.c
   daemon/index_runs.c daemon/index_trail.c daemon/mempool_journal.c
   daemon/tx_handoff.c mempool_cluster.c
@@ -122,7 +135,7 @@ OSXOBJS=$(ls ../port/osx/*.o 2>/dev/null | grep -v daemon_out)
 
 # ---- link ----
 ALLOBJ="$OUT/"*.o
-$CC -o "$OUT/bmcbitcoind" $ALLOBJ "$OUT/addrbook.a" -lpthread 2> "$OUT/link_errors.log"
+$CC $LINK_EXTRA -o "$OUT/bmcbitcoind" $ALLOBJ "$OUT/addrbook.a" -lpthread 2> "$OUT/link_errors.log"
 rc=$?
 if [ $rc -ne 0 ]; then
   echo "--- undefined symbols:"

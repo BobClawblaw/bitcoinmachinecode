@@ -2,7 +2,7 @@
 
 [![Bitcoin Machine Code](site/assets/social-card.png)](https://bobclawblaw.github.io/bitcoinmachinecode/)
 
-> **Release [`v0.2.1`](https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.2.1)** (Bitcoin Core `v32.1` Parity &middot; Linux x86-64, macOS ARM64, Windows x86-64 + Native GUI) &nbsp;|&nbsp; **Docs:** https://bobclawblaw.github.io/bitcoinmachinecode/ &nbsp;|&nbsp; **Desktop GUI:** [screenshots & guide](https://bobclawblaw.github.io/bitcoinmachinecode/gui.html) &nbsp;|&nbsp; **Continuous Fuzzing (`248.70B+`):** [live ledger](https://bobclawblaw.github.io/bitcoinmachinecode/fuzzing.html) &nbsp;|&nbsp; **Technical Assessment:** [web edition](https://bobclawblaw.github.io/bitcoinmachinecode/assessment.html) &nbsp;|&nbsp; **2026-11-27 Security Audit:** [web edition](https://bobclawblaw.github.io/bitcoinmachinecode/security-audit.html)
+> **Release [`v0.3.0`](https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.3.0)** (Bitcoin Core `v32.1` Parity, `libbitcoinkernel` dual/kernel mode, `BMCWENC2` AEAD wallet, deterministic reproducible builds &middot; Linux x86-64, macOS ARM64, Windows x86-64 + Native GUI) &nbsp;|&nbsp; **Docs:** https://bobclawblaw.github.io/bitcoinmachinecode/ &nbsp;|&nbsp; **Desktop GUI:** [screenshots & guide](https://bobclawblaw.github.io/bitcoinmachinecode/gui.html) &nbsp;|&nbsp; **Continuous Fuzzing (`248.70B+`):** [live ledger](https://bobclawblaw.github.io/bitcoinmachinecode/fuzzing.html) &nbsp;|&nbsp; **Technical Assessment:** [web edition](https://bobclawblaw.github.io/bitcoinmachinecode/assessment.html) &nbsp;|&nbsp; **Security Policy:** [`SECURITY.md`](SECURITY.md)
 
 Bitcoin Machine Code (`bmc`) is a full validating Bitcoin node for Linux on
 x86-64 and macOS on Apple silicon (Darwin, arm64), written in hand-authored
@@ -49,12 +49,21 @@ testnet4, signet (public or custom) and regtest.
   (`validation/gen_script_flags.py`), including the historical exception
   blocks matched by hash.
 - `assumevalid` follows Core: the chain's built-in assumed-valid block (mainnet
-  938343 in Core v31) unless overridden; script evaluation is skipped at and
+  966,143 in Core v32.1) unless overridden; script evaluation is skipped at and
   below it, every other check runs. `assumevalid=0` evaluates every signature
   in every block, and a mainnet sync run that way completed on 2026-09-27:
   8 h 0 m to the tip at nice 10, with the UTXO set's per-height MuHash equal
   to Core's at every height checked
   ([`docs/releases/2026-09-27-crypto-parity-and-the-full-verification-sync.md`](docs/releases/2026-09-27-crypto-parity-and-the-full-verification-sync.md)).
+- Optional `libbitcoinkernel` shadow/primary consensus mode (`--consensus-engine=bmc|dual|kernel`,
+  `bmc.kernellib=`, `bmc.kernelhalt=1`): dynamically loads Bitcoin Core v32.1's official
+  `btck_*` C API via `dlopen()` to cross-check every block or delegate authoritative validation,
+  halting immediately on any 1-bit verdict divergence in `dual` mode.
+- Deterministic reproducible builds (`flake.nix`, `scripts/repro_build.sh`), `BMCWENC2` RFC 8439
+  ChaCha20-Poly1305 AEAD wallet encryption (auto-upgrading legacy `BMCWENC1`), bounded LSM PSS
+  (`bmc.lsmmaxmapmb`) + 256x4KiB per-thread `pread` cache, Core-compressed v2 undo records
+  (`bmc.compactundo=1`), ZMQ block-connected `hashtx`/`rawtx`, `loadtxoutset` H2TXOUT v2
+  verification, per-method `help <cmd>`, and `fuzz/bitcoinfuzz/` differential module.
 - secp256k1 in hand-written x86-64 assembly, at the speed of Core's own
   library: ECDSA 20.2 µs and BIP340 22.3 µs per verification on one core
   against libsecp256k1's 21.0 and 22.0 (2026-09-27; safegcd scalar

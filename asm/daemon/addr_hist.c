@@ -52,7 +52,7 @@ static ah_tbuf* ah_tbuf_get(void){
     if (!b){ b = calloc(1, sizeof *b); if (b && pthread_setspecific(g_tbuf_key, b) != 0){ free(b); b = 0; } }
     return b;
 }
-static pthread_mutex_t g_ah_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_rwlock_t g_ah_rw = PTHREAD_RWLOCK_INITIALIZER;
 
 /* ST2-7 (audit 2026-10-23): the header's regions must lie inside the file,
  * checked without wrapping -- a crafted body_off/body_len or sparse_n made
@@ -74,6 +74,13 @@ static int ah_open_one(ah_run* r){
     if (m == MAP_FAILED) return 0;
     ah_header h; memcpy(&h, m, sizeof h);
     if (h.magic != AH_MAGIC || h.version != AH_VERSION || !ah_header_fits(&h, (uint64_t)sb.st_size)){ munmap(m, (size_t)sb.st_size); return 0; }
+    /* v0.3.0: avoid 128 KB sequential readahead storms on random address binary
+     * searches while pre-warming only the compact sparse index table. */
+    (void)madvise(m, (size_t)sb.st_size, MADV_RANDOM);
+    if (h.sparse_n > 0){
+        size_t sp_len = (size_t)h.sparse_n * AH_SPARSE_BYTES;
+        if (sp_len <= (64u << 20)) (void)madvise((uint8_t*)m + h.sparse_off, sp_len, MADV_WILLNEED);
+    }
     r->map = m; r->len = (size_t)sb.st_size; r->ino = sb.st_ino; r->hdr = h;
     r->to = (long)h.to_height;
     r->from = (long)h.pad;               /* a run writes its from_height here; the legacy base has 0 */
@@ -138,15 +145,21 @@ static int ah_scan(void){
     memcpy(g_runs, found, (size_t)keep * sizeof found[0]); g_n = keep;
     return g_n > 0;
 }
-int  ah_available(void){ pthread_mutex_lock(&g_ah_mu); int a = ah_scan(); pthread_mutex_unlock(&g_ah_mu); return a; }
+static int ah_needs_scan(void){
+    time_t now = time(NULL); struct stat ds;
+    if (stat(".", &ds) != 0) return 0;
+    int dir_changed = g_dir_s != (long)ds.st_mtim.tv_sec || g_dir_ns != (long)ds.st_mtim.tv_nsec;
+    return (!g_last_scan || dir_changed || now != g_last_scan);
+}
+int  ah_available(void){ pthread_rwlock_wrlock(&g_ah_rw); int a = ah_scan(); pthread_rwlock_unlock(&g_ah_rw); return a; }
 long ah_to_height(void){
-    pthread_mutex_lock(&g_ah_mu);
+    pthread_rwlock_wrlock(&g_ah_rw);
     long t = -1;
     if (ah_scan()) for (int i = 0; i < g_n; i++) if (g_runs[i].to > t) t = g_runs[i].to;
-    pthread_mutex_unlock(&g_ah_mu);
+    pthread_rwlock_unlock(&g_ah_rw);
     return t;
 }
-int  ah_run_count(void){ pthread_mutex_lock(&g_ah_mu); ah_scan(); int n = g_n; pthread_mutex_unlock(&g_ah_mu); return n; }
+int  ah_run_count(void){ pthread_rwlock_wrlock(&g_ah_rw); ah_scan(); int n = g_n; pthread_rwlock_unlock(&g_ah_rw); return n; }
 
 /* one run's group for the key: pointer to its events (in the mapping) and count */
 static long ah_lookup_run(const ah_run* r, uint8_t type, const uint8_t hash[32], const uint8_t** events){
@@ -177,9 +190,9 @@ static long ah_lookup_run(const ah_run* r, uint8_t type, const uint8_t hash[32],
     }
     return 0;
 }
-static long ah_lookup_locked(uint8_t type, const uint8_t hash[32], const ah_event** events){
+static long ah_lookup_runs(uint8_t type, const uint8_t hash[32], const ah_event** events){
     *events = 0;
-    if (!ah_scan()) return -1;
+    if (g_n <= 0) return -1;
     ah_tbuf* tb = ah_tbuf_get(); if (!tb) return -1;
     long total = 0;
     for (int i = 0; i < g_n; i++){
@@ -198,10 +211,18 @@ static long ah_lookup_locked(uint8_t type, const uint8_t hash[32], const ah_even
     return total;
 }
 long ah_lookup(uint8_t type, const uint8_t hash[32], const ah_event** events){
-    pthread_mutex_lock(&g_ah_mu);
-    long n = ah_lookup_locked(type, hash, events);
-    pthread_mutex_unlock(&g_ah_mu);
+    /* Fast concurrent read path when directory metadata has not changed */
+    pthread_rwlock_rdlock(&g_ah_rw);
+    if (!ah_needs_scan()){
+        long n = ah_lookup_runs(type, hash, events);
+        pthread_rwlock_unlock(&g_ah_rw);
+        return n;
+    }
+    pthread_rwlock_unlock(&g_ah_rw);
+    pthread_rwlock_wrlock(&g_ah_rw);
+    long n = ah_scan() ? ah_lookup_runs(type, hash, events) : -1;
+    pthread_rwlock_unlock(&g_ah_rw);
     return n;
 }
 /* test seam: forget every mapping */
-void ah_reset_for_test(void){ pthread_mutex_lock(&g_ah_mu); for (int i = 0; i < g_n; i++) ah_close_one(&g_runs[i]); g_n = 0; g_last_scan = 0; g_dir_s = -1; pthread_mutex_unlock(&g_ah_mu); }
+void ah_reset_for_test(void){ pthread_rwlock_wrlock(&g_ah_rw); for (int i = 0; i < g_n; i++) ah_close_one(&g_runs[i]); g_n = 0; g_last_scan = 0; g_dir_s = -1; pthread_rwlock_unlock(&g_ah_rw); }

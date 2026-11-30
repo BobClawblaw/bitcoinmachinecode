@@ -106,7 +106,7 @@
 
       <h2 id="wallet">3. HD Wallet, Descriptors, Miniscript &amp; MuSig2</h2>
       <ul>
-        <li><strong>HD &amp; Encryption:</strong> BIP32/BIP39 seed wallet with AES-256-CBC encryption (<code>encryptwallet</code>, <code>walletpassphrase</code>, <code>walletlock</code>), multi-wallet support (<code>createwallet</code>, <code>loadwallet</code>, <code>unloadwallet</code>), and <code>0600</code> <code>O_NOFOLLOW</code> + durable-fsync wallet backups.</li>
+        <li><strong>HD &amp; Encryption (<code>BMCWENC2</code> AEAD):</strong> BIP32/BIP39 seed wallet encrypted with <code>BMCWENC2</code> (RFC 8439 ChaCha20-Poly1305 AEAD, 200k-round domain-separated SHA-512 KDF, full header AAD authentication; seamlessly reads legacy <code>BMCWENC1</code> and upgrades automatically on <code>walletpassphrasechange</code>), multi-wallet support (<code>createwallet</code>, <code>loadwallet</code>, <code>unloadwallet</code>), and <code>0600</code> <code>O_NOFOLLOW</code> + durable-fsync wallet backups.</li>
         <li><strong>Descriptors &amp; Miniscript:</strong> Full parsing, range expansion, checksum verification, and non-malleable satisfaction for <code>pkh</code>, <code>wpkh</code>, <code>sh</code>, <code>wsh</code>, <code>tr</code>, <code>rawtr</code>, <code>multi</code>/<code>sortedmulti</code>, <code>multi_a</code>, and full iterative Miniscript (including Tapscript <code>thresh()</code> &gt;255 subexpressions).</li>
         <li><strong>BIP327 MuSig2 &amp; PSBT v0/v2:</strong> Full PSBT v0/v2 (BIP370/371/373) pipeline with <code>musig()</code> (BIP390) descriptors, thread-safe stack-allocated nonce generation, secret intermediate wiping, and verified 3-of-3 interoperability with Bitcoin Core wallets.</li>
         <li><strong>External Signer (<code>signer=</code>):</strong> HWI-compatible external signer interface executing in a dedicated process group with <code>g_exec_lock</code> yielded and a bounded 30s timeout (<code>SIGTERM</code>/<code>SIGKILL</code> cleanup) so a hung hardware signer cannot stall RPC.</li>
@@ -114,7 +114,7 @@
 
       <h2 id="zmq">4. Native ZMTP 3.1 ZMQ &amp; Shell Hooks</h2>
       <ul>
-        <li><strong>Zero-Dependency ZMQ:</strong> Native ZMTP 3.1 PUB server (no <code>libzmq</code> dependency) supporting <code>zmqpubhashblock</code>, <code>zmqpubhashtx</code>, <code>zmqpubrawblock</code>, <code>zmqpubrawtx</code>, and <code>zmqpubsequence</code> (with per-topic <code>*hwm</code> and clean shutdown teardown).</li>
+        <li><strong>Zero-Dependency ZMQ:</strong> Native ZMTP 3.1 PUB server (no <code>libzmq</code> dependency) supporting <code>zmqpubhashblock</code>, <code>zmqpubhashtx</code>, <code>zmqpubrawblock</code>, <code>zmqpubrawtx</code>, and <code>zmqpubsequence</code> (with per-topic <code>*hwm</code>, Core-parity block-connected <code>hashtx</code>/<code>rawtx</code> publishing for LND/CLN, and clean shutdown teardown).</li>
         <li><strong>Non-Blocking Shell Hooks:</strong> <code>blocknotify</code>, <code>alertnotify</code>, <code>startupnotify</code>, and <code>shutdownnotify</code> sanitize <code>%s</code> before execution and synchronize child startup via a <code>CLOEXEC</code> pipe (never blocking on unrelated children under <code>SIGCHLD=SIG_IGN</code>).</li>
       </ul>
 
@@ -149,7 +149,9 @@
               <tr><td><code>zmqpubhashblock</code> / <code>zmqpubrawtx</code> / <code>zmqpubsequence</code></td><td>&mdash;</td><td>ZMQ</td><td>Native ZMTP 3.1 publishers (wildcard <code>tcp://*</code> refused).</td></tr>
               <tr><td><code>signer</code> / <code>walletdir</code> / <code>disablewallet</code></td><td>&mdash; / chain dir / <code>0</code></td><td>Wallet</td><td>External HWI signer command, wallet directory, and wallet disable flag.</td></tr>
               <tr><td><code>bmc.asyncflush</code> / <code>bmc.memtableanon</code></td><td><code>1</code> / <code>1</code></td><td>Tuning</td><td>Forked async UTXO memtable flush (B3) and anonymous huge-page memtable (B11).</td></tr>
-              <tr><td><code>bmc.lsmreads</code> / <code>bmc.dropappends</code></td><td><code>mmap</code> / <code>0</code></td><td>Tuning</td><td>Switch to <code>pread</code> + page-cache drop for low-PSS sync (~22 GB peak vs ~56 GB).</td></tr>
+              <tr><td><code>bmc.lsmreads</code> / <code>bmc.lsmmaxmapmb</code> / <code>bmc.dropappends</code></td><td><code>mmap</code> / <code>0</code> / <code>0</code></td><td>Tuning</td><td><code>pread</code> mode (with 256&times;4KiB per-thread block cache), soft mmap PSS cap (<code>madvise(MADV_DONTNEED)</code> on cold runs), and page-cache drop.</td></tr>
+              <tr><td><code>bmc.compactundo</code></td><td><code>0</code></td><td>Storage</td><td>Enable Core-compressed v2 undo records (<code>UNDO_TAG_V2</code>, ~25-40% smaller <code>rev*.dat</code>, transparently readable alongside v1).</td></tr>
+              <tr><td><code>bmc.consensusengine</code> / <code>bmc.kernellib</code> / <code>bmc.kernelhalt</code></td><td><code>bmc</code> / auto / <code>1</code></td><td>Consensus</td><td>Select <code>bmc</code>, <code>dual</code> (shadow <code>libbitcoinkernel</code> with divergence halt), or <code>kernel</code> (primary <code>libbitcoinkernel</code>). Also accepted via <code>--consensus-engine=</code>.</td></tr>
               <tr><td><code>bmc.benchlog</code> / <code>bmc.indexrunblocks</code></td><td><code>0</code> / <code>20000</code></td><td>Diagnostics</td><td>Per-stage benchmark timing logs and sorted-run height interval.</td></tr>
             </tbody>
           </table>

@@ -67,7 +67,8 @@
         <strong><code>BMC-GAUNTLET</code></strong> combines <strong>double-sided hardware <code>PROT_NONE</code> guard pages</strong>,
         a hand-authored <strong>x86-64/ARM64 ABI register-poison trampoline</strong>, <strong>7 in-process Bitcoin Core v32.1 &amp; <code>libsecp256k1</code> differential oracles</strong>,
         <strong>Valgrind <code>ctgrind</code> constant-time secret-taint proofs</strong>, <strong>stateful mempool/PSBT/LSM storage chaos</strong>,
-        and <strong>6-worker Clang <code>libFuzzer</code> coverage guidance</strong> seeded from Core's <code>qa-assets</code> running 24/7.
+        and <strong>6-worker Clang <code>libFuzzer</code> coverage guidance</strong> seeded from Core's <code>qa-assets</code> running 24/7,
+        plus a drop-in <strong><code>fuzz/bitcoinfuzz/</code></strong> C++20 cross-client differential module (added in <code>v0.3.0</code>).
       </p>
 
       <section id="snapshot" class="metrics">

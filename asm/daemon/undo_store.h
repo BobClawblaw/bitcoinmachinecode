@@ -51,11 +51,93 @@
 #define UNDO_REV_FMT    "rev%05u.dat"
 #define UNDO_REV_MAX    (128u << 20)
 #define UNDO_MAGIC      0x58444955u      /* 'UIDX' */
-#define UNDO_TAG        0x4f444e55u      /* 'UNDO' */
+#define UNDO_TAG        0x4f444e55u      /* 'UNDO' (v1: fixed 51-byte hdr + raw script) */
+#define UNDO_TAG_V2     0x32444e55u      /* 'UND2' (v2: compact varint + Core script compression) */
 #define UNDO_REC_HDR    51
 #define UNDO_REC_MAXSCRIPT 10000
 
-typedef struct { unsigned file; unsigned long long off; } undo_slot_t;
+typedef struct { unsigned file; unsigned long long off; int compact; } undo_slot_t;
+
+static inline size_t us_put_uvarint(unsigned char* dst, unsigned long long v){
+    size_t n = 0;
+    while (v >= 0x80ULL){ dst[n++] = (unsigned char)((v & 0x7fULL) | 0x80ULL); v >>= 7; }
+    dst[n++] = (unsigned char)v;
+    return n;
+}
+static inline size_t us_get_uvarint(const unsigned char* p, size_t rem, unsigned long long* out){
+    unsigned long long v = 0;
+    for (size_t i = 0; i < 10; i++){
+        if (i >= rem) return 0;
+        unsigned char b = p[i];
+        if (i == 9 && b > 1) return 0;
+        v |= ((unsigned long long)(b & 0x7fu)) << (7 * i);
+        if ((b & 0x80u) == 0){ *out = v; return i + 1; }
+    }
+    return 0;
+}
+/* Core-compatible script compression for compact v2 undo records. */
+static inline size_t us_compress_script(const unsigned char* sc, unsigned short slen, unsigned char* out){
+    if (slen == 25 && sc[0] == 0x76 && sc[1] == 0xa9 && sc[2] == 0x14 && sc[23] == 0x88 && sc[24] == 0xac){
+        out[0] = 0x00; memcpy(out + 1, sc + 3, 20); return 21;
+    }
+    if (slen == 23 && sc[0] == 0xa9 && sc[1] == 0x14 && sc[22] == 0x87){
+        out[0] = 0x01; memcpy(out + 1, sc + 2, 20); return 21;
+    }
+    if (slen == 22 && sc[0] == 0x00 && sc[1] == 0x14){
+        out[0] = 0x02; memcpy(out + 1, sc + 2, 20); return 21;
+    }
+    if (slen == 34 && sc[0] == 0x00 && sc[1] == 0x20){
+        out[0] = 0x03; memcpy(out + 1, sc + 2, 32); return 33;
+    }
+    if (slen == 34 && sc[0] == 0x51 && sc[1] == 0x20){
+        out[0] = 0x04; memcpy(out + 1, sc + 2, 32); return 33;
+    }
+    out[0] = 0x05;
+    size_t n = 1 + us_put_uvarint(out + 1, (unsigned long long)slen);
+    if (slen) memcpy(out + n, sc, slen);
+    return n + slen;
+}
+/* Returns bytes consumed from `p` (0 = need more bytes, (size_t)-1 = corrupt). */
+static inline size_t us_decompress_script(const unsigned char* p, size_t rem,
+                                          unsigned char* sc_out, unsigned short* slen_out){
+    if (rem < 1) return 0;
+    unsigned char t = p[0];
+    if (t == 0x00){
+        if (rem < 21) return 0;
+        sc_out[0] = 0x76; sc_out[1] = 0xa9; sc_out[2] = 0x14;
+        memcpy(sc_out + 3, p + 1, 20); sc_out[23] = 0x88; sc_out[24] = 0xac;
+        *slen_out = 25; return 21;
+    }
+    if (t == 0x01){
+        if (rem < 21) return 0;
+        sc_out[0] = 0xa9; sc_out[1] = 0x14;
+        memcpy(sc_out + 2, p + 1, 20); sc_out[22] = 0x87;
+        *slen_out = 23; return 21;
+    }
+    if (t == 0x02){
+        if (rem < 21) return 0;
+        sc_out[0] = 0x00; sc_out[1] = 0x14;
+        memcpy(sc_out + 2, p + 1, 20);
+        *slen_out = 22; return 21;
+    }
+    if (t == 0x03 || t == 0x04){
+        if (rem < 33) return 0;
+        sc_out[0] = (t == 0x03) ? 0x00 : 0x51; sc_out[1] = 0x20;
+        memcpy(sc_out + 2, p + 1, 32);
+        *slen_out = 34; return 33;
+    }
+    if (t == 0x05){
+        unsigned long long sl = 0;
+        size_t c = us_get_uvarint(p + 1, rem - 1, &sl);
+        if (!c) return 0;
+        if (sl > UNDO_REC_MAXSCRIPT) return (size_t)-1;
+        if (rem - 1 - c < (size_t)sl) return 0;
+        if (sl) memcpy(sc_out, p + 1 + c, (size_t)sl);
+        *slen_out = (unsigned short)sl;
+        return 1 + c + (size_t)sl;
+    }
+    return (size_t)-1;
+}
 
 static inline int us_is_end(const unsigned char* hdr){
     unsigned idx; unsigned short slen; memcpy(&idx, hdr + 32, 4); memcpy(&slen, hdr + 49, 2);
@@ -77,11 +159,85 @@ static inline int us_slot_get(long h, undo_slot_t* out){
     unsigned char e[16]; ssize_t r = pread(fd, e, 16, (off_t)(h + 1) * 16); close(fd);
     if (r != 16) return r < 0 ? -1 : 0;
     unsigned tag; memcpy(&tag, e + 12, 4);
-    if (tag != UNDO_TAG) return 0;
-    if (out){ memcpy(&out->file, e, 4); memcpy(&out->off, e + 4, 8); }
+    if (tag != UNDO_TAG && tag != UNDO_TAG_V2) return 0;
+    if (out){ memcpy(&out->file, e, 4); memcpy(&out->off, e + 4, 8); out->compact = (tag == UNDO_TAG_V2) ? 1 : 0; }
     return 1;
 }
 static inline int us_exists(long h){ return us_slot_get(h, 0) == 1; }
+
+/* Expand a compact v2 run buffer into standard 51-byte-header records. */
+static inline long us_read_run_v2(int fd, unsigned long long pos, unsigned char** out, int* torn){
+    size_t rcap = 1u << 18, rlen = 0;
+    unsigned char* raw = malloc(rcap);
+    if (!raw){ close(fd); return -1; }
+    size_t ocap = 1u << 18, olen = 0;
+    unsigned char* exp = malloc(ocap);
+    if (!exp){ free(raw); close(fd); return -1; }
+    unsigned char sctmp[UNDO_REC_MAXSCRIPT];
+    size_t off = 0;
+    for (;;){
+        int found = 0, bad = 0;
+        for (;;){
+            if (rlen - off < 1) break;
+            unsigned char rtag = raw[off];
+            if (rtag == 0x00){
+                unsigned long long eh = 0;
+                size_t c = us_get_uvarint(raw + off + 1, rlen - off - 1, &eh);
+                if (!c) break;
+                found = 1;
+                break;
+            }
+            if (rtag != 0x01){ bad = 1; break; }
+            size_t p = off + 1;
+            if (rlen - p < 32) break;
+            const unsigned char* txid = raw + p; p += 32;
+            unsigned long long idx = 0, val = 0, hcb = 0;
+            size_t c1 = us_get_uvarint(raw + p, rlen - p, &idx); if (!c1) break; p += c1;
+            size_t c2 = us_get_uvarint(raw + p, rlen - p, &val); if (!c2) break; p += c2;
+            size_t c3 = us_get_uvarint(raw + p, rlen - p, &hcb); if (!c3) break; p += c3;
+            unsigned short slen = 0;
+            size_t cs = us_decompress_script(raw + p, rlen - p, sctmp, &slen);
+            if (cs == 0) break;
+            if (cs == (size_t)-1){ bad = 1; break; }
+            p += cs;
+            size_t need = olen + (size_t)UNDO_REC_HDR + slen;
+            if (need > ocap){
+                while (need > ocap) ocap *= 2;
+                unsigned char* nb = realloc(exp, ocap);
+                if (!nb){ free(raw); free(exp); close(fd); return -1; }
+                exp = nb;
+            }
+            unsigned char* d = exp + olen;
+            unsigned idx32 = (unsigned)idx;
+            unsigned uh32 = (unsigned)(hcb >> 1);
+            unsigned char cb = (unsigned char)(hcb & 1u);
+            memcpy(d, txid, 32);
+            memcpy(d + 32, &idx32, 4);
+            memcpy(d + 36, &val, 8);
+            memcpy(d + 44, &uh32, 4);
+            d[48] = cb;
+            memcpy(d + 49, &slen, 2);
+            if (slen) memcpy(d + 51, sctmp, slen);
+            olen += (size_t)UNDO_REC_HDR + slen;
+            off = p;
+        }
+        if (found){ free(raw); close(fd); *out = exp; return (long)olen; }
+        if (bad){ free(raw); close(fd); if (torn) *torn = 1; *out = exp; return (long)olen; }
+        if (rlen == rcap){
+            rcap *= 2;
+            unsigned char* nb = realloc(raw, rcap);
+            if (!nb){ free(raw); free(exp); close(fd); return -1; }
+            raw = nb;
+        }
+        ssize_t r = pread(fd, raw + rlen, rcap - rlen, (off_t)pos);
+        if (r < 0){ free(raw); free(exp); close(fd); return -1; }
+        if (r == 0){
+            if (rlen - off > 0 && torn) *torn = 1;
+            free(raw); close(fd); *out = exp; return (long)olen;
+        }
+        rlen += (size_t)r; pos += (unsigned long long)r;
+    }
+}
 
 /* Read block h's run into a malloc'd buffer: the records WITHOUT the END
  * marker. Returns the byte length of the whole records. A run that has no
@@ -94,6 +250,7 @@ static inline long us_read_run(long h, unsigned char** out, int* torn){
     undo_slot_t s; if (us_slot_get(h, &s) != 1) return -1;
     char name[32]; us_rev_name(name, s.file);
     int fd = open(name, O_RDONLY); if (fd < 0) return -1;
+    if (s.compact) return us_read_run_v2(fd, s.off, out, torn);
     size_t cap = 1u << 20, len = 0; unsigned char* buf = malloc(cap); if (!buf){ close(fd); return -1; }
     unsigned long long pos = s.off;
     for (;;){
@@ -133,15 +290,18 @@ static inline int us_idx_open_rw(void){
 }
 static inline unsigned us_cur_file(int ifd){ unsigned char hd[16]; if (pread(ifd, hd, 16, 0) != 16) return 0; unsigned f; memcpy(&f, hd + 4, 4); return f; }
 static inline int us_set_cur_file(int ifd, unsigned f){ return pwrite(ifd, &f, 4, 4) == 4 ? 0 : -1; }
-static inline int us_slot_put(int ifd, long h, unsigned file, unsigned long long off){
-    unsigned char e[16]; unsigned tag = UNDO_TAG; memcpy(e, &file, 4); memcpy(e + 4, &off, 8); memcpy(e + 12, &tag, 4);
+static inline int us_slot_put_tag(int ifd, long h, unsigned file, unsigned long long off, unsigned tag){
+    unsigned char e[16]; memcpy(e, &file, 4); memcpy(e + 4, &off, 8); memcpy(e + 12, &tag, 4);
     return pwrite(ifd, e, 16, (off_t)(h + 1) * 16) == 16 ? 0 : -1;
+}
+static inline int us_slot_put(int ifd, long h, unsigned file, unsigned long long off){
+    return us_slot_put_tag(ifd, h, file, off, UNDO_TAG);
 }
 static inline int us_slot_clear(long h){
     int ifd = open(UNDO_IDX_FILE, O_RDWR); if (ifd < 0) return 0;
     unsigned char e[16]; int had = (pread(ifd, e, 16, (off_t)(h + 1) * 16) == 16); unsigned tag = 0; if (had) memcpy(&tag, e + 12, 4);
     int r = 0;
-    if (tag == UNDO_TAG){ memset(e, 0, 16); r = pwrite(ifd, e, 16, (off_t)(h + 1) * 16) == 16 ? 1 : -1; }
+    if (tag == UNDO_TAG || tag == UNDO_TAG_V2){ memset(e, 0, 16); r = pwrite(ifd, e, 16, (off_t)(h + 1) * 16) == 16 ? 1 : -1; }
     close(ifd); return r;
 }
 /* Append a whole run for height h (records as given, then END) as a new run
@@ -172,7 +332,7 @@ static inline long us_prune_below(long keep_from){
     for (long h = keep_from; h < nslots; h++){
         unsigned char e[16]; if (pread(ifd, e, 16, (off_t)(h + 1) * 16) != 16) break;
         unsigned tag, f; memcpy(&tag, e + 12, 4); memcpy(&f, e, 4);
-        if (tag == UNDO_TAG){ if (f < min_keep_file) min_keep_file = f; break; }   /* runs are appended in height order */
+        if (tag == UNDO_TAG || tag == UNDO_TAG_V2){ if (f < min_keep_file) min_keep_file = f; break; }   /* runs are appended in height order */
     }
     long removed = 0;
     for (unsigned f = 0; f < min_keep_file; f++){ char name[32]; us_rev_name(name, f); if (unlink(name) == 0) removed++; }
@@ -183,7 +343,7 @@ static inline long us_prune_below(long keep_from){
         /* every pruned height loses its entry (Core marks the block as having no
          * undo); the bytes linger only while a higher height shares the file */
         (void)f;
-        if (tag == UNDO_TAG){ if (pwrite(ifd, zero, 16, (off_t)(h + 1) * 16) != 16) break; }
+        if (tag == UNDO_TAG || tag == UNDO_TAG_V2){ if (pwrite(ifd, zero, 16, (off_t)(h + 1) * 16) != 16) break; }
     }
     close(ifd);
     return removed;

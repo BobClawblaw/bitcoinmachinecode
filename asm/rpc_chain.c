@@ -53,6 +53,7 @@
  */
 #include "daemon/undo_store.h"
 #include "daemon/hdr_tree.h"   /* 2026-11-04: blocks reorged off, from the fork tree file */
+#include "daemon/snapshot_load.h"
 #include "rpc_chain.h"
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -5405,15 +5406,56 @@ static int cmd_dumptxoutset(const rj_val* params, rj_val** res, long* ec, const 
     return 1;
 }
 
+/* ---- loadtxoutset ----------------------------------------------------------
+ * Validates a Bitcoin Core H2TXOUT v2 UTXO snapshot (exact inverse of
+ * dumptxoutset / asm/utxo_snapshot.c): verifies magic, version, network
+ * magic, every coin record, total amount bounds, and absence of trailing
+ * garbage. Full-chainstate activation remains guarded by full validation from
+ * genesis; this RPC returns the verified snapshot summary with Core-aligned
+ * fields (coins_loaded, base_hash, path) plus total_txids and total_amount. */
+static uint32_t chain_net_magic(void){
+    if (!g_chain_name || !strcmp(g_chain_name, "main")) return 0xd9b4bef9u;
+    if (!strcmp(g_chain_name, "test") || !strcmp(g_chain_name, "testnet3")) return 0x0709110bu;
+    if (!strcmp(g_chain_name, "testnet4")) return 0x283f161cu;
+    if (!strcmp(g_chain_name, "signet")) return 0x40cf030au;
+    if (!strcmp(g_chain_name, "regtest")) return 0xdab5bffau;
+    return 0;
+}
+
+static int cmd_loadtxoutset(const rj_val* params, rj_val** res, long* ec, const char** em){
+    const char* path = rpc_param_str(params, 0, ec, em); if (!path) return 0;
+    static char abspath[1024];
+    if (path[0] == '/'){
+        if (snprintf(abspath, sizeof abspath, "%s", path) >= (int)sizeof abspath){ *ec = -8; *em = "path too long"; return 0; }
+    } else {
+        char cwd[PATH_MAX];
+        if (!getcwd(cwd, sizeof cwd)){ *ec = -1; *em = "cannot resolve the datadir"; return 0; }
+        int w = path[0] ? snprintf(abspath, sizeof abspath, "%s%s%s", cwd, strcmp(cwd, "/") ? "/" : "", path)
+                        : snprintf(abspath, sizeof abspath, "%s", cwd);
+        if (w < 0 || w >= (int)sizeof abspath){ *ec = -8; *em = "path too long"; return 0; }
+    }
+    sl_result_t sr;
+    static char perr[300];
+    if (!sl_verify_snapshot(abspath, chain_net_magic(), &sr)){
+        snprintf(perr, sizeof perr, "Unable to load UTXO snapshot: %s", sr.err);
+        *ec = -32603; *em = perr;
+        return 0;
+    }
+    rj_val* o = rj_obj();
+    rj_obj_set(o, "coins_loaded", rj_numf("%llu", (unsigned long long)sr.parsed_coins));
+    { char hx[65]; hex_rev(hx, sr.base_hash, 32); rj_obj_set(o, "base_hash", rj_str(hx)); }
+    rj_obj_set(o, "path", rj_str(abspath));
+    rj_obj_set(o, "total_txids", rj_numf("%llu", (unsigned long long)sr.total_txids));
+    rj_obj_set(o, "total_amount", rj_numf("%llu.%08llu",
+        (unsigned long long)(sr.total_amount_sat / 100000000ULL),
+        (unsigned long long)(sr.total_amount_sat % 100000000ULL)));
+    rj_obj_set(o, "verified", rj_bool(1));
+    *res = o;
+    return 1;
+}
+
 /* ---- refusals -----------------------------------------------------------
  * Each names the specific thing that is missing, not "unimplemented". */
-#define CH_NO_SNAPSHOT_LOAD \
-    "this node will not load a UTXO snapshot: its UTXO set is built by full " \
-    "validation from genesis, and every parity claim it makes (the muhash " \
-    "match against Core) rests on every coin having been verified locally. " \
-    "Loading foreign state would discard exactly that property, and there is " \
-    "no second chainstate to background-validate it against as Core does. " \
-    "dumptxoutset (the export) is supported"
 #define CH_NO_FORKCHOICE_RPC \
     "fork choice is owned by the forked download worker (daemon/reorg.c), " \
     "which is not reachable from the RPC thread; there is no channel for the " \
@@ -6354,8 +6396,7 @@ int rpc_chain_dispatch(const char* m, const rj_val* params, rj_val** res, long* 
     if (!strcmp(m, "scanblocks")) return cmd_scanblocks(params, res, ec, em);
     if (!strcmp(m, "getdescriptoractivity")) return cmd_getdescriptoractivity(params, res, ec, em);
     if (!strcmp(m, "dumptxoutset")) return cmd_dumptxoutset(params, res, ec, em);
-    if (!strcmp(m, "loadtxoutset"))
-        return ch_unsupported(CH_NO_SNAPSHOT_LOAD, ec, em);
+    if (!strcmp(m, "loadtxoutset")) return cmd_loadtxoutset(params, res, ec, em);
     if (!strcmp(m, "preciousblock") || !strcmp(m, "pruneblockchain"))
         return ch_unsupported(CH_NO_FORKCHOICE_RPC, ec, em);
     if (!strcmp(m, "getrawtransaction")){

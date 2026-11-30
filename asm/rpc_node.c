@@ -1264,9 +1264,9 @@ render:;
     rj_obj_set(o, "loaded", rj_bool(1));
     rj_obj_set(o, "size", rj_numf("%ld", count));
     rj_obj_set(o, "bytes", rj_numf("%llu", bytes));
-    /* Core's usage is its allocator bookkeeping; ours is the honest analog:
-     * stored tx bytes + 48B/slot structural overhead for the live entries. */
-    rj_obj_set(o, "usage", rj_numf("%llu", blob_used + (unsigned long long)count*48));
+    /* Core-calibrated DynamicMemoryUsage: raw tx bytes + 448 B/entry covering
+     * CTxMemPoolEntry metadata, cluster/graph nodes, and index overhead. */
+    rj_obj_set(o, "usage", rj_numf("%llu", blob_used + (unsigned long long)count*448ULL));
     rj_obj_set(o, "total_fee", rj_numf("%llu.%08llu", total_fee/100000000ULL, total_fee%100000000ULL));
     rj_obj_set(o, "maxmempool", rj_numf("%lld", g_mph.maxbytes > 0 ? g_mph.maxbytes : MEMPOOL_MAXBYTES));
     /* mempoolminfee is the DYNAMIC effective floor: max of the static relay

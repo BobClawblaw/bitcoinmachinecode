@@ -12,6 +12,17 @@
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/resource.h>
+#if defined(__APPLE__)
+#define IT_HAVE_POSIX_SPAWN_CLOSEFROM 1
+#elif defined(__linux__) && defined(__GLIBC__) && defined(__GLIBC_PREREQ)
+#if __GLIBC_PREREQ(2, 34)
+#define IT_HAVE_POSIX_SPAWN_CLOSEFROM 1
+#endif
+#endif
+#ifdef IT_HAVE_POSIX_SPAWN_CLOSEFROM
+#include <spawn.h>
+extern char** environ;
+#endif
 
 pid_t (*it_spawn_hook)(const itrail_t* t, int kind, long from, long to) = 0;
 
@@ -47,27 +58,72 @@ static pid_t spawn_real(const itrail_t* t, int kind, long from, long to){
     snprintf(from_s, sizeof from_s, "%ld", from);
     snprintf(to_s, sizeof to_s, "%ld", to);
     irs_run_name(t->name, from, to, run, sizeof run);
+
+    const char* prog = (kind == 1) ? t->builder : t->merger;
+    const char* base = strrchr(prog, '/');
+    base = base ? base + 1 : prog;
+
+    char* argv_b[6] = { (char*)base, (char*)t->chaindir, from_s, to_s, run, NULL };
+    char* argv_m[4] = { (char*)base, (char*)t->chaindir, (char*)t->name, NULL };
+    char** argv = (kind == 1) ? argv_b : argv_m;
+
+#ifdef IT_HAVE_POSIX_SPAWN_CLOSEFROM
+    /* v0.3.0: Use posix_spawn() instead of fork()+execl() so spawning an index
+     * builder/merger does not duplicate the worker's multi-GB page tables or
+     * inherit open store/socket/.lock file descriptors. */
+    size_t nenv = 0;
+    if (environ) while (environ[nenv]) nenv++;
+    char** child_env = (char**)malloc((nenv + 2) * sizeof(char*));
+    char chain_kv[96];
+    snprintf(chain_kv, sizeof chain_kv, "BMC_CHAIN=%s", t->chain);
+    if (child_env){
+        size_t o = 0;
+        for (size_t i = 0; i < nenv; i++){
+            if (strncmp(environ[i], "BMC_CHAIN=", 10) == 0) continue;
+            child_env[o++] = environ[i];
+        }
+        child_env[o++] = chain_kv;
+        child_env[o] = NULL;
+
+        posix_spawn_file_actions_t fa;
+        posix_spawnattr_t attr;
+        if (posix_spawn_file_actions_init(&fa) == 0){
+            if (posix_spawnattr_init(&attr) == 0){
+#if defined(__APPLE__)
+                short flags = POSIX_SPAWN_CLOEXEC_DEFAULT;
+                posix_spawnattr_setflags(&attr, flags);
+                posix_spawn_file_actions_addinherit_np(&fa, 0);
+                posix_spawn_file_actions_addinherit_np(&fa, 1);
+                posix_spawn_file_actions_addinherit_np(&fa, 2);
+#else
+                posix_spawn_file_actions_addclosefrom_np(&fa, 3);
+#endif
+                pid_t pid = -1;
+                int rc = posix_spawn(&pid, prog, &fa, &attr, argv, child_env);
+                posix_spawnattr_destroy(&attr);
+                posix_spawn_file_actions_destroy(&fa);
+                free(child_env);
+                if (rc != 0){ errno = rc; return -1; }
+                (void)setpriority(PRIO_PROCESS, (id_t)pid, 10);
+                return pid;
+            }
+            posix_spawn_file_actions_destroy(&fa);
+        }
+        free(child_env);
+    }
+#endif
+    /* Fallback for systems without closefrom/CLOEXEC_DEFAULT posix_spawn. */
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0){
         setpriority(PRIO_PROCESS, 0, 10);
         setenv("BMC_CHAIN", t->chain, 1);
-        /* HST-4 (audit 2026-10-23): the builder is a separate program that
-         * opens what it needs by path; it inherited every descriptor of the
-         * worker (store files, peer sockets, the datadir .lock), and held
-         * the lock for as long as it ran. Closed here as notify.c does. */
         { long maxfd = sysconf(_SC_OPEN_MAX); if (maxfd < 0 || maxfd > 65536) maxfd = 65536;
 #ifdef SYS_close_range
           if (syscall(SYS_close_range, 3U, ~0U, 0U) != 0)
 #endif
-              for (long fd = 3; fd < maxfd; fd++) close((int)fd); }   /* Darwin: no close_range, the loop is the whole path (osx port) */
-        if (kind == 1){
-            const char* base = strrchr(t->builder, '/'); base = base ? base + 1 : t->builder;
-            execl(t->builder, base, t->chaindir, from_s, to_s, run, (char*)0);
-        } else {
-            const char* base = strrchr(t->merger, '/'); base = base ? base + 1 : t->merger;
-            execl(t->merger, base, t->chaindir, t->name, (char*)0);
-        }
+              for (long fd = 3; fd < maxfd; fd++) close((int)fd); }
+        execv(prog, argv);
         _exit(127);
     }
     return pid;

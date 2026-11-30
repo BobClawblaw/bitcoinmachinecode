@@ -71,7 +71,7 @@
                                        * descriptor wallet uses (BMCWENC1). Security audit 2026-09-02 finding N4. */
 #define BMCWAL_FORMAT_WCRYPT "format=wcrypt"
 /* daemon/wallet_crypter.c */
-extern long wcrypt_seal(const char* pass, long passlen, const unsigned char* seed, long seedlen, unsigned char* out, long cap);
+extern long wcrypt_seal_aead(const char* pass, long passlen, const unsigned char* seed, long seedlen, unsigned char* out, long cap);
 extern long wcrypt_open(const char* pass, long passlen, const unsigned char* blob, long len, unsigned char* seed_out, long cap);
 static int hex_val(char c);
 /* write `body` to path atomically (tmp + rename), mode 0600 */
@@ -128,7 +128,7 @@ static int store_write_atomic(const char* path, const char* body){
 /* "<magic>\n" BMCWAL_FORMAT_WCRYPT "\n<hex of the sealed container>\n"; -1 on failure */
 static int store_write_sealed(const char* path, const char* magic, const char* pass, const char* plaintext){
     unsigned char blob[8192];
-    long n = wcrypt_seal(pass, (long)strlen(pass), (const unsigned char*)plaintext, (long)strlen(plaintext), blob, sizeof blob);
+    long n = wcrypt_seal_aead(pass, (long)strlen(pass), (const unsigned char*)plaintext, (long)strlen(plaintext), blob, sizeof blob);
     if (n <= 0) return -1;
     static const char* H = "0123456789abcdef";
     char* body = (char*)malloc(strlen(magic) + 1 + sizeof(BMCWAL_FORMAT_WCRYPT) + 1 + (size_t)n * 2 + 2);

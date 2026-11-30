@@ -11,6 +11,7 @@
 #include "rpc_chain.h"
 #include "rpc_node.h"
 #include "rpc_wallet_ops.h"
+#include "rpc_help.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -5053,11 +5054,17 @@ static int cmd_help(const rj_val* params, long* ec, const char** em, rj_val** re
             *result = rj_str(line);
             return 1;
         }
+        const char* doc = rpc_help_lookup(want);
+        if (doc){
+            static char full[1024];
+            snprintf(full, sizeof full,
+                     "%s\n\nSee docs/RPC_LIVE_NODE.md for node-specific notes and divergences.", doc);
+            *result = rj_str(full);
+            return 1;
+        }
         snprintf(line, sizeof line,
-                 "%s\n\nThis node serves %s, but does not carry Bitcoin Core's "
-                 "per-method usage text. Consult Core's own `help %s` for the "
-                 "argument and result shapes; where this node diverges from "
-                 "them it is recorded in docs/RPC_LIVE_NODE.md.", want, want, want);
+                 "%s\n\nServed by bmcbitcoind. See docs/RPC_LIVE_NODE.md for "
+                 "argument and result shapes.", want);
         *result = rj_str(line);
         return 1;
     }
