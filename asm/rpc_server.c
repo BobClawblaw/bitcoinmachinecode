@@ -1523,6 +1523,7 @@ static char* rpc_tls_req_buf(void){
     return t_rpc_req_buf;
 }
 
+static inline void rpc_drop_buf(int is_heap, char* buf){ rpc_drop_buf(is_heap, buf); }
 static void service_conn(int cfd, unsigned long long src, int uses) {
     if (uses == 0){
         int one = 1;
@@ -1550,7 +1551,7 @@ static void service_conn(int cfd, unsigned long long src, int uses) {
         long parsed_cl = -1;
         while (1) {
             if (got + 1 >= cap) {
-                if (cap >= RPC_REQ_MAX) { if (is_heap) free(buf); close(cfd); return; }
+                if (cap >= RPC_REQ_MAX) { rpc_drop_buf(is_heap, buf); close(cfd); return; }
                 size_t ncap = cap * 2; if (ncap > RPC_REQ_MAX) ncap = RPC_REQ_MAX;
                 size_t hoff = hdrend ? (size_t)(hdrend - buf) : 0;
                 char* nb;
@@ -1559,7 +1560,7 @@ static void service_conn(int cfd, unsigned long long src, int uses) {
                     nb = malloc(ncap);
                     if (nb && got) memcpy(nb, buf, got);
                 }
-                if (!nb) { if (is_heap) free(buf); close(cfd); return; }
+                if (!nb) { rpc_drop_buf(is_heap, buf); close(cfd); return; }
                 if (hdrend) hdrend = nb + hoff;   /* pointer survives realloc */
                 buf = nb; cap = ncap; is_heap = 1;
             }
@@ -1573,7 +1574,7 @@ static void service_conn(int cfd, unsigned long long src, int uses) {
                 if (left <= 0){
                     const char* e = "HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\n\r\n";
                     (void)write_all(cfd, e, strlen(e));
-                    if (is_heap) free(buf); close(cfd); return;
+                    rpc_drop_buf(is_heap, buf); close(cfd); return;
                 }
                 if (left < g_timeout_s){
                     struct timeval tv = { left, 0 };
@@ -1597,20 +1598,20 @@ static void service_conn(int cfd, unsigned long long src, int uses) {
                 if (clr < 0) {
                     const char* e = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
                     (void)write_all(cfd, e, strlen(e));
-                    if (is_heap) free(buf); close(cfd); return;
+                    rpc_drop_buf(is_heap, buf); close(cfd); return;
                 }
                 if (clr == 1 && (long)(got - (hdrlen + 4)) >= nv) { parsed_cl = nv; break; }
                 if (clr == 0) { parsed_cl = 0; break; }
             }
         }
-        if (got == 0) { if (is_heap) free(buf); close(cfd); return; }
+        if (got == 0) { rpc_drop_buf(is_heap, buf); close(cfd); return; }
         buf[got] = 0;
 
         /* parse HTTP request line + headers */
         const char *m, *path, *body; size_t mlen, plen, blen;
         if (!http_request_parse(buf, (size_t)got, &m, &mlen, &path, &plen, &body, &blen)) {
             const char* e = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
-            (void)write_all(cfd, e, strlen(e)); if (is_heap) free(buf); close(cfd); return;
+            (void)write_all(cfd, e, strlen(e)); rpc_drop_buf(is_heap, buf); close(cfd); return;
         }
         /* Core's REST interface (rest=1) */
         if (g_rest_on && rest_is_path(path, plen)){
@@ -1620,7 +1621,7 @@ static void service_conn(int cfd, unsigned long long src, int uses) {
             rpc_exec_set_context(NULL, NULL, 0, NULL, 0);
             char rh[256]; int rl = snprintf(rh, sizeof rh, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", rstatus, status_text(rstatus), rctype, routlen);
             (void)write_all(cfd, rh, (size_t)rl); if (rout && routlen) (void)write_all(cfd, rout, routlen);
-            free(rout); if (is_heap) free(buf); close(cfd); return;
+            free(rout); rpc_drop_buf(is_heap, buf); close(cfd); return;
         }
         /* only POST (Core exact text + 405) */
         if (mlen != 4 || memcmp(m, "POST", 4) != 0) {
@@ -1630,7 +1631,7 @@ static void service_conn(int cfd, unsigned long long src, int uses) {
                 "HTTP/1.1 405 Method Not Allowed\r\n"
                 "Content-Type: text/plain\r\n"
                 "Content-Length: %zu\r\n\r\n%s", strlen(txt), txt);
-            (void)write_all(cfd, resp, (size_t)rl); if (is_heap) free(buf); close(cfd); return;
+            (void)write_all(cfd, resp, (size_t)rl); rpc_drop_buf(is_heap, buf); close(cfd); return;
         }
 
         /* auth (Core: 401 + WWW-Authenticate when missing/incorrect). */
@@ -1645,13 +1646,13 @@ static void service_conn(int cfd, unsigned long long src, int uses) {
                 "HTTP/1.1 401 Unauthorized\r\n"
                 "WWW-Authenticate: %s\r\n"
                 "Content-Length: 0\r\n\r\n", WWW_AUTH_HEADER);
-            (void)write_all(cfd, resp, (size_t)rl); if (is_heap) free(buf); close(cfd); return;
+            (void)write_all(cfd, resp, (size_t)rl); rpc_drop_buf(is_heap, buf); close(cfd); return;
         }
 
         { char user[64]; snprintf(user, sizeof user, "%s", g_last_auth_user);
           if (wl_forbidden(user, body, blen)){
               const char* e = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
-              (void)write_all(cfd, e, strlen(e)); if (is_heap) free(buf); close(cfd); return;
+              (void)write_all(cfd, e, strlen(e)); rpc_drop_buf(is_heap, buf); close(cfd); return;
           } }
 
         /* longpoll: a getblocktemplate carrying a longpollid waits OFF-THREAD */
@@ -1698,7 +1699,7 @@ static void service_conn(int cfd, unsigned long long src, int uses) {
             }
             g_last_render_arena_bytes = rj_arena_bytes();
             rj_arena_end();
-            if (is_heap) free(buf);
+            rpc_drop_buf(is_heap, buf);
             if (do_ka && !failed){
                 uses++;
                 burst++;
