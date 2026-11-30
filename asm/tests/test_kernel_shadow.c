@@ -107,6 +107,26 @@ int main(void){
         ks_shutdown();
     }
 
+    /* Optional real Bitcoin Core libbitcoinkernel.so integration check */
+    {
+        const char* real_lib = getenv("BMC_TEST_KERNEL_LIB");
+        if (real_lib && real_lib[0]) {
+            char rdir[256];
+            snprintf(rdir, sizeof rdir, "%s/real_kernel", dir);
+            int rok = ks_init(KS_MODE_DUAL, real_lib, "regtest", rdir, 1);
+            ck("real libbitcoinkernel.so loads and initializes btck_* ABI", rok == 1);
+            if (rok == 1) {
+                unsigned char junk[80];
+                memset(junk, 0xaa, sizeof junk);
+                ck("real libbitcoinkernel rejects corrupt block (bmc_ok=0 -> agree)",
+                   ks_check_block(1, junk, sizeof junk, 0) == 1);
+                ck("real libbitcoinkernel halts on divergence (bmc_ok=1 -> halt)",
+                   ks_check_block(1, junk, sizeof junk, 1) == 0);
+                ks_shutdown();
+            }
+        }
+    }
+
     /* Clean temp files */
     snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
     (void)system(cmd);

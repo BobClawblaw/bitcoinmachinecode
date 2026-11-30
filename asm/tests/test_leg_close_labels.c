@@ -28,8 +28,26 @@ static char* line[MAXL]; static int nlines;
 static void load(const char* path){
     FILE* f = fopen(path, "r");
     if(!f){ fprintf(stderr, "cannot open %s\n", path); exit(2); }
-    static char buf[8192];
-    while(nlines < MAXL && fgets(buf, sizeof buf, f)) line[nlines++] = strdup(buf);
+    char dir[512] = "";
+    const char* sl = strrchr(path, '/');
+    if (sl && (size_t)(sl - path + 1) < sizeof dir){
+        memcpy(dir, path, (size_t)(sl - path + 1));
+        dir[sl - path + 1] = 0;
+    }
+    char buf[8192];
+    while(nlines < MAXL && fgets(buf, sizeof buf, f)){
+        if (strncmp(buf, "#include \"main_", 15) == 0){
+            const char* q1 = buf + 10;
+            const char* q2 = strchr(q1, '"');
+            if (q2 && (size_t)(q2 - q1) < 256){
+                char inc[768];
+                snprintf(inc, sizeof inc, "%s%.*s", dir, (int)(q2 - q1), q1);
+                load(inc);
+                continue;
+            }
+        }
+        line[nlines++] = strdup(buf);
+    }
     fclose(f);
 }
 /* [start,end) of the function whose definition line contains `sig` */

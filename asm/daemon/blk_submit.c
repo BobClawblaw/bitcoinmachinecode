@@ -33,6 +33,7 @@ extern unsigned long long script_flags_for_block(unsigned long long height, cons
  * same constant daemon/utxo_live.c uses (block_witness.h documents it). */
 #include "block_witness.h"
 #include "signet_block.h"
+#include "../bmc_cursor.h"
 
 /* (ptr,len) span per tx -- the prefix block_check_witness_commitment reads. */
 typedef struct { const u8* ptr; u64 len; } bsub_tx_t;
@@ -45,61 +46,40 @@ typedef struct { const u8* ptr; u64 len; } bsub_tx_t;
  * 16,385..16,665 small transactions. */
 #define BSUB_MAX_TX 16665
 
-static u64 bsub_varint(const u8* p, const u8* end, u64* v){
-    if (p >= end) return 0;
-    u64 rem = (u64)(end - p);
-    if (p[0] < 0xfd){ *v = p[0]; return 1; }
-    if (p[0] == 0xfd){ if (rem < 3) return 0; *v = (u64)p[1] | ((u64)p[2]<<8); return 3; }
-    if (p[0] == 0xfe){ if (rem < 5) return 0;
-        *v = (u64)p[1]|((u64)p[2]<<8)|((u64)p[3]<<16)|((u64)p[4]<<24); return 5; }
-    if (rem < 9) return 0;
-    *v = 0; for (int i=0;i<8;i++) *v |= (u64)p[1+i]<<(8*i); return 9;
-}
-/* length of one serialized tx at p (segwit-aware); 0 on parse failure */
-static u64 bsub_txlen(const u8* p, const u8* end){
-    const u8* q = p;
-    if ((u64)(end - q) < 4) return 0;
-    q += 4;
-    int segwit = ((u64)(end - q) >= 2 && q[0] == 0x00 && q[1] == 0x01);
-    if (segwit) q += 2;
-    u64 nin, c;
-    if (!(c = bsub_varint(q, end, &nin))) return 0;
-    q += c;
-    if (nin == 0 || nin > (1u<<20)) return 0;
-    for (u64 i = 0; i < nin; i++){
-        if ((u64)(end - q) < 36) return 0;
-        q += 36;
-        u64 sl; if (!(c = bsub_varint(q, end, &sl))) return 0;
-        q += c;
-        if (sl > (u64)(end - q) || (u64)(end - q) - sl < 4) return 0;
-        q += sl + 4;
+/* length of one serialized tx at cur (segwit-aware, overflow-free via bmc_cursor.h); 0 on parse failure */
+static u64 bsub_txlen(bmc_cur_t* cur){
+    const u8* start = cur->p;
+    if (!bmc_cur_skip(cur, 4)) return 0;
+    int segwit = (bmc_cur_rem(cur) >= 2 && cur->p[0] == 0x00 && cur->p[1] == 0x01);
+    if (segwit) bmc_cur_skip(cur, 2);
+    uint64_t nin = 0;
+    if (!bmc_cur_cs_relaxed(cur, &nin) || nin == 0 || nin > (1u<<20)) return 0;
+    for (uint64_t i = 0; i < nin; i++){
+        uint64_t sl = 0;
+        if (!bmc_cur_skip(cur, 36) || !bmc_cur_cs_relaxed(cur, &sl) ||
+            sl > bmc_cur_rem(cur) || !bmc_cur_skip(cur, (size_t)sl) ||
+            !bmc_cur_skip(cur, 4)) return 0;
     }
-    u64 nout; if (!(c = bsub_varint(q, end, &nout))) return 0;
-    q += c;
-    if (nout == 0 || nout > (1u<<20)) return 0;
-    for (u64 i = 0; i < nout; i++){
-        if ((u64)(end - q) < 8) return 0;
-        q += 8;
-        u64 sl; if (!(c = bsub_varint(q, end, &sl))) return 0;
-        q += c;
-        if (sl > (u64)(end - q)) return 0;
-        q += sl;
+    uint64_t nout = 0;
+    if (!bmc_cur_cs_relaxed(cur, &nout) || nout == 0 || nout > (1u<<20)) return 0;
+    for (uint64_t i = 0; i < nout; i++){
+        uint64_t sl = 0;
+        if (!bmc_cur_skip(cur, 8) || !bmc_cur_cs_relaxed(cur, &sl) ||
+            sl > bmc_cur_rem(cur) || !bmc_cur_skip(cur, (size_t)sl)) return 0;
     }
     if (segwit){
-        for (u64 i = 0; i < nin; i++){
-            u64 items; if (!(c = bsub_varint(q, end, &items))) return 0;
-            q += c;
-            for (u64 k = 0; k < items; k++){
-                u64 il; if (!(c = bsub_varint(q, end, &il))) return 0;
-                q += c;
-                if (il > (u64)(end - q)) return 0;
-                q += il;
+        for (uint64_t i = 0; i < nin; i++){
+            uint64_t items = 0;
+            if (!bmc_cur_cs_relaxed(cur, &items)) return 0;
+            for (uint64_t k = 0; k < items; k++){
+                uint64_t il = 0;
+                if (!bmc_cur_cs_relaxed(cur, &il) || il > bmc_cur_rem(cur) ||
+                    !bmc_cur_skip(cur, (size_t)il)) return 0;
             }
         }
     }
-    if ((u64)(end - q) < 4) return 0;
-    q += 4;
-    return (u64)(q - p);
+    if (!bmc_cur_skip(cur, 4)) return 0;
+    return (u64)(cur->p - start);
 }
 
 /* arith SetCompact for the PoW check (big-endian target bytes) */
@@ -145,17 +125,19 @@ long blk_submit_evaluate_ex(const u8* blk, unsigned long len,
 
     /* per-tx spans for the BIP141 witness-commitment check */
     { static bsub_tx_t txs[BSUB_MAX_TX];
-      const u8* end = blk + len;
-      const u8* q = blk + 80;
-      u64 ntx, c = bsub_varint(q, end, &ntx);
-      if (!c || ntx == 0 || ntx > BSUB_MAX_TX){ RSN("bad-blk-length"); return 0; }
-      q += c;
-      for (u64 i = 0; i < ntx; i++){
-          u64 tl = bsub_txlen(q, end);
-          if (!tl){ RSN("bad-blk-length"); return 0; }
-          txs[i].ptr = q; txs[i].len = tl; q += tl;
+      bmc_cur_t cur;
+      bmc_cur_init(&cur, blk, (size_t)len);
+      uint64_t ntx = 0;
+      if (!bmc_cur_skip(&cur, 80) || !bmc_cur_cs_relaxed(&cur, &ntx) || ntx == 0 || ntx > BSUB_MAX_TX){
+          RSN("bad-blk-length"); return 0;
       }
-      if (q != end){ RSN("bad-blk-length"); return 0; }
+      for (uint64_t i = 0; i < ntx; i++){
+          const u8* tp = cur.p;
+          u64 tl = bsub_txlen(&cur);
+          if (!tl){ RSN("bad-blk-length"); return 0; }
+          txs[i].ptr = tp; txs[i].len = tl;
+      }
+      if (bmc_cur_rem(&cur) != 0){ RSN("bad-blk-length"); return 0; }
       unsigned long long bflags = script_flags_for_block((unsigned long long)(tip_height + 1), hash);
       int segwit_active = (int)((bflags >> BW_SFC_BIT_NULLDUMMY) & 1ULL);
       const char* wreason = "?";

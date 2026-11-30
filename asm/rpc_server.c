@@ -25,7 +25,9 @@ static volatile int g_rest_on = 0;
 #include <signal.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
+#include <poll.h>
 
 /* ---- JSON-RPC error codes (Core src/rpc/protocol.h) ---- */
 #define RPC_INVALID_REQUEST  -32600
@@ -46,12 +48,15 @@ static volatile int g_rest_on = 0;
 /* ---- server state (single instance) ---- */
 static int  g_listen_fd = -1;
 static int  g_esp_fd = -1;
+static int  g_ka_wake[2] = { -1, -1 };
 
 /* DMN-6 (audit 2026-09-03) / H-11: let a forked child drop BOTH the JSON-RPC
- * listener and the Esplora listener. */
+ * listener and the Esplora listener (plus the keep-alive wake pipe). */
 void rpc_server_close_listener_in_child(void){
     if (g_listen_fd >= 0){ close(g_listen_fd); g_listen_fd = -1; }
     if (g_esp_fd >= 0){ close(g_esp_fd); g_esp_fd = -1; }
+    if (g_ka_wake[0] >= 0){ close(g_ka_wake[0]); g_ka_wake[0] = -1; }
+    if (g_ka_wake[1] >= 0){ close(g_ka_wake[1]); g_ka_wake[1] = -1; }
 }
 static volatile int g_run = 0;
 static pthread_t    g_thread;
@@ -105,8 +110,69 @@ static int g_q[RPC_QUEUE_CAP]; static int g_q_head, g_q_tail, g_q_n;
  * g_rd_src[] what each worker is reading from. */
 #define RPC_HDR_DEADLINE_S 15
 static unsigned long long g_q_src[RPC_QUEUE_CAP];
+static int g_q_uses[RPC_QUEUE_CAP];
 static unsigned long long g_rd_src[256];
 static pthread_mutex_t g_rd_src_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* ---- HTTP/1.1 persistent keep-alive parking (v0.4.0) -----------------------
+ * Workers serve FAST-lane keep-alive requests without holding a thread idle:
+ * once a reply is flushed, the socket is parked into g_ka_in[] and server_thread
+ * multiplexes up to RPC_KA_CAP idle keep-alive sockets alongside g_listen_fd
+ * via poll(). When a parked socket becomes readable it is pushed back into g_q. */
+#define RPC_KA_CAP       128
+#define RPC_KA_IDLE_S    5
+#define RPC_KA_MAX_USES  1000
+typedef struct { int fd; unsigned long long src; time_t idle_since; int uses; } rpc_ka_slot;
+static rpc_ka_slot g_ka_in[RPC_KA_CAP];
+static int g_ka_in_n = 0;
+static volatile int g_ka_total = 0;
+static pthread_mutex_t g_ka_lock = PTHREAD_MUTEX_INITIALIZER;
+static int ka_has_room(void){ return g_ka_total < RPC_KA_CAP - 4; }
+static int ka_park(int fd, unsigned long long src, int uses){
+    int ok = 0;
+    pthread_mutex_lock(&g_ka_lock);
+    if (g_run && g_ka_in_n < RPC_KA_CAP && g_ka_total < RPC_KA_CAP){
+        g_ka_in[g_ka_in_n++] = (rpc_ka_slot){ fd, src, time(NULL), uses };
+        g_ka_total++;
+        ok = 1;
+    }
+    pthread_mutex_unlock(&g_ka_lock);
+    if (ok && g_ka_wake[1] >= 0){
+        char b = 1;
+        ssize_t wr = write(g_ka_wake[1], &b, 1);
+        (void)wr;
+    }
+    return ok;
+}
+/* True iff request headers explicitly carry Connection: keep-alive (and not close). */
+static int http_wants_keepalive(const char* hdrs, size_t hdrlen){
+    int saw_ka = 0;
+    for (size_t i = 0; i + 12 < hdrlen; i++){
+        if (hdrs[i] != '\n') continue;
+        const char* p = hdrs + i + 1;
+        size_t rem = hdrlen - (i + 1);
+        if (rem < 11) break;
+        if ((p[0]=='C'||p[0]=='c') && (p[1]=='o'||p[1]=='O') && (p[2]=='n'||p[2]=='N') &&
+            (p[3]=='n'||p[3]=='N') && (p[4]=='e'||p[4]=='E') && (p[5]=='c'||p[5]=='C') &&
+            (p[6]=='t'||p[6]=='T') && (p[7]=='i'||p[7]=='I') && (p[8]=='o'||p[8]=='O') &&
+            (p[9]=='n'||p[9]=='N') && p[10]==':'){
+            const char* v = p + 11;
+            const char* vend = v;
+            while ((size_t)(vend - hdrs) < hdrlen && *vend != '\r' && *vend != '\n') vend++;
+            for (const char* q = v; q < vend; q++){
+                if ((size_t)(vend - q) >= 5 &&
+                    (q[0]=='c'||q[0]=='C') && (q[1]=='l'||q[1]=='L') && (q[2]=='o'||q[2]=='O') &&
+                    (q[3]=='s'||q[3]=='S') && (q[4]=='e'||q[4]=='E')) return 0;
+                if ((size_t)(vend - q) >= 10 &&
+                    (q[0]=='k'||q[0]=='K') && (q[1]=='e'||q[1]=='E') && (q[2]=='e'||q[2]=='E') &&
+                    (q[3]=='p'||q[3]=='P') && q[4]=='-' &&
+                    (q[5]=='a'||q[5]=='A') && (q[6]=='l'||q[6]=='L') && (q[7]=='i'||q[7]=='I') &&
+                    (q[8]=='v'||q[8]=='V') && (q[9]=='e'||q[9]=='E')) saw_ka = 1;
+            }
+        }
+    }
+    return saw_ka;
+}
 static int rpc_per_ip_readers(void){ return g_threads > 1 ? g_threads - 1 : 1; }
 static unsigned long long rpc_src_key(const struct sockaddr_storage* ss){
     const unsigned char* b; size_t n;
@@ -796,47 +862,74 @@ static int ro_put(void* ctx, const char* p, size_t n){
     memcpy(o->buf + o->n, p, n); o->n += n;
     return 0;
 }
+static rj_val* request_reply_parsed(rj_val* req, int* status_out);
 static rj_val* request_reply(const char* body, size_t blen, int* status_out);
 static long g_last_render_arena_bytes = -1;   /* test seam: the arena's size when the last reply was written (-1 = no arena) */
-static void render_request(const char* body, size_t blen, rpc_out* o) {
-    rj_arena_begin();
-    int status = HTTP_OK;
-    rj_val* reply = request_reply(body, blen, &status);
+static __thread char* t_rpc_out_buf = NULL;
+static char* rpc_tls_out_buf(void){
+    if (!t_rpc_out_buf) t_rpc_out_buf = malloc(RPC_OUT_CHUNK);
+    return t_rpc_out_buf;
+}
+static void render_reply_to(rj_val* reply, int status, rpc_out* o, int keep_alive){
     /* RPC-10 (audit 2026-09-03): Core appends a newline to every reply
      * body -- httprpc.cpp's `req->WriteReply(HTTP_OK, reply.write() + "\n")`
      * -- so "Core-bit-exact" was off by one byte. Only when there IS a
      * reply: a v2 notification is a 204 with no body at all, and
      * test_rpc_server's "no body" case asserts the response ends at the
-     * header terminator.
-     *
-     * Safe for every consumer: rj_parse skips leading and trailing
-     * whitespace before its end-of-input check, and every test assertion
-     * on a body is a prefix or substring match. */
+     * header terminator. */
     long bodylen = reply ? rj_measure(reply, 0) + 1 : 0;
-    char hdr[192];
-    int hl = snprintf(hdr, sizeof hdr,
-        "HTTP/1.1 %d %s\r\n"
-        "Content-Type: application/json\r\n"
-        "Content-Length: %ld\r\n"
-        /* RPC-10: the server closes after every reply, but said so nowhere --
-         * an HTTP/1.1 client that keeps the connection alive (http.client,
-         * requests) saw an unexpected EOF on its NEXT request. */
-        "Connection: close\r\n"
-        "\r\n",
-        status, status_text(status), bodylen);
+    char hdr[256];
+    int hl;
+    if (keep_alive){
+        hl = snprintf(hdr, sizeof hdr,
+            "HTTP/1.1 %d %s\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: %ld\r\n"
+            "Connection: keep-alive\r\n"
+            "Keep-Alive: timeout=%d, max=%d\r\n"
+            "\r\n",
+            status, status_text(status), bodylen, RPC_KA_IDLE_S, RPC_KA_MAX_USES);
+    } else {
+        hl = snprintf(hdr, sizeof hdr,
+            "HTTP/1.1 %d %s\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: %ld\r\n"
+            "Connection: close\r\n"
+            "\r\n",
+            status, status_text(status), bodylen);
+    }
     ro_put(o, hdr, (size_t)hl);
     if (reply){ rj_write_to(reply, 0, ro_put, o); ro_put(o, "\n", 1); }
     ro_flush(o);
+}
+static void render_request(const char* body, size_t blen, rpc_out* o) {
+    rj_arena_begin();
+    int status = HTTP_OK;
+    rj_val* reply = request_reply(body, blen, &status);
+    render_reply_to(reply, status, o, 0);
     g_last_render_arena_bytes = rj_arena_bytes();
     rj_arena_end();
 }
-/* Answer one request on cfd and close it. Called with NO lock held, so a
- * slow reader costs only its own connection. */
+/* Answer one request on cfd. If keep_alive is 0, closes cfd.
+ * Returns 1 if write succeeded, 0 on write failure / OOM. */
+static int respond_ka(int cfd, const char* body, size_t blen, int keep_alive) {
+    char* obuf = rpc_tls_out_buf();
+    int ok = 0;
+    if (obuf){
+        rj_arena_begin();
+        int status = HTTP_OK;
+        rj_val* reply = request_reply(body, blen, &status);
+        rpc_out o = { .fd = cfd, .buf = obuf };
+        render_reply_to(reply, status, &o, keep_alive);
+        ok = !o.failed;
+        g_last_render_arena_bytes = rj_arena_bytes();
+        rj_arena_end();
+    }
+    if (!keep_alive || !ok) close(cfd);
+    return ok;
+}
 static void respond(int cfd, const char* body, size_t blen) {
-    rpc_out o = { .fd = cfd, .buf = malloc(RPC_OUT_CHUNK) };
-    if (o.buf) render_request(body, blen, &o);   /* out of memory: drop it */
-    free(o.buf);
-    close(cfd);
+    (void)respond_ka(cfd, body, blen, 0);
 }
 /* test seam: render one body in this process and report the arena's size */
 long rpc_render_probe(const char* body, unsigned long blen, char** out, unsigned long* outlen){
@@ -847,8 +940,7 @@ long rpc_render_probe(const char* body, unsigned long blen, char** out, unsigned
     if (outlen) *outlen = o.mlen;
     return g_last_render_arena_bytes;
 }
-static rj_val* request_reply(const char* body, size_t blen, int* status_out) {
-    rj_val* req = rj_parse(body, blen);
+static rj_val* request_reply_parsed(rj_val* req, int* status_out) {
     int status = HTTP_OK;
     int is_v2_notification = 0;
     rj_val* reply = NULL;
@@ -861,28 +953,6 @@ static rj_val* request_reply(const char* body, size_t blen, int* status_out) {
         reply = exec_one(req, &status, &is_v2_notification);
         rj_free(req); req = NULL;
     } else if (req->typ == RJ_ARR) {
-        /* RPC-6: a top-level array is a BATCH.
-         *
-         * This branch used to not exist: every array fell into the
-         * "not an object" case below and was answered -32700 "Top-level
-         * object parse error" at HTTP 500, with a comment attributing that
-         * to Core. Core does the opposite -- httprpc.cpp dispatches
-         * `valRequest.isArray()` to a batch loop and reserves the top-level
-         * parse error for a top level that is neither object nor array.
-         * Real tooling batches (electrs, python-bitcoinrpc's `batch_`), and
-         * a 500 there reads as a broken node.
-         *
-         * Core's three tail rules, all reproduced below:
-         *   - notifications (V2, no id) are EXECUTED but omitted from the
-         *     reply array;
-         *   - an all-notification batch (nothing left to say) is HTTP 204
-         *     with no body;
-         *   - but an EMPTY request array answers `[]` at HTTP 200, not 204.
-         *     Core takes that divergence from the JSON-RPC 2.0 spec on
-         *     purpose, for back-compat with clients predating the spec, and
-         *     says so in a comment. Hence the `req->nitems > 0` guard --
-         *     without it an empty batch would 204 and the parity would be
-         *     lost on exactly the case Core went out of its way to keep. */
         rj_val* arr = rj_arr();
         for (size_t i = 0; i < req->nitems; i++) {
             int st = HTTP_OK, notif = 0;
@@ -900,21 +970,17 @@ static rj_val* request_reply(const char* body, size_t blen, int* status_out) {
         }
         rj_free(req); req = NULL;
     } else {
-        /* parseable, but neither an object nor an array (a string, a number,
-         * a bare true/null): Core throws RPC_PARSE_ERROR "Top-level object
-         * parse error" -> HTTP 500 */
         reply = build_reply(NULL, 1, RPC_PARSE_ERROR, "Top-level object parse error", /*v2*/0, NULL, 1);
         status = HTTP_INTERNAL_SERVER_ERROR;
         rj_free(req); req = NULL;
     }
 
     if (is_v2_notification && reply) { rj_free(reply); reply = NULL; status = HTTP_NO_CONTENT; }
-    /* (A body is sized to the value, however large: getblock/getrawtransaction
-     * on a real block is many MB. A fixed buffer + rj_write's returned length
-     * used as the write() size was an out-of-bounds read that leaked process
-     * memory to the client.) */
     *status_out = status;
     return reply;
+}
+static rj_val* request_reply(const char* body, size_t blen, int* status_out) {
+    return request_reply_parsed(rj_parse(body, blen), status_out);
 }
 
 /* Serve one connection: read the full request, authenticate, dispatch.
@@ -1028,12 +1094,11 @@ static int rpc_method_class_p(const char* m, const rj_val* params){
  * FAST: a single object, or a non-empty batch of them. Anything else --
  * including an unparseable body, which renders an error -- goes to the
  * execution pool, so no intake thread ever waits on the execution lock. */
-static int rpc_body_is_fast(const char* body, size_t blen){
-    rj_val* req = rj_parse(body, blen);
+static int rpc_req_is_fast(const rj_val* req){
     if (!req) return 0;
     int yes = 0;
     if (req->typ == RJ_OBJ){
-        rj_val* m = rj_obj_get(req, "method");
+        rj_val* m = rj_obj_get((rj_val*)req, "method");
         yes = m && m->typ == RJ_STR && m->str && rpc_method_class(m->str) == RPC_CLASS_FAST;
     } else if (req->typ == RJ_ARR && req->nitems > 0){
         yes = 1;
@@ -1043,6 +1108,12 @@ static int rpc_body_is_fast(const char* body, size_t blen){
             yes = m && m->typ == RJ_STR && m->str && rpc_method_class(m->str) == RPC_CLASS_FAST;
         }
     }
+    return yes;
+}
+static int rpc_body_is_fast(const char* body, size_t blen){
+    rj_val* req = rj_parse(body, blen);
+    if (!req) return 0;
+    int yes = rpc_req_is_fast(req);
     rj_free(req);
     return yes;
 }
@@ -1414,15 +1485,15 @@ static int lp_extract_prev(const char* body, size_t blen, unsigned char out[32])
  * however many slow ones are queued. Each job owns its request buffer and the
  * client socket, and is rendered (exec_one takes each entry's lock) and
  * written here. */
-typedef struct { int cfd; char* buf; size_t body_off, blen; } xjob_t;
+typedef struct { int cfd; char* buf; size_t body_off, blen; unsigned long long src; int uses; int want_ka; } xjob_t;
 static xjob_t g_xq[RPC_QUEUE_CAP]; static int g_xq_head, g_xq_tail, g_xq_n;
 static pthread_mutex_t g_xq_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_xq_cond = PTHREAD_COND_INITIALIZER;
 static pthread_t g_xworkers[256]; static int g_n_xworkers;
-static int xq_push(int cfd, char* buf, size_t body_off, size_t blen){
+static int xq_push(int cfd, char* buf, size_t body_off, size_t blen, unsigned long long src, int uses, int want_ka){
     pthread_mutex_lock(&g_xq_lock);
     if (!g_run || g_xq_n >= g_workqueue || g_xq_n >= RPC_QUEUE_CAP){ pthread_mutex_unlock(&g_xq_lock); return 0; }
-    g_xq[g_xq_tail] = (xjob_t){ cfd, buf, body_off, blen };
+    g_xq[g_xq_tail] = (xjob_t){ cfd, buf, body_off, blen, src, uses, want_ka };
     g_xq_tail = (g_xq_tail + 1) % RPC_QUEUE_CAP; g_xq_n++;
     pthread_cond_signal(&g_xq_cond);
     pthread_mutex_unlock(&g_xq_lock);
@@ -1436,165 +1507,224 @@ static void* exec_thread(void* arg){
         if (!g_run){ pthread_mutex_unlock(&g_xq_lock); return NULL; }   /* stop: queued jobs are closed by rpc_server_stop */
         xjob_t j = g_xq[g_xq_head]; g_xq_head = (g_xq_head + 1) % RPC_QUEUE_CAP; g_xq_n--;
         pthread_mutex_unlock(&g_xq_lock);
-        respond(j.cfd, j.buf + j.body_off, j.blen);   /* socket write, no lock held */
+        int do_ka = j.want_ka && g_run && (j.uses + 1 < RPC_KA_MAX_USES) && ka_has_room();
+        int ok = respond_ka(j.cfd, j.buf + j.body_off, j.blen, do_ka);   /* socket write, no lock held */
         free(j.buf);
+        if (do_ka && ok){
+            if (!ka_park(j.cfd, j.src, j.uses + 1)) close(j.cfd);
+        }
     }
 }
 
-static void service_conn(int cfd) {
-    { struct timeval tv = { g_timeout_s, 0 };            /* -rpcservertimeout */
-      setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-      setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv); }
-    /* RPC-4: the whole request must arrive within this budget, however much
-     * activity keeps the per-read timeout alive. */
-    struct timespec t_start; clock_gettime(CLOCK_MONOTONIC, &t_start);
-    size_t cap = 262144;
-    char* buf = malloc(cap);
-    if (!buf) { close(cfd); return; }
-    size_t got = 0, scanned = 0;
-    const char* hdrend = NULL;
-    while (1) {
-        if (got + 1 >= cap) {
-            if (cap >= RPC_REQ_MAX) { free(buf); close(cfd); return; }
-            size_t ncap = cap * 2; if (ncap > RPC_REQ_MAX) ncap = RPC_REQ_MAX;
-            size_t hoff = hdrend ? (size_t)(hdrend - buf) : 0;
-            char* nb = realloc(buf, ncap);
-            if (!nb) { free(buf); close(cfd); return; }
-            if (hdrend) hdrend = nb + hoff;   /* pointer survives realloc */
-            buf = nb; cap = ncap;
+#define RPC_TLS_REQ_CAP 65536
+static __thread char* t_rpc_req_buf = NULL;
+static char* rpc_tls_req_buf(void){
+    if (!t_rpc_req_buf) t_rpc_req_buf = malloc(RPC_TLS_REQ_CAP);
+    return t_rpc_req_buf;
+}
+
+static void service_conn(int cfd, unsigned long long src, int uses) {
+    if (uses == 0){
+        int one = 1;
+        setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        struct timeval tv = { g_timeout_s, 0 };            /* -rpcservertimeout */
+        setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    }
+    int burst = 0;
+    for (;;){
+        /* RPC-4: the whole request must arrive within this budget, however much
+         * activity keeps the per-read timeout alive. */
+        struct timespec t_start; clock_gettime(CLOCK_MONOTONIC, &t_start);
+        char* buf = rpc_tls_req_buf();
+        int is_heap = 0;
+        size_t cap = RPC_TLS_REQ_CAP;
+        if (!buf) {
+            cap = 262144;
+            buf = malloc(cap);
+            if (!buf) { close(cfd); return; }
+            is_heap = 1;
         }
-        /* RPC-4: enforce the total budget, and never block past it. The
-         * per-read timeout is shrunk to whatever remains, so a read that
-         * begins just under the deadline cannot overshoot it by another
-         * g_timeout_s seconds. */
-        if (g_req_deadline_s > 0){
-            struct timespec now_ts; clock_gettime(CLOCK_MONOTONIC, &now_ts);
-            long elapsed = (long)(now_ts.tv_sec - t_start.tv_sec);
-            long budget = g_req_deadline_s;
-            if (!hdrend && budget > RPC_HDR_DEADLINE_S) budget = RPC_HDR_DEADLINE_S;   /* RPC-24 */
-            long left = budget - elapsed;
-            if (left <= 0){
-                const char* e = "HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\n\r\n";
-                (void)write_all(cfd, e, strlen(e));
-                free(buf); close(cfd); return;
+        size_t got = 0, scanned = 0;
+        const char* hdrend = NULL;
+        long parsed_cl = -1;
+        while (1) {
+            if (got + 1 >= cap) {
+                if (cap >= RPC_REQ_MAX) { if (is_heap) free(buf); close(cfd); return; }
+                size_t ncap = cap * 2; if (ncap > RPC_REQ_MAX) ncap = RPC_REQ_MAX;
+                size_t hoff = hdrend ? (size_t)(hdrend - buf) : 0;
+                char* nb;
+                if (is_heap) nb = realloc(buf, ncap);
+                else {
+                    nb = malloc(ncap);
+                    if (nb && got) memcpy(nb, buf, got);
+                }
+                if (!nb) { if (is_heap) free(buf); close(cfd); return; }
+                if (hdrend) hdrend = nb + hoff;   /* pointer survives realloc */
+                buf = nb; cap = ncap; is_heap = 1;
             }
-            if (left < g_timeout_s){
-                struct timeval tv = { left, 0 };
-                setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+            /* RPC-4: enforce the total budget, and never block past it. */
+            if (g_req_deadline_s > 0){
+                struct timespec now_ts; clock_gettime(CLOCK_MONOTONIC, &now_ts);
+                long elapsed = (long)(now_ts.tv_sec - t_start.tv_sec);
+                long budget = g_req_deadline_s;
+                if (!hdrend && budget > RPC_HDR_DEADLINE_S) budget = RPC_HDR_DEADLINE_S;   /* RPC-24 */
+                long left = budget - elapsed;
+                if (left <= 0){
+                    const char* e = "HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\n\r\n";
+                    (void)write_all(cfd, e, strlen(e));
+                    if (is_heap) free(buf); close(cfd); return;
+                }
+                if (left < g_timeout_s){
+                    struct timeval tv = { left, 0 };
+                    setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+                }
+            }
+            ssize_t n = read(cfd, buf + got, cap - 1 - got);
+            if (n <= 0) break;
+            got += (size_t)n;
+            /* stop once headers + full Content-Length body are present */
+            if (!hdrend) {
+                size_t start = scanned > 3 ? scanned - 3 : 0;
+                for (size_t i = start; i + 3 < got; i++)
+                    if (buf[i]=='\r' && buf[i+1]=='\n' && buf[i+2]=='\r' && buf[i+3]=='\n') { hdrend = buf + i; break; }
+                scanned = got;
+            }
+            if (hdrend) {
+                size_t hdrlen = (size_t)(hdrend - buf);
+                long nv = -1;
+                int clr = parse_content_length(buf, hdrlen, RPC_REQ_MAX, &nv);
+                if (clr < 0) {
+                    const char* e = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+                    (void)write_all(cfd, e, strlen(e));
+                    if (is_heap) free(buf); close(cfd); return;
+                }
+                if (clr == 1 && (long)(got - (hdrlen + 4)) >= nv) { parsed_cl = nv; break; }
+                if (clr == 0) { parsed_cl = 0; break; }
             }
         }
-        ssize_t n = read(cfd, buf + got, cap - 1 - got);
-        if (n <= 0) break;
-        got += (size_t)n;
-        /* stop once headers + full Content-Length body are present */
-        if (!hdrend) {
-            size_t start = scanned > 3 ? scanned - 3 : 0;
-            for (size_t i = start; i + 3 < got; i++)
-                if (buf[i]=='\r' && buf[i+1]=='\n' && buf[i+2]=='\r' && buf[i+3]=='\n') { hdrend = buf + i; break; }
-            scanned = got;
+        if (got == 0) { if (is_heap) free(buf); close(cfd); return; }
+        buf[got] = 0;
+
+        /* parse HTTP request line + headers */
+        const char *m, *path, *body; size_t mlen, plen, blen;
+        if (!http_request_parse(buf, (size_t)got, &m, &mlen, &path, &plen, &body, &blen)) {
+            const char* e = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+            (void)write_all(cfd, e, strlen(e)); if (is_heap) free(buf); close(cfd); return;
         }
+        /* Core's REST interface (rest=1) */
+        if (g_rest_on && rest_is_path(path, plen)){
+            char* rout = 0; size_t routlen = 0; int rstatus = 500; const char* rctype = "text/plain";
+            rpc_exec_set_context("rest", m, mlen, path, plen);
+            rest_handle(m, mlen, path, plen, body, blen, g_wallet, &rout, &routlen, &rstatus, &rctype);
+            rpc_exec_set_context(NULL, NULL, 0, NULL, 0);
+            char rh[256]; int rl = snprintf(rh, sizeof rh, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", rstatus, status_text(rstatus), rctype, routlen);
+            (void)write_all(cfd, rh, (size_t)rl); if (rout && routlen) (void)write_all(cfd, rout, routlen);
+            free(rout); if (is_heap) free(buf); close(cfd); return;
+        }
+        /* only POST (Core exact text + 405) */
+        if (mlen != 4 || memcmp(m, "POST", 4) != 0) {
+            const char* txt = "JSONRPC server handles only POST requests";
+            char resp[256];
+            int rl = snprintf(resp, sizeof resp,
+                "HTTP/1.1 405 Method Not Allowed\r\n"
+                "Content-Type: text/plain\r\n"
+                "Content-Length: %zu\r\n\r\n%s", strlen(txt), txt);
+            (void)write_all(cfd, resp, (size_t)rl); if (is_heap) free(buf); close(cfd); return;
+        }
+
+        /* auth (Core: 401 + WWW-Authenticate when missing/incorrect). */
+        int authorized = 0;
+        size_t hdrlen = hdrend ? (size_t)(hdrend - buf) : 0;
         if (hdrend) {
-            size_t hdrlen = (size_t)(hdrend - buf);
-            long nv = -1;
-            int clr = parse_content_length(buf, hdrlen, RPC_REQ_MAX, &nv);
-            if (clr < 0) {
-                const char* e = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
-                (void)write_all(cfd, e, strlen(e));
-                free(buf); close(cfd); return;
-            }
-            if (clr == 1 && (long)(got - (hdrlen + 4)) >= nv) break;
-            if (clr == 0) break;
+            authorized = auth_ok(buf, hdrlen, g_user ? g_user : "", g_pass ? g_pass : "");
         }
-    }
-    if (got == 0) { free(buf); close(cfd); return; }
-    buf[got] = 0;
+        if (!authorized) {
+            char resp[256];
+            int rl = snprintf(resp, sizeof resp,
+                "HTTP/1.1 401 Unauthorized\r\n"
+                "WWW-Authenticate: %s\r\n"
+                "Content-Length: 0\r\n\r\n", WWW_AUTH_HEADER);
+            (void)write_all(cfd, resp, (size_t)rl); if (is_heap) free(buf); close(cfd); return;
+        }
 
-    /* parse HTTP request line + headers */
-    const char *m, *path, *body; size_t mlen, plen, blen;
-    if (!http_request_parse(buf, (size_t)got, &m, &mlen, &path, &plen, &body, &blen)) {
-        const char* e = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
-        (void)write_all(cfd, e, strlen(e)); free(buf); close(cfd); return;
-    }
-    /* Core's REST interface (rest=1): the /rest/ routes on this listener,
-     * any method, no authentication -- exactly as Core serves them. The
-     * rpcallowip check already happened at accept. */
-    if (g_rest_on && rest_is_path(path, plen)){
-        char* rout = 0; size_t routlen = 0; int rstatus = 500; const char* rctype = "text/plain";
-        rpc_exec_set_context("rest", m, mlen, path, plen);          /* names the route in an exec-lock line */
-        rest_handle(m, mlen, path, plen, body, blen, g_wallet, &rout, &routlen, &rstatus, &rctype);
-        rpc_exec_set_context(NULL, NULL, 0, NULL, 0);   /* the route is over; this thread reads JSON-RPC next */
-        char rh[256]; int rl = snprintf(rh, sizeof rh, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", rstatus, status_text(rstatus), rctype, routlen);
-        (void)write_all(cfd, rh, (size_t)rl); if (rout && routlen) (void)write_all(cfd, rout, routlen);
-        free(rout); free(buf); close(cfd); return;
-    }
-    /* only POST (Core exact text + 405) */
-    if (mlen != 4 || memcmp(m, "POST", 4) != 0) {
-        const char* txt = "JSONRPC server handles only POST requests";
-        char resp[256];
-        int rl = snprintf(resp, sizeof resp,
-            "HTTP/1.1 405 Method Not Allowed\r\n"
-            "Content-Type: text/plain\r\n"
-            "Content-Length: %zu\r\n\r\n%s", strlen(txt), txt);
-        (void)write_all(cfd, resp, (size_t)rl); free(buf); close(cfd); return;
-    }
+        { char user[64]; snprintf(user, sizeof user, "%s", g_last_auth_user);
+          if (wl_forbidden(user, body, blen)){
+              const char* e = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+              (void)write_all(cfd, e, strlen(e)); if (is_heap) free(buf); close(cfd); return;
+          } }
 
-    /* auth (Core: 401 + WWW-Authenticate when missing/incorrect).
-     * hdrend was already located during the read loop above. */
-    int authorized = 0;
-    if (hdrend) {
-        size_t hdrlen = (size_t)(hdrend - buf);
-        authorized = auth_ok(buf, hdrlen, g_user ? g_user : "", g_pass ? g_pass : "");
-    }
-    if (!authorized) {
-        char resp[256];
-        int rl = snprintf(resp, sizeof resp,
-            "HTTP/1.1 401 Unauthorized\r\n"
-            "WWW-Authenticate: %s\r\n"
-            "Content-Length: 0\r\n\r\n", WWW_AUTH_HEADER);
-        (void)write_all(cfd, resp, (size_t)rl); free(buf); close(cfd); return;
-    }
-
-    { char user[64]; snprintf(user, sizeof user, "%s", g_last_auth_user);
-      if (wl_forbidden(user, body, blen)){
-          const char* e = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
-          (void)write_all(cfd, e, strlen(e)); free(buf); close(cfd); return;
-      } }
-    /* longpoll: a getblocktemplate carrying a longpollid waits OFF-THREAD
-     * (see the block comment above lp_serve) */
-    { int is_lp = 0;
-      for (size_t i = 0; !is_lp && i + 12 <= blen; i++)
-          if (!memcmp(body + i, "\"longpollid\"", 12)) is_lp = 1;
-      if (is_lp){
-          /* RPC-5: the METHOD decides, read with the parser. The substring
-           * scan above is only a cheap pre-filter to avoid parsing every
-           * request twice; a body without a longpollid cannot be a longpoll
-           * whatever its method says. */
-          int has_gbt = lp_is_gbt(body, blen);
-          if (has_gbt && !lp_waiters_take()) has_gbt = 0;   /* RPC-5: at the cap */
-          if (has_gbt){
-              lp_req_t* r = malloc(sizeof *r);
-              if (r){
-                  r->cfd = cfd; r->buf = buf; r->body_off = (size_t)(body - buf); r->blen = blen;
-                  r->have_prev = lp_extract_prev(body, blen, r->prev);
-                  if (lp_submit(r) == 0) return;      /* the pool owns r, buf and cfd now */
-                  free(r);                           /* fall through: serial */
+        /* longpoll: a getblocktemplate carrying a longpollid waits OFF-THREAD */
+        { int is_lp = 0;
+          for (size_t i = 0; !is_lp && i + 12 <= blen; i++)
+              if (!memcmp(body + i, "\"longpollid\"", 12)) is_lp = 1;
+          if (is_lp){
+              int has_gbt = lp_is_gbt(body, blen);
+              if (has_gbt && !lp_waiters_take()) has_gbt = 0;   /* RPC-5: at the cap */
+              if (has_gbt){
+                  char* hbuf = is_heap ? buf : malloc(got + 1);
+                  if (hbuf){
+                      if (!is_heap) memcpy(hbuf, buf, got + 1);
+                      lp_req_t* r = malloc(sizeof *r);
+                      if (r){
+                          r->cfd = cfd; r->buf = hbuf; r->body_off = (size_t)(body - buf); r->blen = blen;
+                          r->have_prev = lp_extract_prev(body, blen, r->prev);
+                          if (lp_submit(r) == 0) return;      /* the pool owns r, hbuf and cfd now */
+                          free(r);
+                      }
+                      if (!is_heap) free(hbuf);
+                  }
+                  lp_waiters_release();
               }
-              lp_waiters_release();                  /* RPC-5: spawn failed */
-          }
-      } }
-    /* FAST requests are answered here, on the intake thread, without the
-     * execution lock. Everything else goes to the execution pool, so an
-     * intake thread never waits on that lock: before 2026-09-19 a handful of
-     * slow calls parked every -rpcthreads worker on it and the next uptime
-     * sat in the accept queue (run 27: 44 s). */
-    if (rpc_body_is_fast(body, blen)){
-        respond(cfd, body, blen);
-        free(buf);
+          } }
+
+        /* Single-parse FAST-lane dispatch: parse once inside the reply arena,
+         * avoiding both the double rj_parse() and per-request malloc/free. */
+        int want_ka = hdrend && parsed_cl >= 0 &&
+                      got == hdrlen + 4 + (size_t)parsed_cl &&
+                      http_wants_keepalive(buf, hdrlen);
+        rj_arena_begin();
+        rj_val* req = rj_parse(body, blen);
+        if (req && rpc_req_is_fast(req)){
+            int do_ka = want_ka && g_run && (uses + 1 < RPC_KA_MAX_USES) && ka_has_room();
+            int status = HTTP_OK;
+            rj_val* reply = request_reply_parsed(req, &status);
+            char* obuf = rpc_tls_out_buf();
+            int failed = 1;
+            if (obuf){
+                rpc_out o = { .fd = cfd, .buf = obuf };
+                render_reply_to(reply, status, &o, do_ka);
+                failed = o.failed;
+            }
+            g_last_render_arena_bytes = rj_arena_bytes();
+            rj_arena_end();
+            if (is_heap) free(buf);
+            if (do_ka && !failed){
+                uses++;
+                burst++;
+                if (burst < 8 && g_q_n == 0){
+                    struct pollfd pf = { cfd, POLLIN, 0 };
+                    if (poll(&pf, 1, 0) > 0 && (pf.revents & POLLIN)) continue;
+                }
+                if (ka_park(cfd, src, uses)) return;
+            }
+            close(cfd);
+            return;
+        }
+        rj_arena_end();
+
+        /* Slow / write-locked / non-fast request: hand off heap-owned copy to exec pool */
+        char* hbuf = is_heap ? buf : malloc(got + 1);
+        if (!hbuf){
+            const char* e = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 25\r\n\r\nWork queue depth exceeded";
+            (void)write_all(cfd, e, strlen(e)); close(cfd); return;
+        }
+        if (!is_heap) memcpy(hbuf, buf, got + 1);
+        if (!xq_push(cfd, hbuf, (size_t)(body - buf), blen, src, uses, want_ka)){
+            const char* e = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 25\r\n\r\nWork queue depth exceeded";
+            (void)write_all(cfd, e, strlen(e)); close(cfd); free(hbuf);
+        }
         return;
-    }
-    if (!xq_push(cfd, buf, (size_t)(body - buf), blen)){
-        const char* e = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 25\r\n\r\nWork queue depth exceeded";
-        (void)write_all(cfd, e, strlen(e)); close(cfd); free(buf);
     }
 }
 
@@ -1783,66 +1913,113 @@ int rpc_esplora_start(const char* bind_addr, int port, char* errmsg, size_t errc
     if (esplora_start_refresher(g_wallet) != 0) fprintf(stderr, "[rpc] esplora: the mempool refresher thread did not start; views refresh inline\n");
     return 0;
 }
+static void q_enqueue_or_503(int c, unsigned long long src, int uses){
+    pthread_mutex_lock(&g_q_lock);
+    if (g_q_n >= g_workqueue || g_q_n >= RPC_QUEUE_CAP){
+        pthread_mutex_unlock(&g_q_lock);
+        const char* e = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 25\r\n\r\nWork queue depth exceeded";
+        (void)write_all(c, e, strlen(e)); close(c);
+        return;
+    }
+    g_q[g_q_tail] = c; g_q_src[g_q_tail] = src; g_q_uses[g_q_tail] = uses;
+    g_q_tail = (g_q_tail + 1) % RPC_QUEUE_CAP; g_q_n++;
+    pthread_cond_signal(&g_q_cond);
+    pthread_mutex_unlock(&g_q_lock);
+}
 static void* server_thread(void* arg) {
     (void)arg;
+    rpc_ka_slot ka[RPC_KA_CAP];
+    int n_ka = 0;
+    struct pollfd pfds[2 + RPC_KA_CAP];
     while (g_run) {
-        /* RPC-18: sockaddr_storage, so an IPv6 peer's address is not
-         * truncated into a sockaddr_in and then formatted as nonsense. */
-        struct sockaddr_storage cli; socklen_t cl = sizeof cli;
-        int c = accept(g_listen_fd, (struct sockaddr*)&cli, &cl);
-        if (c < 0) {
-            /* RPC-1: `continue` with no pause spun a core whenever accept
-             * kept failing -- and the failure that matters is EMFILE/ENFILE,
-             * where the condition persists until a descriptor is released, so
-             * the spin is unbounded. Back off briefly on the
-             * out-of-descriptors cases (and log once, since a silently
-             * degraded RPC listener is how this stays unnoticed); other
-             * errors are transient per-connection and retry immediately. */
-            if (errno == EMFILE || errno == ENFILE) {
-                static int said = 0;
-                if (!said++)
-                    fprintf(stderr, "[rpc] accept: out of file descriptors (%s) -- "
-                                    "backing off; the RPC listener is degraded\n",
-                            strerror(errno));
-                struct timespec ts = { 0, 50 * 1000 * 1000 };   /* 50 ms */
-                nanosleep(&ts, NULL);
+        if (g_ka_in_n > 0){
+            pthread_mutex_lock(&g_ka_lock);
+            for (int i = 0; i < g_ka_in_n; i++){
+                if (n_ka < RPC_KA_CAP) ka[n_ka++] = g_ka_in[i];
+                else { close(g_ka_in[i].fd); g_ka_total--; }
             }
+            g_ka_in_n = 0;
+            pthread_mutex_unlock(&g_ka_lock);
+        }
+        int nfds = 0;
+        int lidx = -1, widx = -1, kbase = 0;
+        if (g_listen_fd >= 0){ lidx = nfds; pfds[nfds++] = (struct pollfd){ g_listen_fd, POLLIN, 0 }; }
+        if (g_ka_wake[0] >= 0){ widx = nfds; pfds[nfds++] = (struct pollfd){ g_ka_wake[0], POLLIN, 0 }; }
+        kbase = nfds;
+        for (int i = 0; i < n_ka; i++) pfds[nfds++] = (struct pollfd){ ka[i].fd, POLLIN, 0 };
+
+        int pr = poll(pfds, (nfds_t)nfds, n_ka > 0 ? 1000 : 250);
+        if (!g_run) break;
+        if (pr < 0){
+            if (errno == EINTR) continue;
+            struct timespec ts = { 0, 10 * 1000 * 1000 };
+            nanosleep(&ts, NULL);
             continue;
         }
-        /* Core InitHTTPAllowList: the ACL is checked on every connection, not
-         * inferred from the bind address. A node bound to 0.0.0.0 with a
-         * narrow allow list must still refuse everyone else. */
-        if (g_allows){
-            char ip[64] = {0};
-            /* RPC-18: format from the family the peer actually arrived on.
-             * The listener is never dual-stack (IPV6_V6ONLY is forced), so
-             * this is always the honest form for that socket -- no v4-mapped
-             * ::ffff:127.0.0.1 that an IPv4 ACL rule would then fail to
-             * match. */
-            if (cli.ss_family == AF_INET6)
-                inet_ntop(AF_INET6, &((struct sockaddr_in6*)&cli)->sin6_addr, ip, sizeof ip);
-            else
-                inet_ntop(AF_INET, &((struct sockaddr_in*)&cli)->sin_addr, ip, sizeof ip);
-            if (!g_allows(ip)){
-                fprintf(stderr, "[rpc] refused connection from %s "
-                                "(not in -rpcallowip)\n", ip);
-                close(c);
-                continue;
+        if (widx >= 0 && (pfds[widx].revents & POLLIN)){
+            char sink[64];
+            while (read(g_ka_wake[0], sink, sizeof sink) > 0) {}
+        }
+        if (lidx >= 0 && (pfds[lidx].revents & POLLIN)){
+            struct sockaddr_storage cli; socklen_t cl = sizeof cli;
+            int c = accept(g_listen_fd, (struct sockaddr*)&cli, &cl);
+            if (c < 0) {
+                if (errno == EMFILE || errno == ENFILE) {
+                    static int said = 0;
+                    if (!said++)
+                        fprintf(stderr, "[rpc] accept: out of file descriptors (%s) -- "
+                                        "backing off; the RPC listener is degraded\n",
+                                strerror(errno));
+                    struct timespec ts = { 0, 50 * 1000 * 1000 };
+                    nanosleep(&ts, NULL);
+                }
+            } else {
+                int allowed = 1;
+                if (g_allows){
+                    char ip[64] = {0};
+                    if (cli.ss_family == AF_INET6)
+                        inet_ntop(AF_INET6, &((struct sockaddr_in6*)&cli)->sin6_addr, ip, sizeof ip);
+                    else
+                        inet_ntop(AF_INET, &((struct sockaddr_in*)&cli)->sin_addr, ip, sizeof ip);
+                    if (!g_allows(ip)){
+                        fprintf(stderr, "[rpc] refused connection from %s "
+                                        "(not in -rpcallowip)\n", ip);
+                        close(c);
+                        allowed = 0;
+                    }
+                }
+                if (allowed) q_enqueue_or_503(c, rpc_src_key(&cli), 0);
             }
         }
-        /* -rpcworkqueue: hand the connection to the pool; past the queue
-         * depth Core answers 503 "Work queue depth exceeded" */
-        pthread_mutex_lock(&g_q_lock);
-        if (g_q_n >= g_workqueue || g_q_n >= RPC_QUEUE_CAP){
-            pthread_mutex_unlock(&g_q_lock);
-            const char* e = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 25\r\n\r\nWork queue depth exceeded";
-            (void)write_all(c, e, strlen(e)); close(c);
-            continue;
+        time_t now = time(NULL);
+        int keep = 0;
+        int removed = 0;
+        for (int i = 0; i < n_ka; i++){
+            short ev = pfds[kbase + i].revents;
+            if (ev & POLLIN){
+                q_enqueue_or_503(ka[i].fd, ka[i].src, ka[i].uses);
+                removed++;
+            } else if ((ev & (POLLHUP | POLLERR | POLLNVAL)) || (now - ka[i].idle_since >= RPC_KA_IDLE_S)){
+                close(ka[i].fd);
+                removed++;
+            } else {
+                ka[keep++] = ka[i];
+            }
         }
-        g_q[g_q_tail] = c; g_q_src[g_q_tail] = rpc_src_key(&cli); g_q_tail = (g_q_tail + 1) % RPC_QUEUE_CAP; g_q_n++;
-        pthread_cond_signal(&g_q_cond);
-        pthread_mutex_unlock(&g_q_lock);
+        if (removed > 0){
+            n_ka = keep;
+            pthread_mutex_lock(&g_ka_lock);
+            g_ka_total -= removed;
+            if (g_ka_total < 0) g_ka_total = 0;
+            pthread_mutex_unlock(&g_ka_lock);
+        }
     }
+    for (int i = 0; i < n_ka; i++) close(ka[i].fd);
+    pthread_mutex_lock(&g_ka_lock);
+    for (int i = 0; i < g_ka_in_n; i++) close(g_ka_in[i].fd);
+    g_ka_in_n = 0;
+    g_ka_total = 0;
+    pthread_mutex_unlock(&g_ka_lock);
     return NULL;
 }
 static void* worker_thread(void* arg){
@@ -1851,7 +2028,8 @@ static void* worker_thread(void* arg){
         pthread_mutex_lock(&g_q_lock);
         while (g_q_n == 0 && g_run) pthread_cond_wait(&g_q_cond, &g_q_lock);
         if (g_q_n == 0 && !g_run){ pthread_mutex_unlock(&g_q_lock); return NULL; }
-        int c = g_q[g_q_head]; unsigned long long src = g_q_src[g_q_head]; g_q_head = (g_q_head + 1) % RPC_QUEUE_CAP; g_q_n--;
+        int c = g_q[g_q_head]; unsigned long long src = g_q_src[g_q_head]; int uses = g_q_uses[g_q_head];
+        g_q_head = (g_q_head + 1) % RPC_QUEUE_CAP; g_q_n--;
         pthread_mutex_unlock(&g_q_lock);
         if (src){                                       /* RPC-24: one source, at most g_threads - 1 readers */
             int busy = 0;
@@ -1866,7 +2044,7 @@ static void* worker_thread(void* arg){
                 continue;
             }
         }
-        service_conn(c);
+        service_conn(c, src, uses);
         if (src){ pthread_mutex_lock(&g_rd_src_mu); g_rd_src[me] = 0; pthread_mutex_unlock(&g_rd_src_mu); }
     }
 }
@@ -1949,10 +2127,19 @@ int rpc_server_start(const rpc_server_cfg* cfg, int* actual_port,
         close(g_listen_fd); g_listen_fd = -1;
         return -1;
     }
-    if (listen(g_listen_fd, 16) < 0) {
+    if (listen(g_listen_fd, 128) < 0) {
         if (errmsg && errcap) snprintf(errmsg, errcap, "listen() failed: %s", strerror(errno));
         close(g_listen_fd); g_listen_fd = -1;
         return -1;
+    }
+    if (pipe(g_ka_wake) == 0){
+        for (int k = 0; k < 2; k++){
+            fcntl(g_ka_wake[k], F_SETFD, FD_CLOEXEC);
+            int fl = fcntl(g_ka_wake[k], F_GETFL, 0);
+            if (fl >= 0) fcntl(g_ka_wake[k], F_SETFL, fl | O_NONBLOCK);
+        }
+    } else {
+        g_ka_wake[0] = g_ka_wake[1] = -1;
     }
     { socklen_t al = sizeof ss;
       if (getsockname(g_listen_fd, (struct sockaddr*)&ss, &al) == 0 && actual_port)
@@ -2010,10 +2197,13 @@ int rpc_server_start(const rpc_server_cfg* cfg, int* actual_port,
 void rpc_server_stop(void) {
     if (!g_run) return;
     g_run = 0;
+    if (g_ka_wake[1] >= 0){ char b = 1; ssize_t wr = write(g_ka_wake[1], &b, 1); (void)wr; }
     shutdown(g_listen_fd, SHUT_RDWR);
     close(g_listen_fd);
     g_listen_fd = -1;
     pthread_join(g_thread, NULL);
+    if (g_ka_wake[0] >= 0){ close(g_ka_wake[0]); g_ka_wake[0] = -1; }
+    if (g_ka_wake[1] >= 0){ close(g_ka_wake[1]); g_ka_wake[1] = -1; }
     pthread_mutex_lock(&g_q_lock); pthread_cond_broadcast(&g_q_cond); pthread_mutex_unlock(&g_q_lock);
     for (int i = 0; i < g_n_workers; i++) pthread_join(g_workers[i], NULL);
     g_n_workers = 0;

@@ -327,7 +327,7 @@ static void set_defaults(void){
     g_cfg.permitbaremultisig    = 1;
     g_cfg.v2transport           = 1;
     g_cfg.lsm_max_map_mb        = 0;
-    g_cfg.compact_undo          = 0;
+    g_cfg.compact_undo          = 1;   /* v0.4.0: Core-compressed v2 undo default (transparently reads v1+v2) */
     g_cfg.consensus_engine      = 0;
     g_cfg.kernel_lib[0]         = 0;
     g_cfg.kernel_halt           = 1;

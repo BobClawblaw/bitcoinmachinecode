@@ -27,8 +27,23 @@ REQUIRED_FILES = [
 ENFORCED_PARSERS = [
     "asm/psbt_update.c",
     "asm/daemon/blk_submit.c",
-    "asm/daemon/snapshot_load.c",
+    "asm/daemon/cmpct_recv.c",
+    "asm/daemon/zmq_notify.c",
+    "asm/daemon/snapshot_load.h",
     "asm/daemon/kernel_shadow.c",
+    "asm/bitcoin_txval_modern.c",
+    "asm/rpc_chain.c",
+    "asm/rpc_commands.c",
+]
+
+# Parsers required to directly #include bmc_cursor.h (no hand-rolled varint copies).
+CURSOR_REQUIRED_PARSERS = [
+    "asm/psbt_update.c",
+    "asm/daemon/blk_submit.c",
+    "asm/daemon/cmpct_recv.c",
+    "asm/daemon/zmq_notify.c",
+    "asm/rpc_chain.c",
+    "asm/rpc_commands.c",
 ]
 
 BAD_PTR_ADD = re.compile(r"\bif\s*\(\s*[a-zA-Z_]\w*\s*\+\s*(?:sl|vl|kl|len|n|cc|count)\s*>\s*(?:end|len|blen)\b")
@@ -50,16 +65,20 @@ def main() -> int:
             continue
         checked += 1
         with open(path, "r", encoding="utf-8", errors="replace") as f:
-            for lineno, line in enumerate(f, 1):
-                stripped = line.strip()
-                if stripped.startswith("//") or stripped.startswith("*") or stripped.startswith("/*"):
-                    continue
-                if BAD_PTR_ADD.search(line):
-                    print(f"FAIL: {rel}:{lineno}: pointer/length addition wrap pattern: {stripped}")
-                    fails += 1
-                if BAD_UNBOUNDED_VARINT.search(line):
-                    print(f"FAIL: {rel}:{lineno}: unbounded 2-arg rd_varint(): {stripped}")
-                    fails += 1
+            txt = f.read()
+        if rel in CURSOR_REQUIRED_PARSERS and "bmc_cursor.h" not in txt:
+            print(f"FAIL: {rel}: missing required #include of bmc_cursor.h")
+            fails += 1
+        for lineno, line in enumerate(txt.splitlines(), 1):
+            stripped = line.strip()
+            if stripped.startswith("//") or stripped.startswith("*") or stripped.startswith("/*"):
+                continue
+            if BAD_PTR_ADD.search(line):
+                print(f"FAIL: {rel}:{lineno}: pointer/length addition wrap pattern: {stripped}")
+                fails += 1
+            if BAD_UNBOUNDED_VARINT.search(line):
+                print(f"FAIL: {rel}:{lineno}: unbounded 2-arg rd_varint(): {stripped}")
+                fails += 1
 
     if fails:
         print(f"CURSOR-AUDIT FAILED ({fails} violation(s) across {checked} enforced parsers)")

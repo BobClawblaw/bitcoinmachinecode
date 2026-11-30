@@ -16,7 +16,7 @@
         in {
           default = pkgs.stdenv.mkDerivation {
             pname = "bmcbitcoind";
-            version = "0.3.0";
+            version = "0.4.0";
             src = ./.;
 
             nativeBuildInputs = [

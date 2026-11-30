@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include "cmpct_recv.h"
 #include "../mempool_slot.h"
+#include "../bmc_cursor.h"
 extern long p2p_write(int fd, const char* cmd, unsigned cmdlen, const void* pl, unsigned plen) __attribute__((weak));
 extern void bip152_shortid(unsigned char out[6], const unsigned char hdr[80], unsigned long long nonce, const unsigned char wtxid[32]);
 extern unsigned long long siphash24_uint256(unsigned long long k0, unsigned long long k1, const unsigned char msg[32]);
@@ -27,13 +28,12 @@ void cmpct_recv_stats(unsigned long* r, unsigned long* n, unsigned long* f){ if 
 static long wr(int fd, const char* cmd, unsigned cl, const void* p, unsigned pl){ cmpct_writer_t w = g_write ? g_write : (cmpct_writer_t)p2p_write; return w ? w(fd, cmd, cl, p, pl) : -1; }
 
 static long get_cs(const unsigned char* p, unsigned long len, unsigned long long* v){
-    if (len < 1) return 0;
-    if (p[0] < 253){ *v = p[0]; return 1; }
-    if (p[0] == 253){ if (len < 3) return 0; *v = p[1] | ((unsigned long long)p[2] << 8); return 3; }
-    if (p[0] == 254){ if (len < 5) return 0; *v = 0; for (int i = 0; i < 4; i++) *v |= (unsigned long long)p[1+i] << (8*i); return 5; }
-    if (len < 9) return 0;
-    *v = 0; for (int i = 0; i < 8; i++) *v |= (unsigned long long)p[1+i] << (8*i);
-    return 9;
+    bmc_cur_t cur;
+    bmc_cur_init(&cur, p, (size_t)len);
+    uint64_t val = 0;
+    if (!bmc_cur_cs_relaxed(&cur, &val)) return 0;
+    *v = (unsigned long long)val;
+    return (long)(cur.p - p);
 }
 static long put_cs(unsigned char* o, unsigned long long v){
     if (v < 253){ o[0] = (unsigned char)v; return 1; }

@@ -131,7 +131,8 @@ MAIN_C_HDRS := bmc_thread.h daemon/addrbook.h daemon/anchors.h daemon/crash_trac
 	daemon/secure_zero.h daemon/subnet.h daemon/torcontrol.h daemon/txann.h daemon/utxo_walk.h daemon/v2transport.h \
 	daemon/wallet_pass.h mempool_slot.h rpc_chain.h rpc_node.h rpc_server.h rpc_wallet_ops.h \
 	daemon/benchlog.h daemon/dlc_benchlog.h daemon/sd_watchdog.h version_gen.h \
-	daemon/main_banlist.h daemon/main_lock.h daemon/main_peer_mem.h daemon/main_header_sync.h daemon/main_leg_sweep.h
+	daemon/main_banlist.h daemon/main_lock.h daemon/main_peer_mem.h daemon/main_header_sync.h daemon/main_leg_sweep.h \
+	daemon/main_net_book.h daemon/main_tip_sync.h daemon/main_outbound_dial.h daemon/main_dlc_workers.h daemon/main_tx_choke.h
 
 # 2026-09-10: WHICH BUILD is answering. bmcmonitor measured two builds on this
 # box giving different answers to getnettotals/getpeerinfo while both reported
@@ -3085,7 +3086,7 @@ descriptor.o: descriptor.c descriptor.h miniscript.h musig2.h
 	$(CC) -no-pie -O2 $(HARDEN_CC) $(WARNFLAGS) -c -o $@ descriptor.c
 
 # psbt_update.o -- the PSBT Updater from descriptors (scripts, origins, taproot leaves), 2026-09-01
-psbt_update.o: psbt_update.c psbt_update.h descriptor.h
+psbt_update.o: psbt_update.c psbt_update.h descriptor.h bmc_cursor.h
 	$(CC) $(CFLAGS) -c -o $@ psbt_update.c
 
 # miniscript.o -- Miniscript (Core script/miniscript.h in C): parser, type
@@ -3125,7 +3126,8 @@ rpc_json.o: rpc_json.c rpc_json.h
 	$(CC) -no-pie -O2 $(HARDEN_CC) $(WARNFLAGS) -c -o $@ rpc_json.c
 rpc_net.o: rpc_net.c rpc_net.h rpc_json.h
 	$(CC) -no-pie -O2 $(HARDEN_CC) $(WARNFLAGS) -c -o $@ rpc_net.c
-rpc_commands.o: rpc_commands.c rpc_commands.h rpc_json.h rpc_node.h rpc_argnames.h rpc_help.h
+rpc_commands.o: rpc_commands.c rpc_commands.h rpc_json.h rpc_node.h rpc_argnames.h rpc_help.h bmc_cursor.h \
+    rpc_cmd_psbt.h rpc_cmd_signing.h rpc_cmd_musig_desc.h
 	$(CC) -no-pie -O2 $(HARDEN_CC) $(WARNFLAGS) -c -o $@ rpc_commands.c
 # the Esplora facade's routes against a canned rpc_dispatch (the test defines it)
 tests/test_rest: tests/test_rest.c rest.o rpc_json.o
@@ -3159,7 +3161,8 @@ rpc_esplora.o: rpc_esplora.c rpc_esplora.h rpc_json.h rpc_node.h rpc_commands.h 
 	$(CC) -no-pie -O2 $(HARDEN_CC) $(WARNFLAGS) -c -o $@ rpc_esplora.c
 
 rpc_chain.o: rpc_chain.c rpc_chain.h bitcoin_pow_rules.h rpc_json.h rpc_commands.h version_gen.h descriptor.h miniscript.h musig2.h daemon/undo_store.h daemon/hdr_tree.h daemon/snapshot_load.h \
-    rpc_node.h script_flags_consts.h block_filter.h mempool_slot.h
+    rpc_node.h script_flags_consts.h block_filter.h mempool_slot.h bmc_cursor.h \
+    rpc_chain_mining.h rpc_chain_indexes.h rpc_chain_addr.h
 	$(CC) -no-pie -O2 $(HARDEN_CC) $(WARNFLAGS) -c -o $@ rpc_chain.c
 mempool_cluster.o: mempool_cluster.c mempool_cluster.h
 	$(CC) -O2 $(HARDEN_CC) $(WARNFLAGS) -c -o $@ mempool_cluster.c

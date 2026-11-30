@@ -17,6 +17,7 @@
 #include <string.h>
 #include "descriptor.h"
 #include "psbt_update.h"
+#include "bmc_cursor.h"
 typedef unsigned char u8;
 extern void hash160(u8 out[20], const void* in, long long len);
 extern void sha256_full(u8 out[32], const void* msg, unsigned long len);
@@ -24,25 +25,6 @@ extern void sha256_full(u8 out[32], const void* msg, unsigned long len);
 typedef struct { const u8* k; unsigned long kl; const u8* v; unsigned long vl; } kv_t;
 #define PU_MAXIO 1000
 #define PU_MAXKV 160
-/* WAL-14 + BMC-GAUNTLET (2026-11-28): bounded CompactSize reader.
- * Unbounded rd_varint() was removed after lf_psbt_descriptor (ASan) caught a
- * heap-buffer-overflow read + uint64 length wrap in input_spk() on a 74-byte
- * PSBT with a 0xff witness_utxo script length at the buffer tail.
- * Returns 1 and fills the value and consumed-count, or 0 if the encoding
- * would read past `avail`. */
-static int rd_varint_b(const u8* p, unsigned long avail, unsigned long* out, unsigned long* cc){
-    if (avail < 1) return 0;
-    if (p[0] < 0xfd){ *cc = 1; *out = p[0]; return 1; }
-    if (p[0] == 0xfd){ if (avail < 3) return 0; *cc = 3;
-        *out = (unsigned long)p[1] | ((unsigned long)p[2] << 8); return 1; }
-    if (p[0] == 0xfe){ if (avail < 5) return 0; *cc = 5;
-        *out = (unsigned long)p[1] | ((unsigned long)p[2] << 8) |
-               ((unsigned long)p[3] << 16) | ((unsigned long)p[4] << 24); return 1; }
-    if (avail < 9) return 0;
-    *cc = 9;
-    { unsigned long v = 0; for (int i = 0; i < 8; i++) v |= (unsigned long)p[1+i] << (8*i); *out = v; }
-    return 1;
-}
 static long wr_varint(u8* o, unsigned long long v){
     if (v < 0xfd){ o[0] = (u8)v; return 1; }
     if (v <= 0xffff){ o[0] = 0xfd; o[1] = (u8)v; o[2] = (u8)(v >> 8); return 3; }
@@ -75,19 +57,19 @@ static void b64enc(char* out, const u8* in, long n){
 static int parse_map(const u8* buf, long blen, long* pp, kv_t* kvs, int cap){
     int n = 0; long p = *pp;
     if (p < 0 || p > blen) return -1;
-    while (p < blen){
-        unsigned long cc, kl, vl;
-        unsigned long avail = (unsigned long)(blen - p);
-        if (!rd_varint_b(buf + p, avail, &kl, &cc)) return -1;
-        p += (long)cc;
-        if (kl == 0){ *pp = p; return n; }            /* 0x00 terminates the map */
-        if (kl > (unsigned long)(blen - p)) return -1;
-        const u8* k = buf + p; p += (long)kl;
-        if (!rd_varint_b(buf + p, (unsigned long)(blen - p), &vl, &cc)) return -1;
-        p += (long)cc;
-        if (vl > (unsigned long)(blen - p)) return -1;
-        const u8* v = buf + p; p += (long)vl;
-        if (n < cap){ kvs[n].k = k; kvs[n].kl = kl; kvs[n].v = v; kvs[n].vl = vl; n++; }
+    bmc_cur_t cur;
+    bmc_cur_init(&cur, buf + p, (size_t)(blen - p));
+    while (bmc_cur_rem(&cur) > 0){
+        uint64_t kl = 0, vl = 0;
+        if (!bmc_cur_cs_relaxed(&cur, &kl)) return -1;
+        if (kl == 0){ *pp = (long)(cur.p - buf); return n; } /* 0x00 terminates the map */
+        if (kl > bmc_cur_rem(&cur)) return -1;
+        const u8* k = cur.p;
+        if (!bmc_cur_skip(&cur, (size_t)kl)) return -1;
+        if (!bmc_cur_cs_relaxed(&cur, &vl) || vl > bmc_cur_rem(&cur)) return -1;
+        const u8* v = cur.p;
+        if (!bmc_cur_skip(&cur, (size_t)vl)) return -1;
+        if (n < cap){ kvs[n].k = k; kvs[n].kl = (unsigned long)kl; kvs[n].v = v; kvs[n].vl = (unsigned long)vl; n++; }
     }
     return -1;                                        /* ran out with no terminator */
 }
@@ -112,33 +94,31 @@ typedef struct { const u8* op; } tin_t;
 typedef struct { const u8* spk; unsigned long len; const u8* value; } tout_t;
 static int walk_tx(const u8* tx, unsigned long len, tin_t* ins, int icap, int* nin, tout_t* outs, int ocap, int* nout){
     if (len < 10) return 0;
-    unsigned long p = 4, cc;
-    if (tx[4] == 0 && tx[5] == 1) p = 6;
-    unsigned long ni;
-    if (!rd_varint_b(tx+p, len - p, &ni, &cc)) return 0;
-    p += cc; if (ni > (unsigned long)icap) return 0;
-    for (unsigned long i = 0; i < ni; i++){
-        if (len - p < 36) return 0;
-        ins[i].op = tx+p; p += 36;
-        unsigned long sl;
-        if (!rd_varint_b(tx+p, len - p, &sl, &cc)) return 0;
-        p += cc;
-        /* VAL-15 shape: `p += cc + sl + 4; if (p > len)` WRAPS for sl near
-         * 2^64 and passes the check on a wrapped pointer. Split so neither
-         * side can overflow. */
-        if (sl > len - p || len - p - sl < 4) return 0;
-        p += sl + 4; }
-    unsigned long no;
-    if (!rd_varint_b(tx+p, len - p, &no, &cc)) return 0;
-    p += cc; if (no > (unsigned long)ocap) return 0;
-    for (unsigned long i = 0; i < no; i++){
-        if (len - p < 9) return 0;
-        outs[i].value = tx+p; p += 8;
-        unsigned long sl;
-        if (!rd_varint_b(tx+p, len - p, &sl, &cc)) return 0;
-        p += cc;
-        if (sl > len - p) return 0;                   /* VAL-15 shape, split */
-        outs[i].spk = tx+p; outs[i].len = sl; p += sl; }
+    bmc_cur_t cur;
+    bmc_cur_init(&cur, tx, (size_t)len);
+    if (!bmc_cur_skip(&cur, 4)) return 0;
+    if (bmc_cur_rem(&cur) >= 2 && cur.p[0] == 0 && cur.p[1] == 1) bmc_cur_skip(&cur, 2);
+    uint64_t ni = 0;
+    if (!bmc_cur_cs_relaxed(&cur, &ni) || ni > (uint64_t)icap) return 0;
+    for (uint64_t i = 0; i < ni; i++){
+        if (bmc_cur_rem(&cur) < 36) return 0;
+        ins[i].op = cur.p;
+        bmc_cur_skip(&cur, 36);
+        uint64_t sl = 0;
+        if (!bmc_cur_cs_relaxed(&cur, &sl) || sl > bmc_cur_rem(&cur) ||
+            !bmc_cur_skip(&cur, (size_t)sl) || !bmc_cur_skip(&cur, 4)) return 0;
+    }
+    uint64_t no = 0;
+    if (!bmc_cur_cs_relaxed(&cur, &no) || no > (uint64_t)ocap) return 0;
+    for (uint64_t i = 0; i < no; i++){
+        if (bmc_cur_rem(&cur) < 9) return 0;
+        outs[i].value = cur.p;
+        bmc_cur_skip(&cur, 8);
+        uint64_t sl = 0;
+        if (!bmc_cur_cs_relaxed(&cur, &sl) || sl > bmc_cur_rem(&cur)) return 0;
+        outs[i].spk = cur.p; outs[i].len = (unsigned long)sl;
+        bmc_cur_skip(&cur, (size_t)sl);
+    }
     *nin = (int)ni; *nout = (int)no; return 1;
 }
 /* the input's scriptPubKey: witness_utxo, else the non-witness parent's output */
@@ -146,9 +126,11 @@ static int input_spk(const kv_t* kv, int n, const u8* op, const u8** spk, unsign
     *value = NULL;
     const kv_t* wu = find_kv(kv, n, 0x01);
     if (wu && wu->vl >= 9){
-        unsigned long cc = 0, sl = 0;
-        if (rd_varint_b(wu->v + 8, wu->vl - 8, &sl, &cc) && sl <= wu->vl - 8 - cc){
-            *spk = wu->v + 8 + cc; *spklen = sl; return 1;
+        bmc_cur_t cur;
+        bmc_cur_init(&cur, wu->v, (size_t)wu->vl);
+        uint64_t sl = 0;
+        if (bmc_cur_skip(&cur, 8) && bmc_cur_cs_relaxed(&cur, &sl) && sl <= bmc_cur_rem(&cur)){
+            *spk = cur.p; *spklen = (unsigned long)sl; return 1;
         }
     }
     const kv_t* nw = find_kv(kv, n, 0x00);

@@ -901,6 +901,70 @@ int main(void) {
         free(mine); free(in); free(req); free(batch);
     }
 
+    /* ============ HTTP/1.1 persistent keep-alive (v0.4.0) ================
+     * Clients sending Connection: keep-alive reuse one TCP socket across
+     * multiple requests (both burst and parked through server_thread poll()),
+     * while Connection: close still announces Connection: close and closes. */
+    {
+        int sfd = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in sa; memset(&sa, 0, sizeof sa);
+        sa.sin_family = AF_INET; sa.sin_port = htons((unsigned short)port);
+        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int conn_ok = (sfd >= 0 && connect(sfd, (struct sockaddr*)&sa, sizeof sa) == 0);
+        ck("keep-alive client connected", conn_ok);
+        if (conn_ok) {
+            struct timeval tv = { 5, 0 };
+            setsockopt(sfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+            int ka_ok = 1;
+            for (int r = 0; r < 11; r++) {
+                if (r == 5) usleep(25000); /* exercise poll-parked keep-alive wakeup */
+                const char* conn_hdr = (r < 10) ? "keep-alive" : "close";
+                char body[128];
+                int bl = snprintf(body, sizeof body,
+                    "{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"echo\",\"params\":[\"ka%d\"]}",
+                    1000 + r, r);
+                char req[512];
+                int rl = snprintf(req, sizeof req,
+                    "POST / HTTP/1.1\r\n"
+                    "Host: 127.0.0.1:%d\r\n"
+                    "Authorization: Basic Yml0Y29pbjpiaXRjb2lu\r\n"
+                    "Content-Type: application/json\r\n"
+                    "Content-Length: %d\r\n"
+                    "Connection: %s\r\n"
+                    "\r\n%s",
+                    port, bl, conn_hdr, body);
+                if (write(sfd, req, (size_t)rl) != rl) { ka_ok = 0; break; }
+                char resp[4096]; size_t got = 0;
+                const char* he = NULL; long clen = -1;
+                while (got + 1 < sizeof resp) {
+                    ssize_t n = read(sfd, resp + got, sizeof resp - 1 - got);
+                    if (n <= 0) break;
+                    got += (size_t)n; resp[got] = 0;
+                    if (!he) {
+                        he = strstr(resp, "\r\n\r\n");
+                        if (he) {
+                            const char* clp = strstr(resp, "Content-Length: ");
+                            if (clp && clp < he) clen = atol(clp + 16);
+                        }
+                    }
+                    if (he && clen >= 0 && (long)(got - (size_t)(he + 4 - resp)) >= clen) break;
+                }
+                char expect_id[32]; snprintf(expect_id, sizeof expect_id, "\"id\":%d", 1000 + r);
+                const char* expect_conn = (r < 10) ? "Connection: keep-alive" : "Connection: close";
+                if (!he || !has_prefix(resp, "HTTP/1.1 200 OK") ||
+                    !has_substr(resp, expect_id) || !has_substr(resp, expect_conn)) {
+                    ka_ok = 0;
+                    break;
+                }
+            }
+            ck("HTTP/1.1 keep-alive reuses one socket for 10 FAST requests + clean close", ka_ok);
+            char eofb[16];
+            ssize_t eofn = read(sfd, eofb, sizeof eofb);
+            ck("...server closes socket after Connection: close", eofn == 0);
+            close(sfd);
+        }
+    }
+
     kill(srv, SIGTERM);
     waitpid(srv, NULL, 0);
 

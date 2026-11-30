@@ -13,11 +13,16 @@
  * newline or pipe can reach the shell no matter what produced the value.
  * A hash or txid passes through unchanged; a hostile message loses its teeth.
  *
- * WHY DOUBLE-FORK. The hook must not block the caller (a block connect is on
- * the hot path) and must not leave a zombie. The intermediate child exits
- * immediately, so the grandchild is reparented to init and reaped by it --
- * the daemon's own SIGCHLD reaper counts inbound serve children to enforce
- * MAX_INBOUND, and a notify process must not be mistaken for one.
+ * WHY POSIX_SPAWN + BACKGROUND SUBSHELL. The hook must not block the caller
+ * (a block connect is on the hot path), must not call fork() from a
+ * multi-threaded daemon (where fork() duplicates only the calling thread and
+ * can inherit locked allocator/stdio mutexes), must not leak open daemon FDs
+ * (such as datadir .lock flock descriptors) to the hook, and must not leave a
+ * zombie. posix_spawn() spawns /bin/sh -c "( <cmd> ) &" with FDs >= 3 closed
+ * atomically via POSIX_SPAWN_CLOEXEC_DEFAULT (macOS) or
+ * posix_spawn_file_actions_addclosefrom_np (glibc >= 2.34) or explicit
+ * addclose actions for open FDs (fallback). The shell backgrounds the user
+ * command and exits immediately so the daemon never waits on the hook.
  */
 #include <stdio.h>
 #include <string.h>
@@ -27,8 +32,11 @@
 #include <errno.h>
 #include <sys/types.h>
 #include <sys/wait.h>
-#include <sys/syscall.h>
 #include <signal.h>
+#ifndef BMC_WIN
+#include <spawn.h>
+extern char** environ;
+#endif
 #include "notify.h"
 #include "log_ts.h"
 
@@ -77,50 +85,86 @@ void notify_run(const char* cmd_template, const char* value, const char* what){
                 what ? what : "hook");
         return;
     }
-    /* CRIT-15: use a CLOEXEC pipe to wait for the intermediate child to fork the
-     * grandchild and exit, instead of blocking waitpid(p, &st, 0) -- under
-     * POSIX SIGCHLD=SIG_IGN (download worker), waitpid blocks until ALL worker
-     * children exit, deadlocking the worker. */
-    int spipe[2] = {-1, -1};
-    if (pipe(spipe) == 0){
-        fcntl(spipe[0], F_SETFD, FD_CLOEXEC);
-        fcntl(spipe[1], F_SETFD, FD_CLOEXEC);
-    }
-    pid_t p = fork();
-    if (p < 0){
-        if (spipe[0] >= 0) close(spipe[0]);
-        if (spipe[1] >= 0) close(spipe[1]);
-        fprintf(stderr, "[notify] %s fork failed\n", what ? what : "hook");
+#ifdef BMC_WIN
+    (void)cmd;
+    fprintf(stderr, "[notify] %s hooks not supported on this platform\n",
+            what ? what : "hook");
+    return;
+#else
+    char bg_cmd[NOTIFY_MAX_CMD + 16];
+    int bl = snprintf(bg_cmd, sizeof bg_cmd, "( %s ) &", cmd);
+    if (bl < 0 || (unsigned long)bl >= sizeof bg_cmd){
+        fprintf(stderr, "[notify] %s command too long after wrapping -- not run\n",
+                what ? what : "hook");
         return;
     }
-    if (p == 0){
-        if (spipe[0] >= 0) close(spipe[0]);
-        /* intermediate child: fork again so the grandchild is init's problem,
-         * not ours, and this one exits immediately closing spipe[1]. */
-        pid_t q = fork();
-        if (q == 0){
-            if (spipe[1] >= 0) close(spipe[1]);
-            signal(SIGPIPE, SIG_DFL);
-            signal(SIGCHLD, SIG_DFL);
-            { long maxfd = sysconf(_SC_OPEN_MAX); if (maxfd < 0 || maxfd > 65536) maxfd = 65536;
-#ifdef SYS_close_range
-              if (syscall(SYS_close_range, 3U, ~0U, 0U) != 0)
-#endif
-                  for (long fd = 3; fd < maxfd; fd++) close((int)fd); }   /* Darwin: no close_range, the loop is the whole path (osx port) */
-            execl("/bin/sh", "sh", "-c", cmd, (char*)NULL);
-            _exit(127);
+
+    posix_spawn_file_actions_t fa;
+    posix_spawnattr_t attr;
+    if (posix_spawn_file_actions_init(&fa) != 0){
+        fprintf(stderr, "[notify] %s spawn file_actions init failed\n",
+                what ? what : "hook");
+        return;
+    }
+    if (posix_spawnattr_init(&attr) != 0){
+        posix_spawn_file_actions_destroy(&fa);
+        fprintf(stderr, "[notify] %s spawn attr init failed\n",
+                what ? what : "hook");
+        return;
+    }
+
+    sigset_t sigdef;
+    sigemptyset(&sigdef);
+    sigaddset(&sigdef, SIGPIPE);
+    sigaddset(&sigdef, SIGCHLD);
+    posix_spawnattr_setsigdefault(&attr, &sigdef);
+
+    short flags = POSIX_SPAWN_SETSIGDEF;
+#if defined(__APPLE__) && defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
+    flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
+    posix_spawn_file_actions_addinherit_np(&fa, 0);
+    posix_spawn_file_actions_addinherit_np(&fa, 1);
+    posix_spawn_file_actions_addinherit_np(&fa, 2);
+#elif (defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))) || defined(__FreeBSD__) || defined(__OpenBSD__)
+    posix_spawn_file_actions_addclosefrom_np(&fa, 3);
+#else
+    /* Fallback for libc without closefrom/CLOEXEC_DEFAULT: close every
+     * currently open descriptor >= 3 that is not already FD_CLOEXEC. */
+    {
+        long maxfd = sysconf(_SC_OPEN_MAX);
+        if (maxfd < 0 || maxfd > 4096) maxfd = 4096;
+        for (int fd = 3; fd < (int)maxfd; fd++){
+            int fl = fcntl(fd, F_GETFD);
+            if (fl >= 0 && !(fl & FD_CLOEXEC))
+                posix_spawn_file_actions_addclose(&fa, fd);
         }
-        if (spipe[1] >= 0) close(spipe[1]);
-        _exit(0);
     }
-    if (spipe[1] >= 0) close(spipe[1]);
-    if (spipe[0] >= 0){
-        char b;
-        while (read(spipe[0], &b, 1) < 0 && errno == EINTR){}
-        close(spipe[0]);
+#endif
+    posix_spawnattr_setflags(&attr, flags);
+
+    char* const argv[] = { (char*)"sh", (char*)"-c", bg_cmd, NULL };
+    pid_t p = -1;
+    int rc = posix_spawn(&p, "/bin/sh", &fa, &attr, argv, environ);
+    posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&fa);
+
+    if (rc != 0){
+        fprintf(stderr, "[notify] %s posix_spawn failed (%d)\n",
+                what ? what : "hook", rc);
+        return;
     }
-    /* Non-blocking reap attempt: cleans up p when SIGCHLD is not SIG_IGN without
-     * ever blocking on unrelated children when SIGCHLD == SIG_IGN. */
+
+    /* CRIT-15: never call blocking waitpid() when SIGCHLD == SIG_IGN (POSIX
+     * would wait for ALL unrelated children of the process). Only wait for the
+     * immediate backgrounding /bin/sh launcher when SIGCHLD is SIG_DFL; if a
+     * SIGCHLD handler is installed or SIGCHLD == SIG_IGN, do a non-blocking
+     * WNOHANG reap at most. */
+    struct sigaction sa;
     int st = 0;
-    (void)waitpid(p, &st, WNOHANG);
+    if (sigaction(SIGCHLD, NULL, &sa) == 0 && sa.sa_handler == SIG_DFL){
+        while (waitpid(p, &st, 0) < 0 && errno == EINTR){}
+    } else {
+        (void)waitpid(p, &st, WNOHANG);
+    }
+#endif
 }
