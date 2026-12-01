@@ -8,14 +8,14 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Bitcoin Machine Code (bmc)">
   <meta property="og:title" content="Bitcoin Machine Code (bmc) - Full Validating Bitcoin Node in Assembly &amp; C">
-  <meta property="og:description" content="v0.4.0 (Core v32.1 parity): HTTP/1.1 keep-alive RPC (14-15k RPS, max <=17ms), live libbitcoinkernel.so verified, default compact undo v2 (17.83% saved), BMCWENC2 AEAD wallet, bit-identical reproducible builds, 491/491 gated tests, 532.83B+ fuzz execs (0 crashes), native Rust bmc-gui.">
+  <meta property="og:description" content="v0.4.0 (Core v32.1 parity): HTTP/1.1 keep-alive RPC (14-15k RPS, max <=17ms), live libbitcoinkernel.so verified, default compact undo v2 (17.83% saved), BMCWENC2 AEAD wallet, bit-identical reproducible builds, 491/491 gated tests, 916.93B+ fuzz execs (0 crashes), native Rust bmc-gui.">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Bitcoin Machine Code (bmc) v0.4.0 - Full Validating Bitcoin Node &amp; Native GUI">
-  <meta name="twitter:description" content="v0.4.0 (Core v32.1 parity): HTTP/1.1 keep-alive RPC, live libbitcoinkernel.so verified, default compact undo v2, BMCWENC2 AEAD wallet, 491/491 gated tests, 532.83B+ fuzz execs, native Rust bmc-gui.">
+  <meta name="twitter:description" content="v0.4.0 (Core v32.1 parity): HTTP/1.1 keep-alive RPC, live libbitcoinkernel.so verified, default compact undo v2, BMCWENC2 AEAD wallet, 491/491 gated tests, 916.93B+ fuzz execs, native Rust bmc-gui.">
   <meta name="twitter:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="stylesheet" href="assets/style.css">
@@ -112,8 +112,8 @@
           <div class="metric-label">Gated verification suite + 9 static auditors, ASan/UBSan &amp; repro build CI</div>
         </div>
         <div class="metric">
-          <div class="metric-val green">532.83B+ Fuzz</div>
-          <div class="metric-label">85.34B+ Core v32.1 <code>EvalScript</code> diff checks &middot; 0 crashes / 0 mismatches</div>
+          <div class="metric-val green">916.93B+ Fuzz</div>
+          <div class="metric-label">119.26B+ Core v32.1 <code>EvalScript</code> diff checks &middot; 0 crashes / 0 mismatches</div>
         </div>
       </section>
 
@@ -403,7 +403,7 @@ WantedBy=multi-user.target</code></pre>
           <tbody>
             <tr><td><code>docs/releases/v0.2.0.md</code></td><td>Official <code>v0.2.0</code> release notes: native Rust <code>bmc-gui</code>, P0 custody/HWI PSBT fixes, continuous fuzzing milestones, and download matrix</td></tr>
             <tr><td><code>gui/README.md</code></td><td>Pure native cross-platform Rust desktop GUI (<code>egui</code>/<code>eframe</code>) for watch-only + hardware signer (PSBT/HWI) and hot wallets (<a href="gui.html">screenshots &amp; guide</a>)</td></tr>
-            <tr><td><code>docs/audits/FUZZING_ATTESTATION.md</code></td><td>Dated cumulative fuzzing ledger (532.83B+ executions, 85.34B+ in-process Core v31.1 differential script checks, 0 mismatches; <a href="fuzzing.html">web edition</a>)</td></tr>
+            <tr><td><code>docs/audits/FUZZING_ATTESTATION.md</code></td><td>Dated cumulative fuzzing ledger (916.93B+ executions, 119.26B+ in-process Core v31.1 differential script checks, 0 mismatches; <a href="fuzzing.html">web edition</a>)</td></tr>
             <tr><td><code>fuzz/README.md</code></td><td>Guard-paged assembly fuzzers, ASan/UBSan C fuzzers, in-process Core v31.1 differential fuzzer (2.13M exec/s), atomic <code>fuzz_stats.json</code> ledger, and 24/7 systemd service</td></tr>
             <tr><td><code>docs/reports/PROJECT_ASSESSMENT_2026-11-27.md</code></td><td>Full honest technical assessment vs Bitcoin Core v31.1, codebase health, barriers to legitimacy &amp; viability roadmap (<a href="assessment.html">web edition</a>)</td></tr>
             <tr><td><code>docs/audits/REMEDIATION_REPORT_2026-11-27.md</code></td><td>Complete release-ready remediation report for the 2026-11-27 full code audit (Wave 1 + Wave 2)</td></tr>
