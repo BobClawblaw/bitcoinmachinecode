@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Architecture &amp; Internals — Bitcoin Machine Code (bmc)</title>
+  <title>Architecture &amp; Internals - Bitcoin Machine Code (bmc)</title>
   <meta name="description" content="Assembly + C layering, secp256k1 crypto primitives, custom LSM UTXO engine, monotonic block archive, sorted-run trailing indexes, and parallel IBD in bmc.">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="Architecture &amp; Internals — Bitcoin Machine Code (bmc)">
+  <meta property="og:title" content="Architecture &amp; Internals - Bitcoin Machine Code (bmc)">
   <meta property="og:description" content="Hand-authored x86-64/AArch64 assembly + shared C orchestration, custom LSM UTXO engine, monotonic block archive, and parallel IBD.">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/architecture.html">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
@@ -113,54 +113,50 @@
         <div class="card">
           <h3>Live Memtable &amp; WAL</h3>
           <p>
-            Bounded by <code>dbcache</code> (default 450 MiB). Backed by anonymous huge-page-eligible memory (<code>bmc.memtableanon=1</code>)
-            with a write-ahead log (<code>utxo.dat</code>) checkpointed and fsynced at block/batch boundaries. Tombstone lookups use a
-            dedicated open-addressing hash table with WAL deduplication and fail-closed reload checks.
+            Bounded by <code>dbcache</code> (default 450 MiB) in anonymous huge-page memory (<code>bmc.memtableanon=1</code>).
+            A write-ahead log (<code>utxo.dat</code>) checkpoints at block boundaries with deduplicated, fail-closed tombstone reload.
           </p>
         </div>
         <div class="card">
           <h3>Async Forked Flushes (B3)</h3>
           <p>
-            When the live memtable reaches its threshold, it is frozen and handed to a forked writer process while the applier immediately
-            continues on a fresh memtable. The writer sorts records, builds a per-run sized Bloom filter and 64-stride sparse index,
-            fsyncs <code>utxo_run_NNNNNN.dat</code>, and atomically publishes <code>utxo_manifest.dat</code> via temp+fsync+rename.
+            Full memtables freeze and hand off to a forked writer while block application continues on a fresh memtable.
+            The writer sorts records, builds a Bloom filter and 64-stride sparse index, fsyncs <code>utxo_run_NNNNNN.dat</code>, and atomically publishes <code>utxo_manifest.dat</code>.
           </p>
         </div>
         <div class="card">
           <h3>Leveled Compaction &amp; Fast Reads</h3>
           <p>
-            Background compaction performs a streaming k-way merge with 256 KiB read-ahead buffers per run, dropping obsolete tombstones
-            when merging from the oldest prefix. Read lookups use a per-thread 64-slot LRU <code>mmap</code> cache (<code>utxo_lsm_mm.c</code>)
-            tagged by <code>(epoch, run_no, gen)</code> with a <code>pthread_key</code> destructor to guarantee zero FD/mapping leaks on thread exit.
-            An opt-in <code>bmc.lsmreads=pread</code> mode (backed by a per-thread 256&times;4 KiB block cache) keeps record pages out of process PSS, and <code>bmc.lsmmaxmapmb</code> bounds mmap PSS via <code>madvise(MADV_DONTNEED)</code> on cold runs.
+            Streaming k-way compaction merges runs with 256 KiB read-ahead and drops obsolete tombstones.
+            Reads use a per-thread 64-slot LRU <code>mmap</code> cache (or <code>bmc.lsmreads=pread</code> / <code>bmc.lsmmaxmapmb</code> to bound process PSS).
           </p>
         </div>
       </div>
 
       <h2 id="archive">4. Monotonic Block Archive &amp; Packed Undo Log</h2>
       <ul>
-        <li><strong>Block Files (<code>blkNNNNN.dat</code>):</strong> Append-only 128 MiB framed files (<code>[magic:4][len:4][raw_block]</code>) accompanied by a positional 48-byte-per-height <code>index.dat</code>, 80-byte-per-height <code>headers.dat</code>, and 16-byte cumulative <code>chainwork.dat</code>.</li>
-        <li><strong>Monotonic Layout:</strong> During parallel IBD, chunk workers stage verified blocks to temporary chunk files and a single committer appends them strictly in height order. As a result, <code>blk*.dat</code> files are monotonic with zero holes (simplifying pruning and range truncation).</li>
-        <li><strong>Boundary Hole &amp; Prune Safety:</strong> <code>store_truncate_to</code> refuses to truncate across an all-zero index hole (preventing archive destruction), and <code>store_prune</code> resets cached descriptors/mappings before unlinking pruned files.</li>
-        <li><strong>Full-Chain Undo (<code>rev*.dat</code>):</strong> Every spent coin's value, height, coinbase bit, and scriptPubKey is recorded in packed undo files using Core-compressed v2 format by default in <code>v0.4.0</code> (<code>bmc.compactundo=1</code> / <code>UNDO_TAG_V2</code>, 17.83% measured real-mainnet savings across blocks 900,000-901,999; transparently reads legacy v1 runs), enabling reorgs of arbitrary depth and full fee/prevout queries without re-scanning old blocks.</li>
+        <li><strong>Block Files (<code>blkNNNNN.dat</code>):</strong> Append-only 128 MiB framed files paired with fixed-stride <code>index.dat</code> (48 B), <code>headers.dat</code> (80 B), and <code>chainwork.dat</code> (16 B).</li>
+        <li><strong>Monotonic Layout:</strong> Chunk workers stage verified blocks and a single committer appends <code>blk*.dat</code> strictly in height order with zero holes.</li>
+        <li><strong>Boundary &amp; Prune Safety:</strong> <code>store_truncate_to</code> refuses to cross index holes, and <code>store_prune</code> resets cached FDs/mappings before unlinking files.</li>
+        <li><strong>Compact Undo (<code>rev*.dat</code>):</strong> Stores spent coins using Core-compressed v2 format by default in <code>v0.4.0</code> (<code>bmc.compactundo=1</code>, 17.83% measured mainnet savings; reads legacy v1 transparently).</li>
       </ul>
 
       <h2 id="indexes">5. Sorted-Run Trailing Indexes</h2>
       <p>
-        Every optional index (<code>txindex</code>, <code>txospenderindex</code>, <code>blockfilterindex</code>, <code>addrindex</code>, <code>coinstatsindex</code>)
-        uses a unified two-tier architecture (<code>daemon/index_runs.h</code> + <code>daemon/index_trail.c</code>):
+        All 5 optional indexes (<code>txindex</code>, <code>txospenderindex</code>, <code>blockfilterindex</code>, <code>addrindex</code>, <code>coinstatsindex</code>)
+        share a two-tier design (<code>daemon/index_runs.h</code> + <code>daemon/index_trail.c</code>):
       </p>
       <ul>
-        <li><strong>Immutable Sorted Runs:</strong> Background child builders fold ranges of <code>bmc.indexrunblocks</code> (default 20,000) heights into compact sorted run files with sparse indexes during IBD, merging runs as they accumulate.</li>
-        <li><strong>Bounded Live Tail:</strong> Blocks above the highest committed run are appended to a small unsorted tail journal (<code>*.tail</code>), which is rotated once folded into a run and truncated on disk during chain reorganizations so post-reorg restarts never skip replacement blocks.</li>
-        <li><strong>Reliable Builder Supervision (<code>posix_spawn</code>):</strong> Index builders and mergers launch via <code>posix_spawn()</code> with kernel FD close-from / <code>POSIX_SPAWN_CLOEXEC_DEFAULT</code> (avoiding multi-GB <code>fork()</code> page-table duplication and leaked descriptors), verifying on-disk output atomically before tail deletion.</li>
+        <li><strong>Immutable Sorted Runs:</strong> Background builders fold ranges of <code>bmc.indexrunblocks</code> (default 20,000) heights into compact sorted runs during IBD.</li>
+        <li><strong>Bounded Live Tail:</strong> Tip blocks append to a small journal (<code>*.tail</code>) that rotates into runs and truncates cleanly on disk during reorgs.</li>
+        <li><strong>Safe Builder Spawning:</strong> Builders launch via <code>posix_spawn()</code> with <code>CLOEXEC</code> (no multi-GB <code>fork()</code> page-table duplication) and commit atomically before dropping tails.</li>
       </ul>
 
       <h2 id="ibd">6. Headers-First Parallel Initial Block Download</h2>
       <ol>
-        <li><strong>Parallel Header Sync:</strong> Four peers are probed simultaneously; 19 parallel header ranges download and validate PoW + difficulty transitions (<code>bad-diffbits</code>) into <code>headers.dat</code>.</li>
-        <li><strong>Peer Ranking &amp; Stall Control:</strong> Peers are ranked by timed throughput samples. Ten download workers claim 16-block chunks within Core's 1,024-block download window. Stalling peers hit Core's exponential 2s &rarr; 64s stall clock, get reassigned immediately, and are banned for the run on a second stall.</li>
-        <li><strong>Pipelined Apply &amp; Indexing:</strong> Block connection, parallel script verification (<code>-par</code> threads), async UTXO flushing, MuHash folding, and trailing index construction run concurrently with downloading—reaching the tip with all indexes ready in <strong>3h 17m 55s</strong>.</li>
+        <li><strong>Parallel Header Sync:</strong> Four peers probe in parallel; 19 header ranges download and validate PoW + difficulty transitions (<code>bad-diffbits</code>) into <code>headers.dat</code>.</li>
+        <li><strong>Peer Ranking &amp; Stall Control:</strong> Ten workers claim 16-block chunks inside Core's 1,024-block window. Slow peers hit Core's 2s &rarr; 64s exponential stall timer, reassign immediately, and ban on repeat stalls.</li>
+        <li><strong>Pipelined Apply &amp; Indexing:</strong> Block connection, parallel script checks (<code>-par</code>), async UTXO flushes, MuHash folding, and index builds run concurrently, reaching tip with all indexes in <strong>3h 17m - 5h 09m</strong>.</li>
       </ol>
 
       <h2 id="ports">7. Cross-Architecture Porting</h2>

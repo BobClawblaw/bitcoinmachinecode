@@ -240,23 +240,22 @@ def update_fuzzing_html(path: str, stats: dict, totals: dict, arm64_stats: dict 
         )
 
     # Verified Attestation Snapshot callout
-    ct_note = f" Valgrind <code>ctgrind</code> constant-time proof: <strong>{ct_status}</strong> (0 secret-dependent branches/loads)." if ct_status else ""
-    arm_note = ""
+    ct_note = f" Valgrind <code>ctgrind</code>: <strong>{ct_status}</strong> (0 secret-dependent branches/loads)." if ct_status else ""
+    arm_li = ""
     if arm_totals["total_execs"] > 0:
-        arm_note = (
-            f" Plus <strong>{arm_totals['total_execs']:,}</strong> native <code>Darwin arm64</code> Apple Silicon executions "
-            f"({arm_totals['total_slices']} slices, {arm_totals['total_crashes']} crashes, updated <code>{(arm64_stats or {}).get('updated_utc', '')}</code>)."
+        arm_li = (
+            f'          <li><strong>macOS Apple Silicon (<code>Darwin arm64</code>):</strong> <strong>{arm_totals["total_execs"]:,}</strong> native executions '
+            f'across 6 workers ({arm_totals["total_slices"]} slices, {arm_totals["total_crashes"]} crashes, updated <code>{(arm64_stats or {}).get("updated_utc", "")}</code>).</li>\n'
         )
     callout_html = (
         f'<div class="callout ok" id="verified-snapshot">\n'
-        f'        <div class="callout-title">Verified Attestation Snapshot - <code>{updated_utc}</code></div>\n'
-        f'        Latest cumulative totals recorded at commit <code>{commit}</code> (<code>{ver}</code>) on <code>Linux x86_64</code> + <code>Darwin arm64</code>:\n'
-        f'        <strong>{tot_comma}</strong> combined mutated executions over <strong>{hours:.2f} fuzz-hours</strong> ({comb_slices} completed slices),\n'
-        f'        including <strong>{totals["total_execs"]:,}</strong> Linux x86-64 executions across <strong>{n_targets} BMC-GAUNTLET targets</strong>\n'
-        f'        (<strong>{diff_comma}</strong> direct Core v32.1 / <code>libsecp256k1</code> differential checks, <strong>{tot_corpus:,}</strong> unique corpus seeds,\n'
-        f'        <strong>{tot_edges:,}</strong> tracked edges).{arm_note}\n'
-        f'        Total across both ISAs: <strong>{comb_crashes} crashes</strong> and <strong>{comb_crashes} mismatches</strong>.{ct_note} Full Markdown ledger:\n'
-        f'        <a href="https://github.com/BobClawblaw/bitcoinmachinecode/blob/main/docs/audits/FUZZING_ATTESTATION.md" target="_blank" rel="noopener"><code>docs/audits/FUZZING_ATTESTATION.md</code></a>.\n'
+        f'        <div class="callout-title">Verified Attestation Snapshot - <code>{updated_utc}</code> (<code>{ver}</code> @ <code>{commit}</code>)</div>\n'
+        f'        <ul>\n'
+        f'          <li><strong>Combined total:</strong> <strong>{tot_comma}</strong> mutated executions across <strong>{hours:.2f} fuzz-hours</strong> ({comb_slices} slices), <strong>{comb_crashes} crashes</strong>, and <strong>{comb_crashes} mismatches</strong>.{ct_note}</li>\n'
+        f'          <li><strong>Linux x86-64:</strong> <strong>{totals["total_execs"]:,}</strong> executions across <strong>{n_targets} BMC-GAUNTLET targets</strong> (<strong>{diff_comma}</strong> Core v32.1 / <code>libsecp256k1</code> differential checks, <strong>{tot_corpus:,}</strong> seeds, <strong>{tot_edges:,}</strong> edges).</li>\n'
+        f'{arm_li}'
+        f'        </ul>\n'
+        f'        <p style="margin-bottom:0;">Full Markdown ledger: <a href="https://github.com/BobClawblaw/bitcoinmachinecode/blob/main/docs/audits/FUZZING_ATTESTATION.md" target="_blank" rel="noopener"><code>docs/audits/FUZZING_ATTESTATION.md</code></a>.</p>\n'
         f'      </div>'
     )
     txt = sub_once(

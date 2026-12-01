@@ -59,7 +59,7 @@ body {
   font-family: var(--font-sans);
   background: var(--bg);
   color: var(--text);
-  line-height: 1.65;
+  line-height: 1.72;
   font-size: 15.5px;
   -webkit-font-smoothing: antialiased;
 }
@@ -215,13 +215,18 @@ h3 {
   margin: 26px 0 10px;
   color: var(--text);
 }
-p { margin: 0 0 14px; color: var(--text); }
-ul, ol { margin: 0 0 16px; padding-left: 22px; }
-li { margin-bottom: 6px; }
+p { margin: 0 0 15px; color: var(--text); }
+.container > p,
+.container > ul,
+.container > ol,
+.hero .lead { max-width: 74ch; }
+ul, ol { margin: 0 0 18px; padding-left: 22px; }
+li { margin-bottom: 10px; }
 .lead {
   font-size: 1.08rem;
+  line-height: 1.65;
   color: var(--text-muted);
-  margin-bottom: 24px;
+  margin-bottom: 22px;
 }
 
 /* Hero */
@@ -313,12 +318,17 @@ li { margin-bottom: 6px; }
 /* Callouts */
 .callout {
   border-radius: var(--radius);
-  padding: 14px 18px;
-  margin: 18px 0;
+  padding: 16px 22px;
+  margin: 20px 0;
   border: 1px solid var(--border);
   border-left: 4px solid var(--accent-2);
   background: var(--bg-card);
+  line-height: 1.68;
 }
+.callout p { max-width: 76ch; }
+.callout ul { margin: 8px 0 4px; }
+.callout li { margin-bottom: 9px; max-width: 76ch; }
+.callout li:last-child { margin-bottom: 0; }
 .callout.warn { border-left-color: var(--amber); background: var(--amber-soft); }
 .callout.ok { border-left-color: var(--green); background: var(--green-soft); }
 .callout.crit { border-left-color: var(--red); background: var(--red-soft); }

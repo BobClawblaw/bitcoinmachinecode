@@ -3,19 +3,19 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Desktop GUI (bmc-gui) — Bitcoin Machine Code (bmc)</title>
+  <title>Desktop GUI (bmc-gui) - Bitcoin Machine Code (bmc)</title>
   <meta name="description" content="Pure native cross-platform Rust desktop GUI (egui/eframe) for Bitcoin Machine Code (bmc): watch-only descriptor vaults, hardware wallet HWI signing, PSBT workbench, BIP21 QR codes, Coin Control, and live node monitoring.">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Bitcoin Machine Code (bmc)">
-  <meta property="og:title" content="Desktop GUI (bmc-gui) — Bitcoin Machine Code (bmc)">
-  <meta property="og:description" content="Native cross-platform Rust wallet and node desktop GUI for macOS, Linux, and Windows — zero Electron/WebView, built for Watch-Only + Hardware Signer (PSBT/HWI).">
+  <meta property="og:title" content="Desktop GUI (bmc-gui) - Bitcoin Machine Code (bmc)">
+  <meta property="og:description" content="Native cross-platform Rust wallet and node desktop GUI for macOS, Linux, and Windows: zero Electron/WebView, built for Watch-Only + Hardware Signer (PSBT/HWI).">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/gui.html">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/gui-overview.png">
   <meta property="og:image:width" content="1180">
   <meta property="og:image:height" content="760">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Desktop GUI (bmc-gui) — Bitcoin Machine Code (bmc) v0.2.1">
-  <meta name="twitter:description" content="Native cross-platform Rust wallet &amp; node GUI (~4.8 MB) for macOS, Linux &amp; Windows — Watch-Only + Hardware Signer (PSBT/HWI), Coin Control, BIP21 QR, bmcbitcoind-only.">
+  <meta name="twitter:title" content="Desktop GUI (bmc-gui) - Bitcoin Machine Code (bmc) v0.4.0">
+  <meta name="twitter:description" content="Native cross-platform Rust wallet &amp; node GUI (~4.8 MB) for macOS, Linux &amp; Windows: Watch-Only + Hardware Signer (PSBT/HWI), Coin Control, BIP21 QR, bmcbitcoind-only.">
   <meta name="twitter:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/gui-overview.png">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="stylesheet" href="assets/style.css">
@@ -65,13 +65,11 @@
         <div class="hero-kicker">Pure Native Rust (egui / eframe) &middot; Zero Electron &middot; Zero WebView</div>
         <h1>Desktop GUI (<code>bmc-gui</code>)</h1>
         <p class="lead">
-          A lightweight (~4.8 MB stripped), GPU-accelerated native desktop wallet and node console for
-          <strong>macOS Apple Silicon</strong>, <strong>Linux x86-64</strong>, and <strong>Windows x86-64</strong>.
-          Designed Watch-Only + Hardware Signer first (BIP174/BIP370 PSBT, USB HWI <code>signtx</code>, air-gapped <code>.psbt</code> files &amp; QR)
-          over local <code>.cookie</code> or remote JSON-RPC.
+          A ~4.8 MB native Rust desktop wallet and node console for macOS ARM64, Linux x86-64, and Windows x86-64.
+          Built Watch-Only + Hardware Signer first (BIP174/370 PSBT, USB HWI, air-gapped <code>.psbt</code> and QR).
         </p>
         <div class="hero-actions">
-          <a class="btn-primary" href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.2.1" target="_blank" rel="noopener">Download v0.2.1 (Includes bmc-gui)</a>
+          <a class="btn-primary" href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.4.0" target="_blank" rel="noopener">Download v0.4.0 (Includes bmc-gui)</a>
           <a class="btn-secondary" href="#install-run">Install &amp; Connect</a>
           <a class="btn-secondary" href="operations.html">Node &amp; RPC Operations</a>
         </div>
@@ -79,11 +77,11 @@
 
       <div class="callout ok">
         <div class="callout-title">Recommended Custody Posture: Watch-Only + Hardware Signer</div>
-        In watch-only mode, <code>bmcbitcoind</code> and <code>bmc-gui</code> never touch private keys. You import account-level
-        output descriptors (<code>wpkh([mfp/84h/0h/0h]xpub.../0/*)</code>, Taproot <code>tr(...)</code>, or multisig),
-        verify receive addresses directly on your hardware device screen via <code>walletdisplayaddress</code>,
-        and sign transactions via USB HWI (<code>signtx</code>) or air-gapped <code>.psbt</code> / QR transfer.
-        Hot-wallet private key custody remains <strong>experimental</strong> until Argon2id+AEAD storage and an independent human cryptographic audit.
+        <p style="margin-bottom:0;">
+          In watch-only mode, <code>bmcbitcoind</code> and <code>bmc-gui</code> never hold private keys.
+          Import output descriptors, verify receive addresses on your hardware screen (<code>walletdisplayaddress</code>), and sign via USB HWI or air-gapped <code>.psbt</code>/QR.
+          Hot-wallet custody remains <strong>experimental</strong> (even with <code>BMCWENC2</code> ChaCha20-Poly1305 AEAD) until independent human audits are completed.
+        </p>
       </div>
 
       <section class="metrics">
@@ -111,78 +109,65 @@
 
       <h2 id="overview-screen">1. Wallet &amp; Node Overview</h2>
       <p>
-        At-a-glance confirmed, unconfirmed (mempool), and immature balances in BTC and sats, live sync progress bar,
-        <code>estimatesmartfee</code> fee targets (Fast / Normal / Economy), detected USB hardware signers, and recent transaction history.
-        Topbar status pills keep network, block height, peer count, and custody posture (<code>WATCH-ONLY</code> vs <code>HOT WALLET</code>) visible on every screen.
+        Shows confirmed, unconfirmed, and immature balances alongside live sync progress, fee targets (Fast / Normal / Economy), USB signers, and recent transactions.
+        Topbar pills keep network, height, peer count, and custody mode (<code>WATCH-ONLY</code> vs <code>HOT WALLET</code>) visible everywhere.
       </p>
       <figure class="gui-shot-card">
         <img src="assets/gui-overview.png" alt="bmc-gui Overview screen showing watch-only vault balance, mainnet sync status, live fee estimates, and recent transactions" loading="lazy" data-lightbox>
-        <figcaption>Overview &mdash; Watch-only vault synced at tip with live mempool fee estimates and Coldcard Mk4 detected over HWI.</figcaption>
+        <figcaption>Overview: Watch-only vault synced at tip with live mempool fee estimates and Coldcard Mk4 detected over HWI.</figcaption>
       </figure>
 
       <h2 id="receive-screen">2. Receive &amp; BIP21 QR Code</h2>
       <p>
-        Derives fresh, non-reusing addresses along standard <strong>BIP44 / BIP49 / BIP84 / BIP86</strong> paths
-        (persisted per-type in <code>wallet.idx</code>), renders crisp native BIP21 payment QR codes with optional amount and label,
-        and supports one-click hardware screen verification via <code>walletdisplayaddress</code>.
+        Derives fresh BIP44 / BIP49 / BIP84 / BIP86 addresses, renders native BIP21 payment QR codes, and verifies addresses on your hardware screen via <code>walletdisplayaddress</code>.
       </p>
       <figure class="gui-shot-card">
         <img src="assets/gui-receive.png" alt="bmc-gui Receive and QR screen showing BIP84 bech32 address, BIP21 QR code, and hardware wallet verification match" loading="lazy" data-lightbox>
-        <figcaption>Receive &amp; QR &mdash; Fresh BIP84 address with native BIP21 QR code and confirmed hardware wallet screen verification.</figcaption>
+        <figcaption>Receive &amp; QR: Fresh BIP84 address with native BIP21 QR code and confirmed hardware wallet screen verification.</figcaption>
       </figure>
 
       <h2 id="send-screen">3. Send &amp; Manual Coin Control</h2>
       <p>
-        Live recipient address validation (Taproot <code>bech32m</code>, Native SegWit <code>bech32</code>, Nested P2SH, Legacy),
-        <code>estimatesmartfee</code> presets, BIP174 PSBT v0 / BIP370 PSBT v2 selection, and manual UTXO Coin Control respecting frozen coins (<code>lockunspent</code>).
-        Watch-only wallets build unsigned PSBTs directly into the Hardware &amp; PSBT Workbench.
+        Validates Taproot, SegWit, P2SH, and Legacy addresses live, applies fee presets, and supports manual UTXO selection with frozen coins (<code>lockunspent</code>).
+        Watch-only wallets hand unsigned PSBTs straight to the PSBT Workbench.
       </p>
       <figure class="gui-shot-card">
         <img src="assets/gui-send.png" alt="bmc-gui Send and Coin Control screen with Taproot address validation, fee slider, and manual UTXO selection" loading="lazy" data-lightbox>
-        <figcaption>Send &amp; Coin Control &mdash; Validated Taproot recipient, 4 sat/vB target, manual UTXO selection, and frozen UTXO badge.</figcaption>
+        <figcaption>Send &amp; Coin Control: Validated Taproot recipient, 4 sat/vB target, manual UTXO selection, and frozen UTXO badge.</figcaption>
       </figure>
 
       <h2 id="psbt-screen">4. Hardware Signer (HWI) &amp; PSBT Workbench</h2>
       <p>
-        Full end-to-end PSBT pipeline: scan USB signers via <code>enumeratesigners</code>, inspect and decode payloads
-        (<code>decodepsbt</code> + <code>analyzepsbt</code>), update BIP32 derivation metadata for air-gapped signers,
-        save/load <code>.psbt</code> files or display QR, sign via USB HWI (<code>walletprocesspsbt</code> &rarr; HWI <code>signtx</code>),
-        combine multisig partial PSBTs, finalize, dry-run with <code>testmempoolaccept</code>, and broadcast.
+        Covers the full PSBT lifecycle: USB signer detection, decode/analyze inspection, air-gapped <code>.psbt</code> and QR transfer, HWI <code>signtx</code>, multisig combine, <code>testmempoolaccept</code> dry-run, and broadcast.
       </p>
       <figure class="gui-shot-card">
         <img src="assets/gui-psbt.png" alt="bmc-gui Hardware Signer and PSBT Workbench showing Coldcard Mk4 HWI signer and decoded PSBT payload" loading="lazy" data-lightbox>
-        <figcaption>Hardware &amp; PSBT Workbench &mdash; Connected USB HWI signer, decoded PSBT summary, and air-gapped .psbt/QR controls.</figcaption>
+        <figcaption>Hardware &amp; PSBT Workbench: Connected USB HWI signer, decoded PSBT summary, and air-gapped .psbt/QR controls.</figcaption>
       </figure>
 
       <h2 id="wallets-screen">5. Wallets, Descriptors &amp; Blockchain Rescan</h2>
       <p>
-        Create watch-only vaults, import account-level output descriptors, encrypt/unlock/backup wallets, and run
-        <code>rescanblockchain</code> with 1-click height presets (<code>Genesis (0)</code>, <code>SegWit (481,824)</code>,
-        <code>Taproot (709,632)</code>, <code>Last 1,000</code>, or <code>Last 10,000</code> blocks) and live scan status.
+        Create watch-only vaults, import descriptors, manage encryption and backups, and launch <code>rescanblockchain</code> with 1-click height presets (Genesis, SegWit, Taproot, or recent blocks).
       </p>
       <figure class="gui-shot-card">
         <img src="assets/gui-wallets.png" alt="bmc-gui Wallets, Descriptors and Blockchain Rescan screen with height presets and active descriptors" loading="lazy" data-lightbox>
-        <figcaption>Wallets &amp; Rescan &mdash; Watch-only vault management, 1-click rescan presets, and active BIP84 descriptors.</figcaption>
+        <figcaption>Wallets &amp; Rescan: Watch-only vault management, 1-click rescan presets, and active BIP84 descriptors.</figcaption>
       </figure>
 
       <h2 id="node-screen">6. Node Connection (<code>bmcbitcoind</code> Only), Peers &amp; Indexes</h2>
       <p>
-        <code>bmc-gui</code> verifies <code>getnetworkinfo</code> before issuing any wallet calls and connects
-        <strong>exclusively to Bitcoin Machine Code (<code>bmcbitcoind</code>) nodes</strong> (Bitcoin Core endpoints are refused).
-        Configure local <code>.cookie</code> auto-discovery or remote host/port/user/password RPC credentials
-        (saved automatically to <code>~/.bmc/gui_config.json</code> without persisting plaintext passwords),
-        inspect live inbound/outbound BIP324 v2 encrypted peers, and monitor all 5 zero-delay indexes
-        (<code>addrindex</code>, <code>blockfilterindex</code>, <code>coinstatsindex</code>, <code>txindex</code>, <code>txospenderindex</code>).
+        Verifies <code>getnetworkinfo</code> before wallet calls and connects exclusively to <code>bmcbitcoind</code> nodes.
+        Supports local <code>.cookie</code> discovery or remote RPC (never saving plaintext passwords), live BIP324 v2 peer inspection, and status for all 5 indexes.
       </p>
       <figure class="gui-shot-card">
         <img src="assets/gui-node.png" alt="bmc-gui Node and Connection screen showing JSON-RPC cookie settings, BIP324 v2 peers, and synced node indexes" loading="lazy" data-lightbox>
-        <figcaption>Node &amp; Connection &mdash; Local .cookie authentication, BIP324 v2 peers (including Tor v3), and 5 synced node indexes.</figcaption>
+        <figcaption>Node &amp; Connection: Local .cookie authentication, BIP324 v2 peers (including Tor v3), and 5 synced node indexes.</figcaption>
       </figure>
 
       <h2 id="install-run">Install, Build &amp; Connect</h2>
-      <h3>Option A: Prebuilt <code>v0.2.1</code> Release Binary</h3>
+      <h3>Option A: Prebuilt <code>v0.4.0</code> Release Binary</h3>
       <p>
-        Download your platform archive from the <a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.2.1" target="_blank" rel="noopener"><code>v0.2.1</code> release page</a>
+        Download your platform archive from the <a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.4.0" target="_blank" rel="noopener"><code>v0.4.0</code> release page</a>
         and extract <code>bmc-gui</code> (or <code>bmc-gui.exe</code> on Windows).
       </p>
 

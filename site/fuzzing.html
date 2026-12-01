@@ -3,18 +3,18 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Continuous Fuzzing &amp; Assembly Validation — Bitcoin Machine Code (bmc)</title>
+  <title>Continuous Fuzzing &amp; Assembly Validation - Bitcoin Machine Code (bmc)</title>
   <meta name="description" content="Continuous 24/7 adversarial fuzzing for Bitcoin Machine Code (bmc): double-sided PROT_NONE guard-paged assembly harnesses, 2.14M exec/s in-process Bitcoin Core v31.1 differential script oracle, ASan/UBSan C fuzzers, and cumulative ledger.">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Bitcoin Machine Code (bmc)">
-  <meta property="og:title" content="Continuous Fuzzing &amp; Assembly Validation — Bitcoin Machine Code (bmc)">
+  <meta property="og:title" content="Continuous Fuzzing &amp; Assembly Validation - Bitcoin Machine Code (bmc)">
   <meta property="og:description" content="916.93B+ mutated executions across 18 Linux x86-64 BMC-GAUNTLET targets + 188.26B macOS ARM64, 119.26B+ in-process Bitcoin Core v32.1 differential checks (0 mismatches), Valgrind ctgrind constant-time proof, PROT_NONE guard pages, and real assembly bugs caught &amp; pinned.">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/fuzzing.html">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Continuous Fuzzing &amp; Assembly Validation — Bitcoin Machine Code (bmc)">
+  <meta name="twitter:title" content="Continuous Fuzzing &amp; Assembly Validation - Bitcoin Machine Code (bmc)">
   <meta name="twitter:description" content="18-target Linux x86-64 + 6-target macOS ARM64 BMC-GAUNTLET fuzzing, 7 Core v32.1 differential oracles, Valgrind ctgrind constant-time verification, and 916.93B+ cumulative executions.">
   <meta name="twitter:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
@@ -63,12 +63,10 @@
     <div class="container">
       <h1>Continuous Fuzzing &amp; Assembly Validation</h1>
       <p class="lead">
-        Validating hand-authored x86-64 NASM and AArch64 assembly requires fuzzing machinery built specifically for machine code.
-        <strong><code>BMC-GAUNTLET</code></strong> combines <strong>double-sided hardware <code>PROT_NONE</code> guard pages</strong>,
-        a hand-authored <strong>x86-64/ARM64 ABI register-poison trampoline</strong>, <strong>7 in-process Bitcoin Core v32.1 &amp; <code>libsecp256k1</code> differential oracles</strong>,
-        <strong>Valgrind <code>ctgrind</code> constant-time secret-taint proofs</strong>, <strong>stateful mempool/PSBT/LSM storage chaos</strong>,
-        and <strong>6-worker Clang <code>libFuzzer</code> coverage guidance</strong> seeded from Core's <code>qa-assets</code> running 24/7,
-        plus a drop-in <strong><code>fuzz/bitcoinfuzz/</code></strong> C++20 cross-client differential module (added in <code>v0.3.0</code>).
+        Standard sanitizers cannot instrument hand-written assembly.
+        <strong><code>BMC-GAUNTLET</code></strong> pairs hardware <code>PROT_NONE</code> guard pages, ABI register-poison trampolines,
+        7 in-process Bitcoin Core v32.1 / <code>libsecp256k1</code> differential oracles, and Valgrind <code>ctgrind</code> proofs across
+        18 Linux x86-64 <code>libFuzzer</code> targets and 6 native macOS Apple Silicon AArch64 targets running 24/7.
       </p>
 
       <section id="snapshot" class="metrics">
@@ -99,14 +97,13 @@
       </section>
 
       <div class="callout ok" id="verified-snapshot">
-        <div class="callout-title">Verified Attestation Snapshot - <code>2026-12-01T05:59:10Z</code></div>
-        Latest cumulative totals recorded at commit <code>28d04c1b</code> (<code>v0.4.0</code>) on <code>Linux x86_64</code> + <code>Darwin arm64</code>:
-        <strong>916,928,818,883</strong> combined mutated executions over <strong>342.74 fuzz-hours</strong> (7030 completed slices),
-        including <strong>728,664,882,627</strong> Linux x86-64 executions across <strong>18 BMC-GAUNTLET targets</strong>
-        (<strong>119,260,727,046</strong> direct Core v32.1 / <code>libsecp256k1</code> differential checks, <strong>135,632</strong> unique corpus seeds,
-        <strong>10,629</strong> tracked edges). Plus <strong>188,263,936,256</strong> native <code>Darwin arm64</code> Apple Silicon executions (1596 slices, 0 crashes, updated <code>2026-12-01T05:48:59Z</code>).
-        Total across both ISAs: <strong>0 crashes</strong> and <strong>0 mismatches</strong>. Valgrind <code>ctgrind</code> constant-time proof: <strong>PASS</strong> (0 secret-dependent branches/loads). Full Markdown ledger:
-        <a href="https://github.com/BobClawblaw/bitcoinmachinecode/blob/main/docs/audits/FUZZING_ATTESTATION.md" target="_blank" rel="noopener"><code>docs/audits/FUZZING_ATTESTATION.md</code></a>.
+        <div class="callout-title">Verified Attestation Snapshot - <code>2026-12-01T05:59:10Z</code> (<code>v0.4.0</code> @ <code>28d04c1b</code>)</div>
+        <ul>
+          <li><strong>Combined total:</strong> <strong>916,928,818,883</strong> mutated executions across <strong>342.74 fuzz-hours</strong> (7030 slices), <strong>0 crashes</strong>, and <strong>0 mismatches</strong>. Valgrind <code>ctgrind</code>: <strong>PASS</strong> (0 secret-dependent branches/loads).</li>
+          <li><strong>Linux x86-64:</strong> <strong>728,664,882,627</strong> executions across <strong>18 BMC-GAUNTLET targets</strong> (<strong>119,260,727,046</strong> Core v32.1 / <code>libsecp256k1</code> differential checks, <strong>135,632</strong> seeds, <strong>10,629</strong> edges).</li>
+          <li><strong>macOS Apple Silicon (<code>Darwin arm64</code>):</strong> <strong>188,263,936,256</strong> native executions across 6 workers (1596 slices, 0 crashes, updated <code>2026-12-01T05:48:59Z</code>).</li>
+        </ul>
+        <p style="margin-bottom:0;">Full Markdown ledger: <a href="https://github.com/BobClawblaw/bitcoinmachinecode/blob/main/docs/audits/FUZZING_ATTESTATION.md" target="_blank" rel="noopener"><code>docs/audits/FUZZING_ATTESTATION.md</code></a>.</p>
       </div>
 
       <h2 id="architecture">1. Assembly-Native Fuzzing &amp; Differential Architecture</h2>
@@ -130,7 +127,7 @@
           <text x="30" y="57" fill="#9aa7bd" font-size="11.5">Every assembly input runs TWICE per fuzz iteration:</text>
 
           <!-- Pass 1: Right-aligned -->
-          <text x="30" y="84" fill="#9aa7bd" font-size="11" font-family="monospace">Pass 1 (Over-read trap &mdash; flush to upper guard):</text>
+          <text x="30" y="84" fill="#9aa7bd" font-size="11" font-family="monospace">Pass 1 (Over-read trap - flush to upper guard):</text>
           <rect x="30" y="92" width="76" height="32" rx="4" fill="rgba(248,81,73,0.18)" stroke="#f85149" stroke-width="1.2"/>
           <text x="41" y="112" fill="#f85149" font-size="10.5" font-weight="700">PROT_NONE</text>
           <rect x="108" y="92" width="142" height="32" rx="4" fill="rgba(127,127,127,0.10)" stroke="#32405e" stroke-width="1"/>
@@ -141,7 +138,7 @@
           <text x="369" y="112" fill="#f85149" font-size="10.5" font-weight="700">PROT_NONE</text>
 
           <!-- Pass 2: Left-aligned -->
-          <text x="30" y="150" fill="#9aa7bd" font-size="11" font-family="monospace">Pass 2 (Under-read / wrap trap &mdash; flush to lower guard):</text>
+          <text x="30" y="150" fill="#9aa7bd" font-size="11" font-family="monospace">Pass 2 (Under-read / wrap trap - flush to lower guard):</text>
           <rect x="30" y="158" width="76" height="32" rx="4" fill="rgba(248,81,73,0.22)" stroke="#f85149" stroke-width="1.6"/>
           <text x="41" y="178" fill="#f85149" font-size="10.5" font-weight="700">PROT_NONE</text>
           <rect x="108" y="158" width="104" height="32" rx="4" fill="rgba(247,147,26,0.24)" stroke="#f7931a" stroke-width="1.4"/>
@@ -157,7 +154,7 @@
           <!-- Panel B: In-Process Differential Oracle -->
           <rect x="470" y="14" width="436" height="236" rx="10" fill="rgba(63,185,80,0.06)" stroke="#3fb950" stroke-width="1.4"/>
           <text x="486" y="38" fill="currentColor" font-weight="700" font-size="13.5">B. In-Process Core v32.1 Differential Oracle (2.14M exec/s)</text>
-          <text x="486" y="57" fill="#9aa7bd" font-size="11.5">Zero fork/pipe IPC &mdash; single process comparing both VMs on every input:</text>
+          <text x="486" y="57" fill="#9aa7bd" font-size="11.5">Zero fork/pipe IPC - single process comparing both VMs on every input:</text>
 
           <rect x="488" y="76" width="148" height="44" rx="7" fill="rgba(88,166,255,0.14)" stroke="#58a6ff" stroke-width="1.4"/>
           <text x="502" y="96" fill="currentColor" font-weight="700" font-size="11.5">Mutated Input</text>
@@ -182,58 +179,45 @@
 
       <div class="card-grid">
         <div class="card">
-          <h3>Guard Pages &amp; ABI Poison Trampoline</h3>
+          <h3>Guard Pages &amp; ABI Poison</h3>
           <p>
-            Every assembly target (<code>tx_parse</code>/<code>tx_txid</code>, <code>cons_verify</code>, <code>script_eval</code>,
-            <code>p2p</code>/<code>cmpct</code>, <code>bech32</code>, <code>sha256</code>, <code>muhash</code>, <code>ecdsa</code>) runs
-            flush against double-sided <code>PROT_NONE</code> pages AND through <code>fuzz/abi_poison.S</code>&mdash;filling every
-            callee-saved register (x86-64 <code>rbx, rbp, r12&ndash;r15</code> + <code>DF==0</code> &rarr; <code>ud2</code>;
-            ARM64 <code>x19&ndash;x28</code> + <code>d8&ndash;d15</code> &rarr; <code>brk #0x51a0</code>) with per-input poison on every call.
+            Every assembly target runs flush against double-sided <code>PROT_NONE</code> pages and through <code>fuzz/abi_poison.S</code>.
+            Callee-saved registers (x86-64 <code>rbx, rbp, r12-r15</code> + <code>DF==0</code>; ARM64 <code>x19-x28</code> + <code>d8-d15</code>) are poisoned and verified on every call.
           </p>
         </div>
         <div class="card">
-          <h3>7 Core v32.1 &amp; <code>libsecp256k1</code> Diff Oracles</h3>
+          <h3>7 Core v32.1 Diff Oracles</h3>
           <p>
-            Zero subprocess/pipe overhead&mdash;7 in-process differential harnesses link <code>bmc</code> directly against Bitcoin Core v32.1
-            static libraries: <code>EvalScript</code> (2.14M/s), <code>CTransaction</code> (txid/wtxid), <code>MuHash3072</code> (ADX/IFMA/shard),
-            <code>libsecp256k1</code> (ECDSA + ElligatorSwift ECDH), <code>BIP324Cipher</code> (v2 handshake, AEAD &amp; forged-tag rejection),
-            <code>bech32</code>/<code>bech32m</code> + <code>CSHA256</code>, and BIP158 <code>GCSFilter</code>.
+            Seven in-process harnesses link directly against Bitcoin Core v32.1 and <code>libsecp256k1</code> with zero IPC overhead:
+            <code>EvalScript</code>, <code>CTransaction</code>, <code>MuHash3072</code>, ECDSA/ElligatorSwift, <code>BIP324Cipher</code>, <code>bech32</code>/<code>CSHA256</code>, and BIP158 <code>GCSFilter</code>.
           </p>
         </div>
         <div class="card">
-          <h3>Valgrind <code>ctgrind</code> Constant-Time Proof</h3>
+          <h3>Valgrind <code>ctgrind</code> CT Proof</h3>
           <p>
-            <code>fuzz/ctgrind_secp256k1.c</code> taints secret 256-bit scalars with <code>VALGRIND_MAKE_MEM_UNDEFINED</code> and executes
-            all 5 constant-time <code>secp256k1</code> ASM routines (<code>_gen_ct</code>, <code>_ct</code>, <code>_win_ct</code>,
-            <code>_glv_ct</code>, <code>_glvj_ct</code>) under Valgrind Memcheck&mdash;catching any secret-dependent branch or memory load
-            (already caught and eliminated 6 real GLV branches on run 1).
+            <code>fuzz/ctgrind_secp256k1.c</code> taints secret 256-bit scalars and runs all 5 constant-time <code>secp256k1</code> ASM routines under Valgrind Memcheck.
+            Caught and eliminated 6 secret-dependent GLV branches on run 1.
           </p>
         </div>
         <div class="card">
-          <h3>Stateful Mempool, Custody &amp; LSM Chaos</h3>
+          <h3>Stateful Mempool, PSBT &amp; LSM Chaos</h3>
           <p>
-            Beyond stateless parsers, Phase 3 drives deep stateful invariants: <code>fuzz_cluster_mempool</code> (DAG topology, chunk
-            monotonicity &amp; Dinkelbach optimality), <code>fuzz_psbt_descriptor</code> (PSBT v0/v2 Updater &amp; output descriptors&mdash;caught
-            <code>psbt_update.c</code> heap OOB in 45 min), <code>fuzz_wallet_coinsel</code> (BnB/SRD/Knapsack exact satoshi conservation),
-            <code>fuzz_p2p_cmpct_asm</code> (BIP152 compact blocks), and <code>fuzz_utxo_lsm_chaos</code> (Put/Del/Flush/Compact/Reload model check).
+            Exercises stateful invariants across <code>fuzz_cluster_mempool</code> (DAG/chunk rules), <code>fuzz_psbt_descriptor</code> (caught a heap OOB in 45 min),
+            <code>fuzz_wallet_coinsel</code> (exact satoshi conservation), <code>fuzz_p2p_cmpct_asm</code>, and <code>fuzz_utxo_lsm_chaos</code>.
           </p>
         </div>
         <div class="card">
-          <h3>Coverage Guidance &amp; <code>llvm-cov</code> Telemetry</h3>
+          <h3><code>libFuzzer</code> &amp; <code>llvm-cov</code> Telemetry</h3>
           <p>
-            All 18 targets run under Clang <code>libFuzzer</code> (with ASan + UBSan on C boundaries) seeded from Bitcoin Core's public
-            <code>qa-assets</code> OSS-Fuzz corpora (<strong>73,000+ unique seeds</strong>, <strong>10,400+ tracked edges</strong>).
-            <code>fuzz/measure_coverage.py</code> periodically replays live corpora through <code>-fprofile-instr-generate</code> binaries
-            to track real <code>llvm-cov</code> line, branch, and function coverage (<strong>61.0%</strong> lines / <strong>60.8%</strong> branches).
+            All 18 Linux targets run Clang <code>libFuzzer</code> (+ ASan/UBSan on C) seeded from Core's <code>qa-assets</code> corpora.
+            <code>measure_coverage.py</code> tracks real C-boundary line and branch coverage (~61%).
           </p>
         </div>
         <div class="card">
-          <h3>Cross-ISA ARM64 Corpus Replay</h3>
+          <h3>Native Apple Silicon AArch64 Runner</h3>
           <p>
-            <code>fuzz/replay_arm64_cross_isa.sh</code> syncs coverage-discovered x86-64 corpora onto Apple Silicon and replays every seed
-            through the AArch64 assembly ports (<code>port/osx/*.S</code>) with ARM64 <code>PROT_NONE</code> guard pages and
-            <code>x19&ndash;x28</code> / <code>d8&ndash;d15</code> register-poison verification&mdash;catching architecture-specific defects
-            that x86-64 runs alone cannot reach.
+            A dedicated 6-worker macOS ARM64 runner continuously fuzzes <code>port/osx/*.S</code> with ARM64 guard pages and ABI poison,
+            syncing nightly stats into this ledger alongside cross-ISA corpus replay.
           </p>
         </div>
       </div>
@@ -610,7 +594,7 @@
               <td>2026-11-28</td>
               <td><code>fuzz_tx_asm</code><br><span class="badge b-crit">REMOTE SIGSEGV</span></td>
               <td>macOS ARM64<br>(<code>port/osx/bitcoin_tx.S</code>)</td>
-              <td>In <code>_tx_txid</code>, comparing a non-canonical 9-byte <code>0xff</code> CompactSize script length loaded <code>#0x02000000</code> into <code>x9</code>&mdash;clobbering the live input cursor register <code>x9</code> in both input and output loops and causing an out-of-bounds read at <code>0x02000008</code>.</td>
+              <td>In <code>_tx_txid</code>, comparing a non-canonical 9-byte <code>0xff</code> CompactSize script length loaded <code>#0x02000000</code> into <code>x9</code>-clobbering the live input cursor register <code>x9</code> in both input and output loops and causing an out-of-bounds read at <code>0x02000008</code>.</td>
               <td>Changed both comparisons to scratch register <code>x13</code> (<code>dbaff5b3</code>). Pinned minimal crashing input as deterministic seed <code>05_ff_scriptlen_arm64_clobber.bin</code> in <code>fuzz/gen_seeds.py</code> (replayed on every CI run).</td>
             </tr>
             <tr>
@@ -665,19 +649,14 @@
 
       <h2 id="scope-limits">5. Honest Scope Limits &amp; Remaining Milestones</h2>
       <div class="callout warn">
-        <div class="callout-title">What <code>BMC-GAUNTLET</code> Proves Today &mdash; and What Remains</div>
+        <div class="callout-title">What <code>BMC-GAUNTLET</code> Proves Today - and What Remains</div>
         <p>
-          <strong><code>BMC-GAUNTLET</code> (all 4 phases live)</strong> now runs 18 Clang <code>libFuzzer</code> coverage-guided
-          targets across 6 idle-priority workers seeded from Bitcoin Core's <code>qa-assets</code> corpus (48,000+ inputs),
-          7 in-process Bitcoin Core v32.1 / <code>libsecp256k1</code> differential oracles (<code>EvalScript</code>, <code>CTransaction</code>,
-          <code>MuHash3072</code>, <code>libsecp256k1</code>, <code>BIP324Cipher</code>, <code>bech32</code>/<code>CSHA256</code>, and BIP158
-          <code>GCSFilter</code>), an x86-64/ARM64 assembly ABI register-poison trampoline, stateful cluster-mempool &amp; LSM storage chaos,
-          <code>llvm-cov</code> coverage telemetry, and Valgrind <code>ctgrind</code> constant-time proofs.
+          <strong><code>BMC-GAUNTLET</code></strong> runs 18 Linux x86-64 <code>libFuzzer</code> targets (including 7 in-process Core v32.1 / <code>libsecp256k1</code> oracles) plus 6 native macOS Apple Silicon AArch64 targets 24/7, publishing cumulative dual-ISA results daily at <code>06:00 UTC</code>.
         </p>
         <ul style="margin-bottom:0;">
-          <li><strong>Multi-Month Soak Time:</strong> Coverage-guided differential fuzzing compounds over months&mdash;the 24/7 service publishes updated cumulative stats daily at <code>06:00 UTC</code> via <code>bmc-fuzz-publish.timer</code>.</li>
-          <li><strong>Live Network &amp; Multi-Node Regtest Chaos:</strong> In-process P2P framing (<code>fuzz_p2p_cmpct_asm</code>) and BIP324 cipher parity are verified, while adversarial live-socket multi-node eclipse/reorg fuzzing remains separate.</li>
-          <li><strong>Ecosystem Differential Integration:</strong> Registering <code>bmc</code> as an independent consensus/script target in upstream <code>bitcoinfuzz</code> alongside Bitcoin Core, <code>btcd</code>, and <code>rust-bitcoin</code> remains a follow-on milestone.</li>
+          <li><strong>Multi-Month Soak Time:</strong> Coverage-guided differential fuzzing compounds over months and years; soak time is still accruing.</li>
+          <li><strong>Live Multi-Node Network Chaos:</strong> In-process P2P framing and BIP324 parity are verified; adversarial live-socket multi-node eclipse/reorg fuzzing remains separate.</li>
+          <li><strong>Upstream <code>bitcoinfuzz</code> Registration:</strong> Our <code>fuzz/bitcoinfuzz/</code> module is in-tree; upstream registration alongside Core, <code>btcd</code>, and <code>rust-bitcoin</code> is a follow-on milestone.</li>
         </ul>
       </div>
 

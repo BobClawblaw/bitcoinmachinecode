@@ -65,11 +65,8 @@
         <div class="hero-kicker">Hand-Authored Assembly (x86-64 NASM &amp; AArch64) + Shared C</div>
         <h1>Bitcoin Machine Code (<code>bmc</code>)</h1>
         <p class="lead">
-          A full validating Bitcoin node built from scratch in assembly and C for Linux x86-64, macOS Apple Silicon (ARM64),
-          and Windows x86-64. Verified differentially against Bitcoin Core v32.1 with byte-identical UTXO set MuHash3072 digests,
-          optional <code>libbitcoinkernel</code> shadow/primary consensus (<code>--consensus-engine=bmc|dual|kernel</code>),
-          <code>BMCWENC2</code> ChaCha20-Poly1305 AEAD wallet encryption, cluster mempool policy, BIP324 encrypted transport,
-          native Esplora/REST/ZMQ, bit-identical reproducible builds, and a 491-command static &amp; dynamic test gate.
+          An experimental, full validating Bitcoin node written from scratch in x86-64/AArch64 assembly and C for Linux, macOS Apple Silicon, and Windows.
+          Differentially verified against Bitcoin Core v32.1 with identical UTXO MuHash3072 digests, optional live <code>libbitcoinkernel.so</code> shadow validation, and a pure native Rust GUI.
         </p>
         <div class="hero-actions">
           <a class="btn-primary" href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.4.0" target="_blank" rel="noopener">Download v0.4.0 + GUI</a>
@@ -84,10 +81,8 @@
 
       <div class="callout warn">
         <div class="callout-title">Experimental Software Notice</div>
-        <code>bmc</code> is 100% AI-authored software verified differentially against Bitcoin Core v31.1 and hardened across multiple security
-        audits and formal verification tracks, including the comprehensive <a href="security-audit.html">2026-11-27 audit remediation</a>.
-        It has not received an independent human audit of its consensus and cryptographic assembly. Run it for research, benchmarking,
-        and evaluation without holding production funds; use <a href="https://bitcoincore.org" target="_blank" rel="noopener">Bitcoin Core</a> for custody.
+        <code>bmc</code> is 100% AI-authored software with 0 independent human audits and a bus factor of 1.
+        Use it for research, benchmarking, and study without real funds; run <a href="https://bitcoincore.org" target="_blank" rel="noopener">Bitcoin Core</a> for custody.
       </div>
 
       <section class="metrics">
@@ -122,58 +117,50 @@
         <div class="card">
           <h3>Consensus &amp; Cryptography</h3>
           <p>
-            Full validation from genesis: Legacy, P2SH, SegWit v0 (BIP141/143/144), Taproot key-path &amp; script-path (BIP340/341/342),
-            CSV/CLTV/NULLDUMMY, BIP30, BIP94 testnet4 timewarp, and BIP325 Signet. Script activation flags are auto-generated directly from Bitcoin Core v31.1 source.
-            Hand-written secp256k1 assembly uses constant-time complete formulas, safegcd inversion, and GLV wNAF.
+            Validates Legacy, P2SH, SegWit v0, Taproot (BIP340/341/342), BIP94 testnet4, and Signet from genesis.
+            Script flags are generated directly from Bitcoin Core v32.1, with optional live <code>libbitcoinkernel.so</code> shadow checking.
           </p>
         </div>
         <div class="card">
-          <h3>Custom LSM UTXO Engine &amp; Archive</h3>
+          <h3>LSM UTXO Engine &amp; Archive</h3>
           <p>
-            Append-only framed block archive (<code>blk*.dat</code>, packed <code>rev*.dat</code> undo for full-chain reorgs, <code>index.dat</code>,
-            <code>headers.dat</code>, <code>chainwork.dat</code>) paired with a crash-consistent LSM UTXO store featuring bounded memtables,
-            async forked flushes, Bloom-filtered sorted runs, leveled compaction, and optional <code>pread</code> low-memory mode.
+            Monotonic block archive (<code>blk*.dat</code>) plus Core-compressed v2 undo (<code>rev*.dat</code>) for arbitrary-depth reorgs.
+            Backed by a crash-consistent LSM UTXO store with Bloom filters, leveled compaction, and bounded <code>pread</code> mode.
           </p>
         </div>
         <div class="card">
-          <h3>Core v31.1 Cluster Mempool</h3>
+          <h3>Core v32.1 Cluster Mempool</h3>
           <p>
-            Shared cross-process mempool with optimal cluster linearization (64 tx / 101 kvB), full RBF with feerate-diagram verification,
-            TRUC (BIP431 v3), ephemeral dust, atomic <code>submitpackage</code> &amp; 1p1c package relay, Core-format <code>mempool.dat</code>,
-            and a byte-identical port of Core's block-policy fee estimator (<code>estimatesmartfee</code>).
+            Cross-process mempool with optimal cluster linearization (64 tx / 101 kvB), full RBF feerate diagrams, TRUC (v3), and ephemeral dust.
+            Includes atomic <code>submitpackage</code>, 1p1c relay, and Core's fee estimator.
           </p>
         </div>
         <div class="card">
           <h3>P2P &amp; Privacy Networks</h3>
           <p>
-            Native IPv4, IPv6, Tor v3 (ephemeral onion service + SAFECOOKIE + per-connection stream isolation), I2P (SAM 3.1), and CJDNS.
-            Full BIP324 v2 encrypted transport with v1 fallback, BIP152 compact blocks in both directions, BIP155 <code>addrv2</code>,
-            BIP157/158 compact block filters, BIP339 <code>wtxidrelay</code>, and ASMap bucketing.
+            Speaks IPv4, IPv6, Tor v3 (ephemeral onions + SAFECOOKIE), I2P (SAM 3.1), and CJDNS with ASMap bucketing.
+            Supports BIP324 v2 encrypted transport, BIP152 compact blocks, BIP155 <code>addrv2</code>, and BIP157/158 filters.
           </p>
         </div>
         <div class="card">
-          <h3>Native Desktop GUI, Hardware PSBT &amp; Wallet</h3>
+          <h3>Native Rust GUI &amp; AEAD Wallet</h3>
           <p>
-            Pure native Rust <code>bmc-gui</code> (<code>egui</code>/<code>eframe</code> &mdash; zero WebView/JS) for macOS, Linux, and Windows
-            with BIP21 QR codes, Coin Control, Watch-Only descriptor vaults, USB HWI hardware signing (<code>signtx</code>),
-            standard BIP44/49/84/86 derivation, live reorg-safe wallet catch-up, Miniscript (97/97 Core vectors), PSBT v0/v2, and MuSig2.
+            Pure native Rust <code>bmc-gui</code> (<code>egui</code>/<code>eframe</code>, zero WebView) for macOS, Linux, and Windows.
+            Includes <code>BMCWENC2</code> ChaCha20-Poly1305 encryption, Coin Control, BIP21 QR, HWI hardware PSBT, Miniscript, and MuSig2.
           </p>
         </div>
         <div class="card">
           <h3>Zero-Delay Indexes &amp; Esplora</h3>
           <p>
-            <code>txindex</code>, <code>txospenderindex</code>, <code>coinstatsindex</code> (incremental MuHash), <code>blockfilterindex</code>,
-            and native <code>addrindex</code> are built as sorted runs + bounded tails <em>during</em> IBD. An in-process Esplora facade
-            (<code>bmc.esploraport</code>) powers an unpatched <code>mempool.space</code> instance directly.
+            Builds <code>txindex</code>, <code>txospenderindex</code>, <code>coinstatsindex</code>, <code>blockfilterindex</code>, and <code>addrindex</code> during IBD via <code>posix_spawn()</code> workers.
+            An in-process Esplora server powers <code>mempool.space</code> with no external indexer.
           </p>
         </div>
       </div>
 
       <h2 id="desktop-gui">Native Desktop GUI (<code>bmc-gui</code>)</h2>
       <p>
-        Bundled in all <code>v0.2.0</code> release archives for macOS Apple Silicon, Linux x86-64, and Windows x86-64:
-        a pure native Rust <code>egui</code>/<code>eframe</code> desktop wallet and node console (~4.8 MB stripped, zero Electron/WebView)
-        designed for <strong>Watch-Only + Hardware Signer (PSBT/HWI)</strong> workflows. Switch tabs below or click any screenshot to zoom
+        Bundled in all <code>v0.4.0</code> releases (~4.8 MB stripped, zero Electron/WebView), built for <strong>Watch-Only + Hardware Signer (PSBT/HWI)</strong> workflows
         (<a href="gui.html">full walkthrough &rarr;</a>).
       </p>
       <div class="gui-showcase" data-gui-tabs>
@@ -188,42 +175,42 @@
         <div class="gui-panel active" data-panel="overview">
           <img src="assets/gui-overview.png" alt="bmc-gui Overview screen showing watch-only vault balance, mainnet sync progress, live fee estimates, and recent transactions" loading="lazy" data-lightbox>
           <div class="gui-caption">
-            <span><strong>Overview</strong> &mdash; Watch-only balance, mempool unconfirmed funds, live <code>estimatesmartfee</code>, and USB hardware signer status.</span>
+            <span><strong>Overview</strong>: Watch-only balance, mempool unconfirmed funds, live <code>estimatesmartfee</code>, and USB hardware signer status.</span>
             <a href="gui.html#overview-screen">Details &rarr;</a>
           </div>
         </div>
         <div class="gui-panel" data-panel="receive">
           <img src="assets/gui-receive.png" alt="bmc-gui Receive and QR screen showing BIP84 address, BIP21 QR code, and hardware wallet verification" loading="lazy" data-lightbox>
           <div class="gui-caption">
-            <span><strong>Receive &amp; QR</strong> &mdash; Non-reusing BIP44/49/84/86 addresses, native BIP21 QR code, and <code>walletdisplayaddress</code> device verification.</span>
+            <span><strong>Receive &amp; QR</strong>: Non-reusing BIP44/49/84/86 addresses, native BIP21 QR code, and <code>walletdisplayaddress</code> device verification.</span>
             <a href="gui.html#receive-screen">Details &rarr;</a>
           </div>
         </div>
         <div class="gui-panel" data-panel="send">
           <img src="assets/gui-send.png" alt="bmc-gui Send and Coin Control screen with Taproot address validation and manual UTXO selection" loading="lazy" data-lightbox>
           <div class="gui-caption">
-            <span><strong>Send &amp; Coin Control</strong> &mdash; Live Taproot/SegWit address validation, fee presets, PSBT v0/v2 selector, and manual UTXO Coin Control.</span>
+            <span><strong>Send &amp; Coin Control</strong>: Live Taproot/SegWit address validation, fee presets, PSBT v0/v2 selector, and manual UTXO Coin Control.</span>
             <a href="gui.html#send-screen">Details &rarr;</a>
           </div>
         </div>
         <div class="gui-panel" data-panel="psbt">
           <img src="assets/gui-psbt.png" alt="bmc-gui Hardware Signer and PSBT Workbench showing Coldcard Mk4 HWI signer and decoded PSBT" loading="lazy" data-lightbox>
           <div class="gui-caption">
-            <span><strong>Hardware &amp; PSBT Workbench</strong> &mdash; USB HWI <code>signtx</code>, air-gapped <code>.psbt</code>/QR export, decode/analyze, combine, finalize, and broadcast.</span>
+            <span><strong>Hardware &amp; PSBT Workbench</strong>: USB HWI <code>signtx</code>, air-gapped <code>.psbt</code>/QR export, decode/analyze, combine, finalize, and broadcast.</span>
             <a href="gui.html#psbt-screen">Details &rarr;</a>
           </div>
         </div>
         <div class="gui-panel" data-panel="wallets">
           <img src="assets/gui-wallets.png" alt="bmc-gui Wallets, Descriptors and Blockchain Rescan screen with height presets" loading="lazy" data-lightbox>
           <div class="gui-caption">
-            <span><strong>Wallets &amp; Rescan</strong> &mdash; Watch-only descriptor import, 1-click rescan height presets, and live scan progress.</span>
+            <span><strong>Wallets &amp; Rescan</strong>: Watch-only descriptor import, 1-click rescan height presets, and live scan progress.</span>
             <a href="gui.html#wallets-screen">Details &rarr;</a>
           </div>
         </div>
         <div class="gui-panel" data-panel="node">
           <img src="assets/gui-node.png" alt="bmc-gui Node and Connection screen showing local cookie settings, BIP324 v2 peers, and synced indexes" loading="lazy" data-lightbox>
           <div class="gui-caption">
-            <span><strong>Node &amp; Connection</strong> &mdash; Saved <code>.cookie</code> / RPC config, BIP324 v2 encrypted peers, and all 5 zero-delay indexes.</span>
+            <span><strong>Node &amp; Connection</strong>: Saved <code>.cookie</code> / RPC config, BIP324 v2 encrypted peers, and all 5 zero-delay indexes.</span>
             <a href="gui.html#node-screen">Details &rarr;</a>
           </div>
         </div>
@@ -300,20 +287,17 @@
         </svg>
       </div>
 
-      <h2 id="platforms">Prebuilt <code>v0.2.0</code> Releases &amp; Multi-Platform Builds</h2>
+      <h2 id="platforms">Prebuilt <code>v0.4.0</code> Releases &amp; Multi-Platform Builds</h2>
       <p>
-        Official <a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.2.0" target="_blank" rel="noopener"><strong><code>v0.2.0</code> release archives</strong></a>
-        (wire identity <code>/BitcoinMachineCode:0.2.0/</code>) are automatically built, verified, and checksummed by GitHub Actions
-        (<code>.github/workflows/release.yml</code>) for all three native platforms from a single <code>main</code> tree.
-        Each archive bundles <code>bmcbitcoind</code>, <strong><code>bmc-gui</code></strong> (native Rust desktop app), <code>bmc_cli</code>, <code>bmc_wallet_cli</code>, all 5 runtime index helpers,
-        <code>config/bitcoin.sample.conf</code>, <code>README.md</code>, and <code>LICENSE</code>.
+        Official <a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.4.0" target="_blank" rel="noopener"><strong><code>v0.4.0</code> release archives</strong></a>
+        bundle <code>bmcbitcoind</code>, <strong><code>bmc-gui</code></strong>, <code>bmc_cli</code>, <code>bmc_wallet_cli</code>, and all 5 index helpers with <code>SHA256SUMS.txt</code>.
       </p>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>Platform</th>
-              <th><code>v0.2.0</code> Release Download (Node + GUI)</th>
+              <th><code>v0.4.0</code> Release Download (Node + GUI)</th>
               <th>Assembly Backend</th>
               <th>Build &amp; Test From Source</th>
             </tr>
@@ -321,25 +305,25 @@
           <tbody>
             <tr>
               <td><strong>Linux x86-64</strong> (Primary)</td>
-              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.2.0/bmc-v0.2.0-linux-x86_64.tar.gz" target="_blank" rel="noopener"><code>bmc-v0.2.0-linux-x86_64.tar.gz</code></a></td>
+              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.4.0/bmc-v0.4.0-linux-x86_64.tar.gz" target="_blank" rel="noopener"><code>bmc-v0.4.0-linux-x86_64.tar.gz</code></a></td>
               <td>NASM ELF64 (<code>asm/*.asm</code>, SysV ABI, optional SHA-NI / AVX2 / CUDA)</td>
               <td><code>make -C asm runtime</code><br><code>cd gui &amp;&amp; cargo build --release</code></td>
             </tr>
             <tr>
               <td><strong>macOS Apple Silicon</strong> (Darwin ARM64)</td>
-              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.2.0/bmc-v0.2.0-macos-arm64.tar.gz" target="_blank" rel="noopener"><code>bmc-v0.2.0-macos-arm64.tar.gz</code></a></td>
+              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.4.0/bmc-v0.4.0-macos-arm64.tar.gz" target="_blank" rel="noopener"><code>bmc-v0.4.0-macos-arm64.tar.gz</code></a></td>
               <td>AArch64 Mach-O (<code>port/osx/*.S</code>, libc-linked, <code>F_FULLFSYNC</code>)</td>
               <td><code>port/osx/build_daemon.sh</code><br><code>cd gui &amp;&amp; cargo build --release</code></td>
             </tr>
             <tr>
               <td><strong>Windows 10/11 x86-64</strong></td>
-              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.2.0/bmc-v0.2.0-windows-x86_64.zip" target="_blank" rel="noopener"><code>bmc-v0.2.0-windows-x86_64.zip</code></a></td>
+              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.4.0/bmc-v0.4.0-windows-x86_64.zip" target="_blank" rel="noopener"><code>bmc-v0.4.0-windows-x86_64.zip</code></a></td>
               <td>Same <code>asm/*.asm</code> (<code>-f win64</code>) + <code>port/win/winsys/</code> Linux syscall layer</td>
               <td><code>python port\win\build.py daemon:bmcbitcoind</code><br><code>cd gui &amp;&amp; cargo build --release</code></td>
             </tr>
             <tr>
               <td><strong>Checksums</strong></td>
-              <td colspan="3"><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.2.0/SHA256SUMS.txt" target="_blank" rel="noopener"><code>SHA256SUMS.txt</code></a> &mdash; verify with <code>sha256sum -c SHA256SUMS.txt</code> (or <code>shasum -a 256 -c SHA256SUMS.txt</code> on macOS)</td>
+              <td colspan="3"><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.4.0/SHA256SUMS.txt" target="_blank" rel="noopener"><code>SHA256SUMS.txt</code></a> (verify with <code>sha256sum -c SHA256SUMS.txt</code> or <code>shasum -a 256 -c SHA256SUMS.txt</code> on macOS)</td>
             </tr>
           </tbody>
         </table>
@@ -419,7 +403,7 @@ WantedBy=multi-user.target</code></pre>
       </div>
 
       <footer class="footer">
-        <span>Bitcoin Machine Code (<code>bmc</code>) &mdash; Documentation</span>
+        <span>Bitcoin Machine Code (<code>bmc</code>) - Documentation</span>
         <span><a href="architecture.html">Next: Architecture &amp; Internals &rarr;</a></span>
       </footer>
     </div>

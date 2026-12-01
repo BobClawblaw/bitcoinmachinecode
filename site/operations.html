@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Operations, Networking &amp; RPC — Bitcoin Machine Code (bmc)</title>
+  <title>Operations, Networking &amp; RPC - Bitcoin Machine Code (bmc)</title>
   <meta name="description" content="Operator guide for bmcbitcoind: Tor/I2P/CJDNS/BIP324, 162 JSON-RPCs, REST, built-in Esplora for mempool.space, HD wallet/Miniscript/MuSig2, native ZMQ, and bitcoin.conf.">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="Operations, Networking &amp; RPC — Bitcoin Machine Code (bmc)">
+  <meta property="og:title" content="Operations, Networking &amp; RPC - Bitcoin Machine Code (bmc)">
   <meta property="og:description" content="Full operator reference for P2P privacy networks, JSON-RPC/REST/Esplora, HD wallet &amp; MuSig2, native ZMQ, and atomic upgrades.">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/operations.html">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
@@ -74,10 +74,8 @@
         <div class="card">
           <h3>Tor v3 &amp; Stream Isolation</h3>
           <p>
-            Configure <code>onion=127.0.0.1:9050</code> (or <code>proxy=</code> for all networks). With <code>listenonion=1</code>
-            and <code>torcontrol=127.0.0.1:9051</code>, authenticates via HASHEDPASSWORD / NULL / SAFECOOKIE (never plaintext cookie)
-            and publishes a persistent v3 onion service. All proxied connections (onion, IPv4, IPv6, DNS, and seed gathers) use random
-            per-connection SOCKS5 credentials (<code>proxyrandomize=1</code>) for Tor circuit isolation.
+            Set <code>onion=127.0.0.1:9050</code> (or <code>proxy=</code>) with <code>listenonion=1</code> to publish a persistent v3 onion service via SAFECOOKIE or HASHEDPASSWORD auth.
+            All proxied dials use random per-connection SOCKS5 credentials (<code>proxyrandomize=1</code>) for circuit isolation.
           </p>
         </div>
         <div class="card">
@@ -93,29 +91,29 @@
       <h2 id="rpc">2. JSON-RPC, REST &amp; Esplora Facade</h2>
       <h3>Embedded JSON-RPC Server (162 Core Methods)</h3>
       <ul>
-        <li><strong>Authentication:</strong> Ephemeral <code>0600</code> <code>.cookie</code> file (default), salted-HMAC <code>rpcauth=</code> (compatible with Core's <code>rpcauth.py</code>), or <code>rpcuser</code>/<code>rpcpassword</code>. Per-user method restrictions via <code>rpcwhitelist=</code> + <code>rpcwhitelistdefault=</code> (supporting usernames up to 255 characters).</li>
-        <li><strong>Multi-Lane Concurrency:</strong> Intake threads classify requests into <code>FAST</code> (lock-free: <code>uptime</code>, <code>getblockcount</code>, <code>getblockchaininfo</code>, <code>getpeerinfo</code>, <code>getnetworkinfo</code>), <code>NOLOCK</code> (private lane mutex: mempool reads, <code>getblock</code>, <code>getrawtransaction</code> v0/v1, <code>getchaintxstats</code>), and <code>EXCL</code> (writer-preferring rwlock, yielded around cross-process IPC and external signer execution).</li>
-        <li><strong>HTTP Hardening:</strong> Rejects <code>Transfer-Encoding</code>, duplicate/negative/overflowing <code>Content-Length</code> (400 Bad Request), enforces total request deadlines (408) and bounded work queues (503).</li>
+        <li><strong>Authentication:</strong> Ephemeral <code>0600</code> <code>.cookie</code> (default), salted-HMAC <code>rpcauth=</code>, or <code>rpcuser</code>/<code>rpcpassword</code>, plus per-user <code>rpcwhitelist=</code> rules.</li>
+        <li><strong>Multi-Lane Concurrency:</strong> Routes calls across lock-free <code>FAST</code> (chain/peer info), <code>NOLOCK</code> (mempool, <code>getblock</code>, <code>getrawtransaction</code>), and writer-preferring <code>EXCL</code> lanes.</li>
+        <li><strong>HTTP Hardening:</strong> Rejects <code>Transfer-Encoding</code> and malformed <code>Content-Length</code> (400), enforces request deadlines (408), and bounds work queues (503).</li>
       </ul>
 
       <h3>Core REST (<code>rest=1</code>) &amp; Esplora Facade (<code>bmc.esploraport</code>)</h3>
       <ul>
         <li><strong>REST:</strong> Serves Core's 14 unauthenticated <code>/rest/*</code> routes (<code>.json</code>, <code>.hex</code>, <code>.bin</code>) on the RPC listener (keep loopback-bound).</li>
-        <li><strong>Esplora for mempool.space:</strong> Enable <code>bmc.esploraport=3002</code> with <code>txindex=1</code>, <code>txospenderindex=1</code>, and <code>addrindex=1</code> to point an unpatched <code>mempool.space</code> backend directly at <code>bmcbitcoind</code> (<code>BACKEND: "esplora"</code>). Runs a fixed worker pool with no wildcard CORS and a background serialized mempool refresher.</li>
+        <li><strong>Esplora for mempool.space:</strong> Enable <code>bmc.esploraport=3002</code> with <code>txindex=1</code>, <code>txospenderindex=1</code>, and <code>addrindex=1</code> to drive an unpatched <code>mempool.space</code> backend directly without <code>electrs</code>.</li>
       </ul>
 
       <h2 id="wallet">3. HD Wallet, Descriptors, Miniscript &amp; MuSig2</h2>
       <ul>
-        <li><strong>HD &amp; Encryption (<code>BMCWENC2</code> AEAD):</strong> BIP32/BIP39 seed wallet encrypted with <code>BMCWENC2</code> (RFC 8439 ChaCha20-Poly1305 AEAD, 200k-round domain-separated SHA-512 KDF, full header AAD authentication; seamlessly reads legacy <code>BMCWENC1</code> and upgrades automatically on <code>walletpassphrasechange</code>), multi-wallet support (<code>createwallet</code>, <code>loadwallet</code>, <code>unloadwallet</code>), and <code>0600</code> <code>O_NOFOLLOW</code> + durable-fsync wallet backups.</li>
-        <li><strong>Descriptors &amp; Miniscript:</strong> Full parsing, range expansion, checksum verification, and non-malleable satisfaction for <code>pkh</code>, <code>wpkh</code>, <code>sh</code>, <code>wsh</code>, <code>tr</code>, <code>rawtr</code>, <code>multi</code>/<code>sortedmulti</code>, <code>multi_a</code>, and full iterative Miniscript (including Tapscript <code>thresh()</code> &gt;255 subexpressions).</li>
-        <li><strong>BIP327 MuSig2 &amp; PSBT v0/v2:</strong> Full PSBT v0/v2 (BIP370/371/373) pipeline with <code>musig()</code> (BIP390) descriptors, thread-safe stack-allocated nonce generation, secret intermediate wiping, and verified 3-of-3 interoperability with Bitcoin Core wallets.</li>
-        <li><strong>External Signer (<code>signer=</code>):</strong> HWI-compatible external signer interface executing in a dedicated process group with <code>g_exec_lock</code> yielded and a bounded 30s timeout (<code>SIGTERM</code>/<code>SIGKILL</code> cleanup) so a hung hardware signer cannot stall RPC.</li>
+        <li><strong>HD &amp; Encryption (<code>BMCWENC2</code> AEAD):</strong> BIP32/BIP39 multi-wallet encrypted with RFC 8439 ChaCha20-Poly1305 AEAD and a 200k-round SHA-512 KDF (auto-upgrades legacy <code>BMCWENC1</code> on passphrase change), plus <code>0600</code> <code>O_NOFOLLOW</code> backups.</li>
+        <li><strong>Descriptors &amp; Miniscript:</strong> Full range expansion, checksums, and signing for <code>pkh</code>, <code>wpkh</code>, <code>sh</code>, <code>wsh</code>, <code>tr</code>, <code>rawtr</code>, <code>multi</code>/<code>sortedmulti</code>, <code>multi_a</code>, and iterative Miniscript.</li>
+        <li><strong>BIP327 MuSig2 &amp; PSBT v0/v2:</strong> End-to-end PSBT v0/v2 and <code>musig()</code> (BIP390) pipeline with thread-safe nonces, secret wiping, and verified 3-of-3 Core interoperability.</li>
+        <li><strong>External Signer (<code>signer=</code>):</strong> Runs HWI commands in an isolated process group with <code>g_exec_lock</code> yielded and a 30s timeout so hung hardware cannot stall RPC.</li>
       </ul>
 
       <h2 id="zmq">4. Native ZMTP 3.1 ZMQ &amp; Shell Hooks</h2>
       <ul>
-        <li><strong>Zero-Dependency ZMQ:</strong> Native ZMTP 3.1 PUB server (no <code>libzmq</code> dependency) supporting <code>zmqpubhashblock</code>, <code>zmqpubhashtx</code>, <code>zmqpubrawblock</code>, <code>zmqpubrawtx</code>, and <code>zmqpubsequence</code> (with per-topic <code>*hwm</code>, Core-parity block-connected <code>hashtx</code>/<code>rawtx</code> publishing for LND/CLN, and clean shutdown teardown).</li>
-        <li><strong>Non-Blocking Shell Hooks:</strong> <code>blocknotify</code>, <code>alertnotify</code>, <code>startupnotify</code>, and <code>shutdownnotify</code> sanitize <code>%s</code> before execution and synchronize child startup via a <code>CLOEXEC</code> pipe (never blocking on unrelated children under <code>SIGCHLD=SIG_IGN</code>).</li>
+        <li><strong>Zero-Dependency ZMQ:</strong> Native ZMTP 3.1 PUB server (no <code>libzmq</code>) supporting <code>hashblock</code>, <code>hashtx</code>, <code>rawblock</code>, <code>rawtx</code>, and <code>sequence</code> with Core-parity block-connected tx notifications for LND/CLN.</li>
+        <li><strong>Non-Blocking Shell Hooks:</strong> <code>blocknotify</code>, <code>alertnotify</code>, <code>startupnotify</code>, and <code>shutdownnotify</code> sanitize <code>%s</code> and sync child launch over a <code>CLOEXEC</code> pipe.</li>
       </ul>
 
       <h2 id="config">5. Configuration Reference (<code>bitcoin.conf</code>)</h2>
@@ -133,21 +131,21 @@
               <tr><td><code>chain</code> / <code>signet</code> / <code>testnet4</code> / <code>regtest</code></td><td><code>main</code></td><td>Chain</td><td>Select network. Legacy testnet3 is explicitly refused.</td></tr>
               <tr><td><code>signetchallenge</code></td><td>public signet</td><td>Chain</td><td>Custom BIP325 signet challenge script (derives network magic).</td></tr>
               <tr><td><code>listen</code> / <code>port</code> / <code>bind</code></td><td><code>1</code> / default / all</td><td>P2P</td><td>Inbound P2P listener on IPv4 &amp; IPv6.</td></tr>
-              <tr><td><code>proxy</code> / <code>onion</code> / <code>proxyrandomize</code></td><td>&mdash; / <code>proxy</code> / <code>1</code></td><td>Privacy</td><td>SOCKS5 proxy + random per-connection Tor circuit isolation.</td></tr>
-              <tr><td><code>torcontrol</code> / <code>torpassword</code> / <code>listenonion</code></td><td><code>127.0.0.1:9051</code> / &mdash; / <code>1</code></td><td>Privacy</td><td>Ephemeral Tor v3 onion service management (SAFECOOKIE / HASHEDPASSWORD).</td></tr>
-              <tr><td><code>i2psam</code> / <code>i2pacceptincoming</code> / <code>cjdnsreachable</code></td><td>&mdash; / <code>1</code> / <code>0</code></td><td>Privacy</td><td>I2P SAM 3.1 bridge and CJDNS <code>fc00::/8</code> routing.</td></tr>
-              <tr><td><code>onlynet</code> / <code>v2transport</code> / <code>asmap</code></td><td>all / <code>1</code> / &mdash;</td><td>P2P</td><td>Restrict outbound networks, enable BIP324 v2 transport, ASMap bucketing.</td></tr>
+              <tr><td><code>proxy</code> / <code>onion</code> / <code>proxyrandomize</code></td><td>none / <code>proxy</code> / <code>1</code></td><td>Privacy</td><td>SOCKS5 proxy + random per-connection Tor circuit isolation.</td></tr>
+              <tr><td><code>torcontrol</code> / <code>torpassword</code> / <code>listenonion</code></td><td><code>127.0.0.1:9051</code> / none / <code>1</code></td><td>Privacy</td><td>Ephemeral Tor v3 onion service management (SAFECOOKIE / HASHEDPASSWORD).</td></tr>
+              <tr><td><code>i2psam</code> / <code>i2pacceptincoming</code> / <code>cjdnsreachable</code></td><td>none / <code>1</code> / <code>0</code></td><td>Privacy</td><td>I2P SAM 3.1 bridge and CJDNS <code>fc00::/8</code> routing.</td></tr>
+              <tr><td><code>onlynet</code> / <code>v2transport</code> / <code>asmap</code></td><td>all / <code>1</code> / none</td><td>P2P</td><td>Restrict outbound networks, enable BIP324 v2 transport, ASMap bucketing.</td></tr>
               <tr><td><code>maxmempool</code> / <code>mempoolexpiry</code> / <code>persistmempool</code></td><td><code>300</code> MiB / <code>336</code> h / <code>1</code></td><td>Mempool</td><td>Shared mempool byte budget, expiry, and Core-format <code>mempool.dat</code> persistence.</td></tr>
-              <tr><td><code>limitclustercount</code> / <code>limitclustersize</code></td><td><code>64</code> / <code>101</code> kvB</td><td>Mempool</td><td>Core v31.1 cluster mempool acceptance limits.</td></tr>
+              <tr><td><code>limitclustercount</code> / <code>limitclustersize</code></td><td><code>64</code> / <code>101</code> kvB</td><td>Mempool</td><td>Core v32.1 cluster mempool acceptance limits.</td></tr>
               <tr><td><code>minrelaytxfee</code> / <code>incrementalrelayfee</code> / <code>dustrelayfee</code></td><td>Core defaults</td><td>Mempool</td><td>Relay, RBF increment, and dust threshold feerates (BTC/kvB).</td></tr>
               <tr><td><code>dbcache</code> / <code>par</code> / <code>prune</code></td><td><code>450</code> MiB / <code>0</code> (auto) / <code>0</code></td><td>Storage</td><td>UTXO memtable budget, script verify threads (<code>-1..64</code>), pruning (0, 1, &ge;550 MiB).</td></tr>
               <tr><td><code>txindex</code> / <code>txospenderindex</code> / <code>coinstatsindex</code></td><td><code>0</code></td><td>Indexes</td><td>Optional indexes built incrementally as sorted runs during IBD.</td></tr>
               <tr><td><code>blockfilterindex</code> / <code>addrindex</code></td><td><code>0</code></td><td>Indexes</td><td>BIP158 compact filters and native address history index (set before sync).</td></tr>
               <tr><td><code>rpcport</code> / <code>rpcbind</code> / <code>rpcallowip</code> / <code>rpcauth</code></td><td>default / loopback</td><td>RPC</td><td>JSON-RPC listener, IP allowlist, and salted-HMAC credentials.</td></tr>
-              <tr><td><code>rpcwhitelist</code> / <code>rpcwhitelistdefault</code> / <code>rpcthreads</code></td><td>&mdash; / auto / <code>4</code></td><td>RPC</td><td>Per-user method whitelists and RPC execution worker threads.</td></tr>
+              <tr><td><code>rpcwhitelist</code> / <code>rpcwhitelistdefault</code> / <code>rpcthreads</code></td><td>none / auto / <code>4</code></td><td>RPC</td><td>Per-user method whitelists and RPC execution worker threads.</td></tr>
               <tr><td><code>rest</code> / <code>bmc.esploraport</code> / <code>bmc.esplorabind</code></td><td><code>0</code> / <code>0</code> / <code>127.0.0.1</code></td><td>HTTP</td><td>Unauthenticated Core REST and Esplora facade (loopback recommended).</td></tr>
-              <tr><td><code>zmqpubhashblock</code> / <code>zmqpubrawtx</code> / <code>zmqpubsequence</code></td><td>&mdash;</td><td>ZMQ</td><td>Native ZMTP 3.1 publishers (wildcard <code>tcp://*</code> refused).</td></tr>
-              <tr><td><code>signer</code> / <code>walletdir</code> / <code>disablewallet</code></td><td>&mdash; / chain dir / <code>0</code></td><td>Wallet</td><td>External HWI signer command, wallet directory, and wallet disable flag.</td></tr>
+              <tr><td><code>zmqpubhashblock</code> / <code>zmqpubrawtx</code> / <code>zmqpubsequence</code></td><td>none</td><td>ZMQ</td><td>Native ZMTP 3.1 publishers (wildcard <code>tcp://*</code> refused).</td></tr>
+              <tr><td><code>signer</code> / <code>walletdir</code> / <code>disablewallet</code></td><td>none / chain dir / <code>0</code></td><td>Wallet</td><td>External HWI signer command, wallet directory, and wallet disable flag.</td></tr>
               <tr><td><code>bmc.asyncflush</code> / <code>bmc.memtableanon</code></td><td><code>1</code> / <code>1</code></td><td>Tuning</td><td>Forked async UTXO memtable flush (B3) and anonymous huge-page memtable (B11).</td></tr>
               <tr><td><code>bmc.lsmreads</code> / <code>bmc.lsmmaxmapmb</code> / <code>bmc.dropappends</code></td><td><code>mmap</code> / <code>0</code> / <code>0</code></td><td>Tuning</td><td><code>pread</code> mode (with 256&times;4KiB per-thread block cache), soft mmap PSS cap (<code>madvise(MADV_DONTNEED)</code> on cold runs), and page-cache drop.</td></tr>
               <tr><td><code>bmc.compactundo</code></td><td><code>1</code> (default in v0.4.0)</td><td>Storage</td><td>Write Core-compressed v2 undo records (<code>UNDO_TAG_V2</code>, 17.83% measured real-mainnet savings; transparently readable alongside legacy v1). Set <code>0</code> for legacy v1.</td></tr>

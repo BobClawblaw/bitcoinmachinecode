@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Consensus &amp; Core v32.1 Parity — Bitcoin Machine Code (bmc)</title>
+  <title>Consensus &amp; Core v32.1 Parity - Bitcoin Machine Code (bmc)</title>
   <meta name="description" content="Consensus rules, MuHash3072 UTXO parity attestation ledger against Bitcoin Core v32.1, cluster mempool policy, full RBF, TRUC, and fee estimation in bmc.">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="Consensus &amp; Core v32.1 Parity — Bitcoin Machine Code (bmc)">
+  <meta property="og:title" content="Consensus &amp; Core v32.1 Parity - Bitcoin Machine Code (bmc)">
   <meta property="og:description" content="Byte-identical MuHash3072 UTXO parity against Bitcoin Core v32.1, Taproot/SegWit/BIP94/Signet validation, and cluster mempool policy.">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/consensus-parity.html">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
@@ -56,8 +56,8 @@
     <div class="container">
       <h1>Consensus, Mempool &amp; Core v32.1 Parity</h1>
       <p class="lead">
-        Bitcoin Core v32.1 is the consensus and behavioral oracle for <code>bmc</code> (<code>v0.4.0</code>; Core v32.1 <code>defaultAssumeValid</code> 966,143 &amp; <code>nMinimumChainWork</code> synced). Every soft-fork activation,
-        script flag, UTXO set digest, and mempool policy rule is validated differentially against Core, and operators can enable live <code>libbitcoinkernel.so</code> shadow or primary validation via <code>--consensus-engine=bmc|dual|kernel</code> (verified end-to-end against real Bitcoin Core v32.1 <code>libbitcoinkernel.so</code> on 2,500 real mainnet blocks).
+        Bitcoin Core v32.1 is the consensus oracle for <code>bmc v0.4.0</code> (synced to Core's <code>defaultAssumeValid</code> 966,143 and <code>nMinimumChainWork</code>).
+        Operators can also shadow-validate or delegate blocks to real Core v32.1 <code>libbitcoinkernel.so</code> via <code>--consensus-engine=bmc|dual|kernel</code>.
       </p>
 
       <h2 id="consensus-rules">1. Consensus Rules Enforced</h2>
@@ -74,7 +74,7 @@
             </tr>
             <tr>
               <td><strong>Script VM &amp; Flags</strong></td>
-              <td>Full Bitcoin Script interpreter in x86-64/ARM64 assembly. Activation heights and historical exception block hashes are auto-generated directly from Bitcoin Core v31.1 via <code>validation/gen_script_flags.py</code>.</td>
+              <td>Full Bitcoin Script interpreter in x86-64/ARM64 assembly. Activation heights and historical exception hashes are generated from Bitcoin Core v32.1 via <code>validation/gen_script_flags.py</code>.</td>
               <td><code>script-flags-check</code>, <code>test_interp_core_vectors</code>, <code>test_verify_core_vectors</code></td>
             </tr>
             <tr>
@@ -136,19 +136,17 @@
 
       <h2 id="mempool">3. Core v32.1 Cluster Mempool &amp; Relay Policy</h2>
       <ul>
-        <li><strong>Cluster Limits &amp; Linearization:</strong> Enforces Core v32.1 cluster limits (<code>limitclustercount=64</code>, <code>limitclustersize=101 kvB</code>) with optimal cluster linearization (<code>mempool_cluster.c</code>, verified across 3,000 randomized DAGs). <code>getblocktemplate</code> assembles candidate blocks in whole linearization chunk feerate order.</li>
-        <li><strong>Full RBF:</strong> Unconditional full replace-by-fee with the 100-candidate cap, rules 3 &amp; 4, and post-replacement feerate-diagram improvement verification.</li>
-        <li><strong>TRUC (BIP431 v3) &amp; Ephemeral Dust:</strong> Enforces v3 topology constraints, sibling eviction, and 0-fee ephemeral-dust sweep rules across both single-tx and multi-tx package contexts.</li>
-        <li><strong>Atomic Package Admission:</strong> Both <code>submitpackage</code> and P2P 1-parent-1-child (1p1c) relay evaluate packages over an in-memory parent overlay, verify aggregate feerate and package RBF, and roll back any committed members in reverse order if a subsequent member fails during Pass-2 commit.</li>
-        <li><strong>Input &amp; Standardness Enforcement:</strong> Rejects duplicate inputs, out-of-range outputs, overflowed output sums, non-standard witness versions, and oversize sigop/witness transactions (with dynamically sized buffers supporting &gt;512-input transactions).</li>
+        <li><strong>Cluster Limits &amp; Linearization:</strong> Enforces <code>limitclustercount=64</code> and <code>limitclustersize=101 kvB</code> with optimal cluster linearization (verified over 3,000 randomized DAGs). <code>getblocktemplate</code> selects transactions by whole chunk feerate.</li>
+        <li><strong>Full RBF:</strong> Unconditional replace-by-fee with the 100-candidate cap, rules 3 and 4, and feerate-diagram improvement checks.</li>
+        <li><strong>TRUC (BIP431 v3) &amp; Ephemeral Dust:</strong> Enforces v3 topology, sibling eviction, and 0-fee ephemeral-dust sweeps for single transactions and packages.</li>
+        <li><strong>Atomic Package Admission:</strong> <code>submitpackage</code> and P2P 1p1c relay evaluate packages over a parent overlay and roll back committed members in reverse order if any commit fails.</li>
+        <li><strong>Standardness &amp; Limits:</strong> Rejects duplicate inputs, invalid outputs, sum overflows, non-standard witness versions, and oversize sigop/witness transactions (dynamic buffers handle &gt;512 inputs).</li>
       </ul>
 
       <h2 id="fee-est">4. Block-Policy Fee Estimator</h2>
       <p>
-        <code>asm/daemon/fee_estimator.c</code> is a direct C port of Bitcoin Core's <code>CBlockPolicyEstimator</code>:
-        three confirmation horizons (short 12&times;1, medium 24&times;2, long 42&times;24 blocks), 237 exponential feerate buckets
-        (<code>100</code> to <code>1e7</code> sat/kvB at 1.05&times; spacing), conservative &amp; economical estimation modes,
-        and atomic persistence to <code>fee_estimates.dat</code> (with strict finite/non-negative validation on load and <code>F_FULLFSYNC</code> on macOS).
+        <code>asm/daemon/fee_estimator.c</code> ports Bitcoin Core's <code>CBlockPolicyEstimator</code> with three confirmation horizons (12&times;1, 24&times;2, 42&times;24 blocks) and 237 exponential feerate buckets (100 to 1e7 sat/kvB).
+        Supports conservative and economical modes with validated atomic persistence to <code>fee_estimates.dat</code>.
       </p>
 
       <h2 id="differences">5. Intentional Differences from Bitcoin Core</h2>

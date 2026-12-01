@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Benchmarks &amp; QA Gate — Bitcoin Machine Code (bmc)</title>
+  <title>Benchmarks &amp; QA Gate - Bitcoin Machine Code (bmc)</title>
   <meta name="description" content="Head-to-head mainnet IBD, secp256k1 micro-benchmarks, RPC latency, disk &amp; memory footprint, and 483-command static &amp; dynamic QA gate results comparing bmc against Bitcoin Core v31.1.">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="Benchmarks &amp; QA Gate — Bitcoin Machine Code (bmc)">
+  <meta property="og:title" content="Benchmarks &amp; QA Gate - Bitcoin Machine Code (bmc)">
   <meta property="og:description" content="3h 17m 55s mainnet IBD + all indexes vs Core v31.1 9h 50m 04s (3.0x faster), 20.2 us ECDSA / 22.3 us Schnorr, disk/memory tradeoffs, and 483-command verification gate.">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/benchmarks.html">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
@@ -45,19 +45,19 @@
     <a class="nav-link" href="assessment.html">Full Technical Assessment</a>
 
     <div class="nav-section">On This Page</div>
-    <a class="nav-link nav-sub" href="#ibd-bench">Mainnet IBD vs Core v31.1</a>
+    <a class="nav-link nav-sub" href="#ibd-bench">Mainnet IBD vs Core v32.1</a>
     <a class="nav-link nav-sub" href="#crypto-bench">secp256k1 Micro-Benchmarks</a>
     <a class="nav-link nav-sub" href="#rpc-bench">RPC Serving &amp; Concurrency</a>
     <a class="nav-link nav-sub" href="#footprint-bench">Disk &amp; Memory Footprint</a>
-    <a class="nav-link nav-sub" href="#qa-gate">483-Command QA &amp; Static Gate</a>
+    <a class="nav-link nav-sub" href="#qa-gate">491-Command QA &amp; Static Gate</a>
   </nav>
 
   <main class="content">
     <div class="container">
       <h1>Benchmarks &amp; Verification Gate</h1>
       <p class="lead">
-        Head-to-head measurements against Bitcoin Core v31.1 and live Core v32.1 on identical hardware (Ryzen 9 9950X3D, 16 cores, 123 GiB RAM, NVMe,
-        <code>dbcache=8192</code>, <code>txindex</code> + <code>coinstatsindex</code> + <code>blockfilterindex</code>) plus the full 491-command static &amp; dynamic QA gate (<code>v0.3.0</code>).
+        Head-to-head benchmarks against Bitcoin Core v32.1 on identical hardware (Ryzen 9 9950X3D, 16 cores, 123 GiB RAM, NVMe,
+        <code>dbcache=8192</code>, 3 indexes), plus the 491-command QA gate.
       </p>
 
       <div class="bench-legend" role="note" aria-label="Table highlight key">
@@ -67,9 +67,9 @@
 
       <h2 id="ibd-bench">1. Mainnet Initial Block Download (Genesis to All Indexes at Tip)</h2>
       <p>
-        Both nodes synced from genesis over the live Bitcoin mainnet with Core's default <code>assumevalid</code> (<code>966143</code> for Core v32.1 / <code>bmc v0.3.0</code>; <code>938343</code> for historical v31.1 Run 46),
-        10 download peers, <code>dbcache=8192</code>, and a 1,024-block window. Finish line is when every enabled index (<code>txindex</code>, <code>coinstatsindex</code>, <code>blockfilterindex</code>) reaches the tip, verified MuHash3072-identical to Core.
-        Full 2026-11-30 stage report: <a href="https://github.com/BobClawblaw/bitcoinmachinecode/blob/main/docs/reports/CORE32_VS_BMC_V030_2026-11-30.md" target="_blank" rel="noopener"><code>docs/reports/CORE32_VS_BMC_V030_2026-11-30.md</code></a>.
+        Both nodes synced from genesis over live mainnet with Core's default <code>assumevalid</code> (<code>966143</code>), 10 peers, <code>dbcache=8192</code>, and a 1,024-block window.
+        The clock stopped only after <code>txindex</code>, <code>coinstatsindex</code>, and <code>blockfilterindex</code> all reached the tip with an identical MuHash3072 digest.
+        Full stage report: <a href="https://github.com/BobClawblaw/bitcoinmachinecode/blob/main/docs/reports/CORE32_VS_BMC_V030_2026-11-30.md" target="_blank" rel="noopener"><code>CORE32_VS_BMC_V030_2026-11-30.md</code></a>.
       </p>
 
       <div class="diagram-box">
@@ -147,7 +147,7 @@
           <tbody>
             <tr><td>ECDSA verify (1 core)</td><td class="num cell-win">20.2 &micro;s</td><td class="num">21.0 &micro;s</td><td><span class="badge b-pass">bmc</span> 1.04&times; faster</td><td>Core vectors + randomized differential</td></tr>
             <tr><td>BIP340 Schnorr verify (1 core)</td><td class="num">22.3 &micro;s</td><td class="num cell-win">22.0 &micro;s</td><td><span class="badge b-info">Core</span> 1.01&times; faster</td><td>BIP340 vectors + frozen ref + differential</td></tr>
-            <tr><td>Scalar inverse (<code>sc_inv_var</code>)</td><td class="num cell-win">0.67 &micro;s</td><td class="num">0.68 &micro;s</td><td><span class="badge b-pass">bmc</span> 1.01&times; faster</td><td>Bernstein&ndash;Yang safegcd</td></tr>
+            <tr><td>Scalar inverse (<code>sc_inv_var</code>)</td><td class="num cell-win">0.67 &micro;s</td><td class="num">0.68 &micro;s</td><td><span class="badge b-pass">bmc</span> 1.01&times; faster</td><td>Bernstein-Yang safegcd</td></tr>
             <tr><td>Field multiply (latency)</td><td class="num cell-win">8.7 ns</td><td class="num">9.3 ns</td><td><span class="badge b-pass">bmc</span> 1.07&times; faster</td><td><code>tests/bench_fe</code></td></tr>
             <tr><td>Mixed point add</td><td class="num cell-win">96 ns</td><td class="num">105 ns</td><td><span class="badge b-pass">bmc</span> 1.09&times; faster</td><td><code>tests/bench_point</code></td></tr>
           </tbody>
@@ -156,7 +156,10 @@
 
       <h2 id="rpc-bench">3. Post-Sync Sustained RPC Throughput &amp; Tail Latency (32 Workers: <code>bmc v0.4.0</code> vs. Core v32.1)</h2>
       <p>
-        Measured on 2026-11-30 with <code>validation/rpc_sustained_bench.py --workers 32 --duration 8</code> over loopback HTTP/1.1 keep-alive against both live mainnet nodes (block 900,000; <strong>0 errors across 470,246 <code>bmc v0.4.0</code> requests</strong> and 379,214 Core v32.1 requests). With <code>v0.4.0</code>'s zero-mmap 64 KiB thread-local buffers, single-parse FAST lane, <code>TCP_NODELAY</code>, <code>listen(128)</code>, and <code>poll()</code>-parked HTTP/1.1 keep-alive, metadata RPC throughput jumped +35% to +60% over <code>v0.3.0</code> while keeping worst-case max latency under <code>17.28 ms</code>:
+        Run with <code>validation/rpc_sustained_bench.py --workers 32 --duration 8</code> over loopback HTTP/1.1 keep-alive (block 900,000; <strong>470,246 <code>bmc</code> requests</strong>, 379,214 Core requests, 0 errors).
+      </p>
+      <p>
+        In <code>v0.4.0</code>, zero-mmap thread-local buffers, single-parse <code>FAST</code> routing, <code>TCP_NODELAY</code>, and <code>poll()</code> keep-alive lifted metadata throughput +35% to +60% while keeping worst-case latency under <strong>17.28 ms</strong>.
       </p>
       <div class="table-wrap">
         <table>
