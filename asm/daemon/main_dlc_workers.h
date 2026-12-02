@@ -87,25 +87,52 @@ static long dl_bootstrap(void* ab, const char* peers[], int pool_len){
     if(g_cfg.forcednsseed && !g_cfg.dnsseed)
         fprintf(stderr,"[boot] forcednsseed=1 overrides dnsseed=0 -- querying the seeds anyway\n");
     if(dialer_dns_blocked()){
-        /* the seeds are DNS names; querying them behind a proxy would leak
-         * "this host runs a Bitcoin node" to the resolver even though every
-         * later connection is proxied */
-        fprintf(stderr,"[boot] not querying the DNS seeds: a proxy is configured (or dns=0) -- "
-                       "use addnode=/connect= or a seeded peers2.dat\n");
+        /* DNS seeds are blocked behind a proxy / dns=0. Fall back to compiled-in
+         * fixed seeds (Bitcoin Core chainparamsseeds.h style) when the address
+         * book is empty so fresh Tor/proxy-only nodes can bootstrap cleanly. */
+        if (g_chainp && g_chainp->id == CHAIN_MAIN && ab && ab2_count((ab2_t*)ab) == 0){
+            static const char* const FIXED_SEEDS_MAIN[] = {
+                "178.128.221.177:8333", "95.217.198.121:8333",
+                "138.201.147.81:8333",  "88.198.241.196:8333",
+                "45.76.197.25:8333",    "65.108.132.228:8333",
+                "104.199.118.195:8333", "23.137.57.100:8333"
+            };
+            long fgot = 0;
+            for (size_t fi = 0; fi < sizeof(FIXED_SEEDS_MAIN)/sizeof(FIXED_SEEDS_MAIN[0]); fi++){
+                bmc_addr_t fa;
+                if (bmc_addr_from_string_port(&fa, FIXED_SEEDS_MAIN[fi], g_chainp->default_port) &&
+                    ab2_add((ab2_t*)ab, &fa, 1 | 8, (unsigned)time(NULL)) > 0)
+                    fgot++;
+            }
+            if (fgot > 0) fprintf(stderr,"[boot] proxy/dns=0 active with empty address book: loaded %ld fixed mainnet seed(s)\n", fgot);
+            total += fgot;
+        } else {
+            fprintf(stderr,"[boot] not querying the DNS seeds: a proxy is configured (or dns=0) -- "
+                           "using persisted peers2.dat / addnode=\n");
+        }
         return total;
     }
     for(int i=0;i<pool_len && i<12;i++){
-        struct addrinfo h,*res=0; memset(&h,0,sizeof h); h.ai_family=AF_INET; h.ai_socktype=SOCK_STREAM;
+        struct addrinfo h,*res=0; memset(&h,0,sizeof h); h.ai_family=AF_UNSPEC; h.ai_socktype=SOCK_STREAM;
         long got=0;
         if(getaddrinfo(peers[i],NULL,&h,&res)==0){
             for(struct addrinfo* ai=res; ai && got<64; ai=ai->ai_next){
-                struct sockaddr_in* sa=(struct sockaddr_in*)ai->ai_addr;
-                unsigned ip=sa->sin_addr.s_addr;
-                if(ip && book_add_ipv4(ip, g_chainp->default_port)>0) got++;
+                if(ai->ai_family == AF_INET){
+                    struct sockaddr_in* sa=(struct sockaddr_in*)ai->ai_addr;
+                    unsigned ip=sa->sin_addr.s_addr;
+                    if(ip && book_add_ipv4(ip, g_chainp->default_port)>0) got++;
+                } else if(ai->ai_family == AF_INET6 && ab){
+                    struct sockaddr_in6* s6=(struct sockaddr_in6*)ai->ai_addr;
+                    bmc_addr_t a6; memset(&a6, 0, sizeof a6);
+                    a6.net = BMC_NET_IPV6; a6.len = 16;
+                    memcpy(a6.addr, &s6->sin6_addr, 16);
+                    a6.port = g_chainp->default_port;
+                    if(bmc_addr_is_routable(&a6) && ab2_add((ab2_t*)ab, &a6, 1 | 8, (unsigned)time(NULL)) > 0) got++;
+                }
             }
             freeaddrinfo(res);
         }
-        if(got>0) fprintf(stderr,"[boot] %s -> +%ld peers (dns)\n", peers[i], got);
+        if(got>0) fprintf(stderr,"[boot] %s -> +%ld peers (dns A/AAAA)\n", peers[i], got);
         total+=got;
     }
     return total;
@@ -700,8 +727,8 @@ static int dlc_committer_run(volatile long* ctl, long start_h, long end_h, void*
 extern void store_set_sync(int on);
 static void dlc_store_sync_chunk(void* st){
     int bfd = *(int*)((char*)st + 0), ifd = *(int*)((char*)st + 8);
-    if(bfd >= 0) fdatasync(bfd);
-    if(ifd >= 0) fdatasync(ifd);
+    if(bfd >= 0) (void)bmc_fsync_durable(bfd);
+    if(ifd >= 0) (void)bmc_fsync_durable(ifd);
 }
 /* Every append, not just the first: the cursor is only known good until
  * something else moves it, and the probe is one stat when it is already right. */

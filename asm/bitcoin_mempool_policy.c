@@ -1010,10 +1010,10 @@ static int mpol_dust_outputs(const mpol_cfg* pol, const unsigned char* tx,
     const unsigned char* p = m->out_start; const unsigned char* end = tx + txlen;
     int ok, n = 0;
     for (unsigned long i = 0; i < m->n_out; i++){
-        if (p + 8 > end) break;
+        if ((size_t)(end - p) < 8) break;
         uint64_t v = 0; for (int k=0;k<8;k++) v |= ((uint64_t)p[k])<<(8*k);
         p += 8;
-        uint64_t sl = rd_varint(&p, end, &ok); if (!ok || p + sl > end) break;
+        uint64_t sl = rd_varint(&p, end, &ok); if (!ok || sl > (uint64_t)(end - p)) break;
         int t = classify_spk(p, (unsigned long)sl);
         if (t != SPK_NULLDATA &&
             v < dust_threshold((unsigned long)sl, t, pol->dust_relay_kvb)){

@@ -1182,15 +1182,20 @@ int tx_verify_block_connect(const u8* tx, u64 txlen, long height, const u8 block
  * been in the consensus set since height 173,805 and every mempool candidate
  * is verified at tip+1.
  */
-#define TXV_MEMPOOL_POLICY_FLAGS ( (1ULL<<1)  /* STRICTENC        */ \
-                                 | (1ULL<<3)  /* LOW_S            */ \
-                                 | (1ULL<<6)  /* MINIMALDATA      */ \
-                                 | (1ULL<<8)  /* CLEANSTACK       */ \
-                                 | (1ULL<<13) /* MINIMALIF        */ \
-                                 | (1ULL<<14) /* NULLFAIL         */ \
-                                 | (1ULL<<16) /* CONST_SCRIPTCODE */ \
-                                 | TXV_FLAG_DISCOURAGE_UPGRADABLE_WP  /* 12, CON-2 */ \
-                                 | (1ULL<<19) /* DISCOURAGE_OP_SUCCESS */ )
+#define TXV_MEMPOOL_POLICY_FLAGS ( (1ULL<<1)  /* STRICTENC                           */ \
+                                 | (1ULL<<3)  /* LOW_S                               */ \
+                                 | (1ULL<<6)  /* MINIMALDATA                         */ \
+                                 | (1ULL<<7)  /* DISCOURAGE_UPGRADABLE_NOPS          */ \
+                                 | (1ULL<<8)  /* CLEANSTACK                          */ \
+                                 | (1ULL<<13) /* MINIMALIF                           */ \
+                                 | (1ULL<<14) /* NULLFAIL                            */ \
+                                 | (1ULL<<15) /* WITNESS_PUBKEYTYPE                  */ \
+                                 | (1ULL<<16) /* CONST_SCRIPTCODE                    */ \
+                                 | TXV_FLAG_DISCOURAGE_UPGRADABLE_WP  /* 12, CON-2   */ \
+                                 | (1ULL<<18) /* DISCOURAGE_UPGRADABLE_TAPROOT_VER   */ \
+                                 | (1ULL<<19) /* DISCOURAGE_OP_SUCCESS               */ \
+                                 | (1ULL<<20) /* DISCOURAGE_UPGRADABLE_PUBKEYTYPE    */ \
+                                 | (1ULL<<21) /* DISCOURAGE_TAPROOT_ANNEX (mempool)  */ )
 
 /* Core's -acceptnonstdtxn drops back to the consensus set (its require_standard
  * is false). Injectable rather than read from g_cfg here so this translation

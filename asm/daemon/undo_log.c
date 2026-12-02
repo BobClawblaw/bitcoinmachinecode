@@ -30,6 +30,7 @@
 #include <sys/uio.h>
 #include <stdint.h>
 #include <time.h>
+#include "../bmc_fsync.h"
 #include "undo_store.h"
 
 typedef unsigned char u8;
@@ -112,7 +113,7 @@ long undo_sync(void){
             char name[32]; us_rev_name(name, f);
             int fd = (f == g_undo_file && g_undo_fd >= 0) ? g_undo_fd : open(name, O_RDONLY | O_CLOEXEC);
             if (fd >= 0){
-                int r = fdatasync(fd);
+                int r = bmc_fsync_durable(fd);
                 if (fd != g_undo_fd) close(fd);
                 if (r != 0) return -1;
             }
@@ -121,7 +122,7 @@ long undo_sync(void){
     }
     int ifd = open(UNDO_IDX_FILE, O_RDONLY | O_CLOEXEC);
     if (ifd >= 0){
-        int r = fdatasync(ifd);
+        int r = bmc_fsync_durable(ifd);
         close(ifd);
         if (r != 0) return -1;
     }
@@ -224,6 +225,8 @@ static void undo_drop_behind(int fd, unsigned file){ (void)fd; (void)file; (void
 #endif
 static int g_undo_split_timing = 0;
 static u64 g_undo_split_ns[4];   /* 0 the prevout get, 1 the record write, 2 the del, 3 undo_commit */
+static uint32_t g_undo_run_crc = 0;
+static long g_undo_crc_height = -1;
 static u64 undo_clock_ns(void);
 void undo_set_split_timing(int on){ g_undo_split_timing = on; }
 unsigned long long undo_split_ns(int k){ return (k >= 0 && k < 4) ? g_undo_split_ns[k] : 0; }
@@ -231,8 +234,18 @@ long undo_commit(long height){
     u64 t0 = g_undo_split_timing ? undo_clock_ns() : 0;
     int fd = undo_fd_for(height);
     if (fd < 0) return -1;
+    off_t prev_end = lseek(fd, 0, SEEK_END);
     long ok = 0;
-    if (g_undo_cur_compact){
+    if (g_undo_cur_compact == 2){
+        unsigned char bhash32[32];
+        (void)us_block_hash_at(height, bhash32);
+        uint32_t body_crc = (g_undo_crc_height == height) ? g_undo_run_crc : 0u;
+        uint32_t crc = us_v3_finalize_crc(body_crc, height, bhash32);
+        u8 endv3[20]; endv3[0] = 0x02;
+        size_t el = 1 + us_put_uvarint(endv3 + 1, (unsigned long long)height);
+        memcpy(endv3 + el, &crc, 4); el += 4;
+        ok = (write(fd, endv3, el) == (ssize_t)el);
+    } else if (g_undo_cur_compact){
         u8 endv2[16]; endv2[0] = 0x00;
         size_t el = 1 + us_put_uvarint(endv2 + 1, (unsigned long long)height);
         ok = (write(fd, endv2, el) == (ssize_t)el);
@@ -240,6 +253,8 @@ long undo_commit(long height){
         u8 end[UNDO_REC_HDR]; us_make_end(end, height);
         ok = (write(fd, end, UNDO_REC_HDR) == UNDO_REC_HDR);
     }
+    if (!ok && prev_end >= 0){ if (ftruncate(fd, prev_end) != 0) {} }
+    g_undo_run_crc = 0; g_undo_crc_height = -1;
     if (ok) undo_drop_behind(fd, g_undo_file);   /* B16: the stream behind this block out of the page cache */
     undo_close_current();
     if (g_undo_split_timing) g_undo_split_ns[3] += undo_clock_ns() - t0;
@@ -251,15 +266,22 @@ long undo_append_record(long height, const u8 txid[32], u32 index, u64 value,
                          const u8* script, u16 slen){
     int fd = undo_fd_for(height);
     if (fd < 0) return -1;
+    off_t prev_end = lseek(fd, 0, SEEK_END);
 
     if (g_undo_cur_compact == 2){
+        if (g_undo_crc_height != height){ g_undo_run_crc = 0; g_undo_crc_height = height; }
         u8 buf[32 + UNDO_MAX_SCRIPT];
         size_t o = 0;
         buf[o++] = 0x01;
         o += us_put_uvarint(buf + o, us_compress_amount((unsigned long long)value));
         o += us_put_uvarint(buf + o, (((unsigned long long)utxo_height) << 1) | (is_coinbase ? 1ULL : 0ULL));
         o += us_compress_script(script, slen, buf + o);
-        if (write(fd, buf, o) != (ssize_t)o){ undo_close_current(); return -1; }
+        if (write(fd, buf, o) != (ssize_t)o){
+            if (prev_end >= 0){ if (ftruncate(fd, prev_end) != 0) {} }
+            undo_close_current();
+            return -1;
+        }
+        g_undo_run_crc = bmc_crc32c_update(g_undo_run_crc, buf, o);
         return 1;
     }
     if (g_undo_cur_compact == 1){
@@ -271,7 +293,11 @@ long undo_append_record(long height, const u8 txid[32], u32 index, u64 value,
         o += us_put_uvarint(buf + o, (unsigned long long)value);
         o += us_put_uvarint(buf + o, (((unsigned long long)utxo_height) << 1) | (is_coinbase ? 1ULL : 0ULL));
         o += us_compress_script(script, slen, buf + o);
-        if (write(fd, buf, o) != (ssize_t)o){ undo_close_current(); return -1; }
+        if (write(fd, buf, o) != (ssize_t)o){
+            if (prev_end >= 0){ if (ftruncate(fd, prev_end) != 0) {} }
+            undo_close_current();
+            return -1;
+        }
         return 1;
     }
 
@@ -286,7 +312,11 @@ long undo_append_record(long height, const u8 txid[32], u32 index, u64 value,
     struct iovec iov[2] = { { hdr, UNDO_HEADER_BYTES }, { (void*)script, slen } };
     long want = UNDO_HEADER_BYTES + (long)slen;
     long w = writev(fd, iov, slen > 0 ? 2 : 1);
-    if (w != want) { undo_close_current(); return -1; }
+    if (w != want) {
+        if (prev_end >= 0){ if (ftruncate(fd, prev_end) != 0) {} }
+        undo_close_current();
+        return -1;
+    }
     return 1;
 }
 
@@ -362,7 +392,7 @@ static long undo_replay_impl(long height, undo_replay_cb cb, void* ctx, int tole
         memcpy(&utxo_height, hdr+44, 4);
         is_coinbase = hdr[48];
         memcpy(&slen,  hdr+49, 2);
-        if (slen > UNDO_MAX_SCRIPT || off + UNDO_HEADER_BYTES + slen > len){ free(buf); return -1; }
+        if (slen > UNDO_MAX_SCRIPT || (long)slen > len - off - UNDO_HEADER_BYTES){ free(buf); return -1; }
         if (cb && !cb(ctx, hdr, index, value, utxo_height, is_coinbase, hdr + UNDO_HEADER_BYTES, slen)){ free(buf); return -1; }
         off += UNDO_HEADER_BYTES + slen;
         n++;
@@ -409,7 +439,9 @@ void undo_set_discard_hook(long (*fn)(void)){ g_undo_discard_hook = fn; }
 long undo_discard(long height){
     if (g_undo_fd_height == height) undo_close_current();
     if (g_undo_discard_hook && us_exists(height) && g_undo_discard_hook() != 0) return -1;
-    return us_slot_clear(height) == 1 ? 1 : 0;
+    int r = us_slot_clear(height);
+    if (r < 0) return -1;
+    return r == 1 ? 1 : 0;
 }
 
 /* Retention follows the block store now (2026-09-08). undo_prune_from and

@@ -32,6 +32,14 @@ ENFORCED_PARSERS = [
     "asm/daemon/snapshot_load.h",
     "asm/daemon/kernel_shadow.c",
     "asm/bitcoin_txval_modern.c",
+    "asm/bitcoin_mempool_policy.c",
+    "asm/bitcoin_scriptverify.c",
+    "asm/bitcoin_witness_v0.c",
+    "asm/bitcoin_taproot_sighash.c",
+    "asm/block_filter.c",
+    "asm/crypto_bip324_transport.c",
+    "asm/descriptor.c",
+    "asm/miniscript.c",
     "asm/rpc_chain.c",
     "asm/rpc_commands.c",
     "asm/rpc_server.c",
@@ -44,10 +52,22 @@ ENFORCED_PARSERS = [
     "asm/daemon/mempool_persist.c",
     "asm/daemon/wallet_crypter.c",
     "asm/daemon/addr_ingest.c",
+    "asm/daemon/addr_index_tail.c",
+    "asm/daemon/bfilter_index.c",
+    "asm/daemon/tx_index_tail.c",
+    "asm/daemon/tx_verify.c",
+    "asm/daemon/tx_accept.c",
+    "asm/daemon/reorg.c",
+    "asm/daemon/asmap.c",
+    "asm/daemon/netaddr.c",
+    "asm/daemon/net_policy.c",
+    "asm/daemon/archive_verify.c",
     "asm/daemon/undo_log.c",
     "asm/daemon/undo_store.h",
     "asm/rpc_cmd_psbt.h",
     "asm/wallet_core.c",
+    "asm/wallet_scan.c",
+    "asm/wallet_txlog.c",
     "asm/rpc_wallet_ops.c",
 ]
 
@@ -61,7 +81,9 @@ CURSOR_REQUIRED_PARSERS = [
     "asm/rpc_commands.c",
 ]
 
-BAD_PTR_ADD = re.compile(r"\bif\s*\(\s*[a-zA-Z_]\w*\s*\+\s*(?:sl|vl|kl|len|n|cc|count)\s*>\s*(?:end|len|blen)\b")
+BAD_PTR_ADD = re.compile(
+    r"\bif\s*\([^;\n]*\b(?:p|cur|ptr|pos|off)\s*\+\s*(?:[a-zA-Z_]\w*\s*\+\s*)?(?:[a-zA-Z_]\w*)\s*(?:\+\s*\d+\s*)?>\s*(?:\(\s*unsigned\s+long\s*\)\s*)?(?:end|len|blen|txlen|inlen|slen)\b"
+)
 BAD_UNBOUNDED_VARINT = re.compile(r"\brd_varint\s*\(\s*[^,)]+\s*,\s*[^,)]+\s*\)")
 
 

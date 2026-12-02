@@ -179,9 +179,10 @@ static rj_val* P1s1b(const char* s, int b){ rj_val* a = rj_arr(); rj_arr_push(a,
 static rj_val* vout_to_esplora(const rj_val* v){
     rj_val* spk = G(v, "scriptPubKey"); rj_val* o = rj_obj();
     const char* hex = S(spk, "hex"); const char* type = S(spk, "type"); const char* addr = S(spk, "address");
-    char* as = malloc(65536); as[0] = 0; if (hex) esplora_asm_of_hex(hex, as, 65536);
+    char* as = malloc(65536);
+    if (as){ as[0] = 0; if (hex) esplora_asm_of_hex(hex, as, 65536); }
     rj_obj_set(o, "scriptpubkey", rj_str(hex ? hex : ""));
-    rj_obj_set(o, "scriptpubkey_asm", rj_str(as));
+    rj_obj_set(o, "scriptpubkey_asm", rj_str(as ? as : ""));
     rj_obj_set(o, "scriptpubkey_type", rj_str(esplora_spk_type(type)));
     if (addr) rj_obj_set(o, "scriptpubkey_address", rj_str(addr));
     rj_obj_set(o, "value", rj_numf("%ld", esplora_sats_of_amount(S(v, "value"))));
@@ -209,7 +210,7 @@ static rj_val* tx_to_esplora(const rj_val* t, long height, const char* bhash, lo
             rj_obj_set(e, "vout", rj_num("4294967295"));
             rj_obj_set(e, "prevout", rj_null());
             rj_obj_set(e, "scriptsig", rj_str(cb));
-            { char* as = malloc(65536); esplora_asm_of_hex(cb, as, 65536); rj_obj_set(e, "scriptsig_asm", rj_str(as)); free(as); }
+            { char* as = malloc(65536); if (as){ as[0] = 0; esplora_asm_of_hex(cb, as, 65536); } rj_obj_set(e, "scriptsig_asm", rj_str(as ? as : "")); free(as); }
             rj_obj_set(e, "is_coinbase", rj_bool(1));
         } else {
             rj_obj_set(e, "txid", rj_str(S(ci, "txid") ? S(ci, "txid") : ""));
@@ -219,7 +220,7 @@ static rj_val* tx_to_esplora(const rj_val* t, long height, const char* bhash, lo
             else { rj_obj_set(e, "prevout", rj_null()); all_prev = 0; }
             rj_val* ss = G(ci, "scriptSig"); const char* sh = S(ss, "hex");
             rj_obj_set(e, "scriptsig", rj_str(sh ? sh : ""));
-            { char* as = malloc(65536); as[0] = 0; if (sh) esplora_asm_of_hex(sh, as, 65536); rj_obj_set(e, "scriptsig_asm", rj_str(as)); free(as); }
+            { char* as = malloc(65536); if (as){ as[0] = 0; if (sh) esplora_asm_of_hex(sh, as, 65536); } rj_obj_set(e, "scriptsig_asm", rj_str(as ? as : "")); free(as); }
             rj_obj_set(e, "is_coinbase", rj_bool(0));
         }
         rj_obj_set(e, "sequence", rj_numf("%lld", N(ci, "sequence")));

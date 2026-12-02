@@ -33,6 +33,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include "netaddr.h"
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -104,48 +105,63 @@ unsigned net_netgroup_v4(unsigned ip){
  * Returns a live post-verack fd, or -1. The feeler's path; the legs go
  * through the dial helpers' node_handshake. */
 int net_handshake_relay(const char* ip_str, int relay, int rcv_secs){
-    unsigned ip; unsigned short port;
-    if(!net_parse_v4(ip_str, &ip, &port)) return -1;
+    if(!ip_str || !ip_str[0]) return -1;
     unsigned char v[512]; long vl = net_version_payload(v, relay);
     if(vl < 0) return -1;
 
-    /* NON-BLOCKING connect with a bounded wait. tcp_connect_ip() is a plain
-     * blocking connect() with NO connect-phase timeout (SO_RCVTIMEO only
-     * bounds reads afterwards), so a black-holed address stalls for the OS
-     * timeout -- minutes. That is fatal here: feelers run on the download
-     * worker's rotation loop, so one dead address would freeze block sync.
-     * Caught by the first run of tests/test_net_policy, which hung on
-     * 192.0.2.1 (TEST-NET-1, deliberately unroutable). Same technique as
-     * dlc_probe_round. */
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if(fd < 0) return -1;
-    int fl = fcntl(fd,F_GETFL,0); fcntl(fd,F_SETFL,fl|O_NONBLOCK);
-    struct sockaddr_in sa; memset(&sa,0,sizeof sa);
-    sa.sin_family=AF_INET; sa.sin_addr.s_addr=ip; sa.sin_port=(unsigned short)htons(port);
-    int rc = connect(fd,(struct sockaddr*)&sa,sizeof sa);
-    if(rc!=0 && errno!=EINPROGRESS){ close(fd); return -1; }
-    if(rc!=0){
-        struct pollfd pf = { fd, POLLOUT, 0 };
-        int pr = poll(&pf, 1, (rcv_secs>0?rcv_secs:6)*1000);
-        if(pr<=0 || !(pf.revents & POLLOUT)){ close(fd); return -1; }
-        int soerr=0; socklen_t sl=sizeof soerr;
-        if(getsockopt(fd,SOL_SOCKET,SO_ERROR,&soerr,&sl)<0 || soerr!=0){ close(fd); return -1; }
+    int fd = -1;
+    int tmo_ms = (rcv_secs > 0 ? rcv_secs : 6) * 1000;
+    extern int dialer_connect(const bmc_addr_t* a, int timeout_ms, const char** why) __attribute__((weak));
+    extern int bmc_addr_from_string_port(bmc_addr_t* out, const char* s, unsigned short def_port) __attribute__((weak));
+    if(dialer_connect && bmc_addr_from_string_port){
+        /* Route ALL feeler/relay probes through dialer_connect so -proxy,
+         * -onlynet, IPv6, Tor v3, I2P, and CJDNS policies are strictly honored
+         * and direct TCP leaks are impossible. */
+        bmc_addr_t a;
+        if(!bmc_addr_from_string_port(&a, ip_str, 8333)) return -1;
+        const char* why = NULL;
+        fd = dialer_connect(&a, tmo_ms, &why);
+        if(fd < 0) return -1;
+    } else {
+        unsigned ip; unsigned short port;
+        if(!net_parse_v4(ip_str, &ip, &port)) return -1;
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        if(fd < 0) return -1;
+        int fl = fcntl(fd,F_GETFL,0); fcntl(fd,F_SETFL,fl|O_NONBLOCK);
+        struct sockaddr_in sa; memset(&sa,0,sizeof sa);
+        sa.sin_family=AF_INET; sa.sin_addr.s_addr=ip; sa.sin_port=(unsigned short)htons(port);
+        int rc = connect(fd,(struct sockaddr*)&sa,sizeof sa);
+        if(rc!=0 && errno!=EINPROGRESS){ close(fd); return -1; }
+        if(rc!=0){
+            struct pollfd pf = { fd, POLLOUT, 0 };
+            int pr = poll(&pf, 1, tmo_ms);
+            if(pr<=0 || !(pf.revents & POLLOUT)){ close(fd); return -1; }
+            int soerr=0; socklen_t sl=sizeof soerr;
+            if(getsockopt(fd,SOL_SOCKET,SO_ERROR,&soerr,&sl)<0 || soerr!=0){ close(fd); return -1; }
+        }
+        fcntl(fd,F_SETFL,fl);
     }
-    fcntl(fd,F_SETFL,fl);                       /* back to blocking for the handshake */
     struct timeval tv; tv.tv_sec = rcv_secs>0?rcv_secs:6; tv.tv_usec=0;
     setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof tv);
 
     if(p2p_write(fd,"version",7,v,(unsigned)vl)<=0){ fd_close(fd); return -1; }
 
-    char cmd[12]; static unsigned char rb[1<<20]; unsigned plen=0; int va=0;
+    char cmd[12]; unsigned char* rb = (unsigned char*)malloc(1u << 20);
+    if(!rb){ fd_close(fd); return -1; }
+    unsigned plen=0; int va=0;
     for(int i=0;i<60;i++){
-        int r=p2p_read(fd,cmd,rb,sizeof rb,&plen); if(r<=0) break; cmd[11]=0;
+        int r=p2p_read(fd,cmd,rb,1u << 20,&plen); if(r<=0) break; cmd[11]=0;
         if(!strncmp(cmd,"ping",4)&&plen==8){ p2p_write(fd,"pong",4,rb,8); continue; }
-        if(!strncmp(cmd,"sendheaders",11)||!strncmp(cmd,"wtxidrelay",10)||!strncmp(cmd,"sendcmpct",9)){
+        if(!strncmp(cmd,"sendcmpct",9)){
+            /* Valid 9-byte BIP152 sendcmpct payload: announce=0, version=2 (LE) */
+            static const unsigned char sc[9] = { 0, 2, 0, 0, 0, 0, 0, 0, 0 };
+            p2p_write(fd,"sendcmpct",9,sc,9); continue; }
+        if(!strncmp(cmd,"sendheaders",11)||!strncmp(cmd,"wtxidrelay",10)){
             p2p_write(fd,cmd,strlen(cmd),"",0); continue; }
         if(!strncmp(cmd,"sendaddrv2",10)){ p2p_write(fd,"sendaddrv2",10,"",0); continue; }
         if(!strncmp(cmd,"verack",6)){ va=1; break; }
     }
+    free(rb);
     if(!va){ fd_close(fd); return -1; }
     p2p_write(fd,"verack",6,"",0);
     /* Deliberately NO getaddr here. A block-relay-only peer must not be drawn

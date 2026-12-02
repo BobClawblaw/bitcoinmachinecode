@@ -6,9 +6,14 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <sys/stat.h>
 #include "lsm_manifest.h"
+#include "../bmc_fsync.h"
+#include "../bmc_crc32c.h"
 #define MAGIC_MANIFEST  0x4E414D55u
 #define MAGIC_MANIFEST2 0x324E4D55u
+#define MAGIC_MAN_CRC3  0x43524333u
+#define MAGIC_RUN_CRC4  0x43524334u
 
 static int read_raw(const char* path, unsigned char** ents, uint64_t* n, uint64_t* live){
     FILE* f = fopen(path, "rb");
@@ -18,15 +23,33 @@ static int read_raw(const char* path, unsigned char** ents, uint64_t* n, uint64_
     uint32_t magic; memcpy(&magic, h, 4);
     memcpy(n, h + 4, 8);
     *live = ~0ULL;
+    size_t hl = 12;
     if (magic == MAGIC_MANIFEST2){
         if (fread(h + 12, 1, 8, f) != 8){ fclose(f); return -1; }
         memcpy(live, h + 12, 8);
+        hl = 20;
     } else if (magic != MAGIC_MANIFEST){ fclose(f); return -1; }
     if (*n > (1u << 20)){ fclose(f); return -1; }
     *ents = malloc((size_t)(*n * 16) + 16);
     if (!*ents){ fclose(f); return -1; }
     if (*n && fread(*ents, 16, (size_t)*n, f) != *n){ free(*ents); *ents = 0; fclose(f); return -1; }
+    /* Optional 8-byte CRC32C trailer ("CRC3" + u32 crc). Present on all
+     * manifests published by lsm_manifest_publish; if any trailing bytes exist
+     * they must be a valid CRC3 trailer. */
+    unsigned char tr[9];
+    size_t trn = fread(tr, 1, sizeof tr, f);
     fclose(f);
+    if (trn != 0){
+        if (trn != 8){ free(*ents); *ents = 0; return -1; }
+        uint32_t tmagic = 0, want_crc = 0;
+        memcpy(&tmagic, tr, 4);
+        memcpy(&want_crc, tr + 4, 4);
+        uint32_t crc = bmc_crc32c(h, hl);
+        if (*n) crc = bmc_crc32c_update(crc, *ents, (size_t)(*n * 16));
+        if (tmagic != MAGIC_MAN_CRC3 || crc != want_crc){
+            free(*ents); *ents = 0; return -1;
+        }
+    }
     return 0;
 }
 /* formal/parsers F7 (2026-10-23): next_gen / next_run_no are 1 + the largest
@@ -80,12 +103,7 @@ uint64_t lsm_manifest_persisted_live_file(const char* path){
 uint64_t lsm_manifest_persisted_live(void){ return lsm_manifest_persisted_live_file(LSM_MANIFEST_FILE); }
 
 int lsm_dir_sync(void){
-    int dfd = open(".", O_RDONLY | O_DIRECTORY);
-    if (dfd < 0) return -1;
-    int r = fsync(dfd), e = errno;
-    close(dfd);
-    if (r != 0){ errno = e; return -1; }
-    return 0;
+    return bmc_fsync_dir(".");
 }
 
 int lsm_manifest_publish(const struct lsm_state* lst, uint64_t persisted_live){
@@ -105,7 +123,14 @@ int lsm_manifest_publish(const struct lsm_state* lst, uint64_t persisted_live){
     memcpy(h, &magic, 4); memcpy(h + 4, &lst->manifest_n, 8);
     if (persisted_live == ~0ULL) hl = 12; else { memcpy(h + 12, &persisted_live, 8); hl = 20; }
     size_t el = (size_t)lst->manifest_n * 16;
-    if (write(fd, h, hl) != (ssize_t)hl || (el && write(fd, lst->manifest_buf, el) != (ssize_t)el) || fsync(fd) != 0){
+    uint32_t crc = bmc_crc32c(h, hl);
+    if (el) crc = bmc_crc32c_update(crc, lst->manifest_buf, el);
+    unsigned char tr[8];
+    uint32_t tmagic = MAGIC_MAN_CRC3;
+    memcpy(tr, &tmagic, 4);
+    memcpy(tr + 4, &crc, 4);
+    if (write(fd, h, hl) != (ssize_t)hl || (el && write(fd, lst->manifest_buf, el) != (ssize_t)el) ||
+        write(fd, tr, 8) != 8 || bmc_fsync_durable(fd) != 0){
         close(fd); unlink(LSM_MANIFEST_PUB); return -1;
     }
     close(fd);
@@ -266,4 +291,152 @@ long lsm_compact_pick(const uint64_t* sizes, long n, long threshold, long max_k,
     if (n - l > max_k) l = n - max_k;
     if (n - l < 2) return 0;
     *lo = l; return n - l;
+}
+
+int lsm_manifest_verify_file(const char* path){
+    unsigned char* ents = NULL;
+    uint64_t n = 0, live = 0;
+    if (read_raw(path, &ents, &n, &live) != 0) return -1;
+    int ok = ents_have_successor(ents, n);
+    free(ents);
+    return ok ? 0 : -1;
+}
+
+static int lsm_run_parse_bounds(const unsigned char* hdr, size_t hlen, uint64_t flen,
+                                uint64_t* out_hdr_sz, uint64_t* out_sparse_off,
+                                uint64_t* out_sparse_bytes, uint64_t* out_end){
+    if (hlen < 28) return -1;
+    uint32_t magic = 0; memcpy(&magic, hdr, 4);
+    uint64_t hdr_sz = 0;
+    if (magic == 0x4E555255u) hdr_sz = 28;
+    else if (magic == 0x32555255u || magic == 0x33555255u) hdr_sz = 44;
+    else return -1;
+    if (hlen < hdr_sz || flen < hdr_sz) return -1;
+    uint64_t bloom_bits = 0, sparse_off = 0, sparse_n = 0;
+    memcpy(&bloom_bits, hdr + 20, 8);
+    uint64_t rec_start = hdr_sz + (bloom_bits >> 3);
+    if (rec_start > flen) return -1;
+    if (hdr_sz == 44){
+        memcpy(&sparse_off, hdr + 28, 8);
+        memcpy(&sparse_n, hdr + 36, 8);
+    }
+    uint64_t sparse_bytes = 0, end = flen;
+    if (sparse_off){
+        if (sparse_off < rec_start || sparse_off > flen) return -1;
+        if (sparse_n > (UINT64_MAX - sparse_off) / 44ULL) return -1;
+        sparse_bytes = sparse_n * 44ULL;
+        end = sparse_off + sparse_bytes;
+        if (end > flen) return -1;
+    }
+    *out_hdr_sz = hdr_sz;
+    *out_sparse_off = sparse_off;
+    *out_sparse_bytes = sparse_bytes;
+    *out_end = end;
+    return 0;
+}
+
+int lsm_run_seal_crc32c(uint64_t run_no){
+    char path[64];
+    snprintf(path, sizeof path, "utxo_run_%06u.dat", (unsigned)run_no);
+    int fd = open(path, O_RDWR);
+    if (fd < 0) return -1;
+    struct stat sb;
+    if (fstat(fd, &sb) != 0 || sb.st_size < 28){ close(fd); return -1; }
+    uint64_t flen = (uint64_t)sb.st_size;
+    unsigned char hdr[44];
+    ssize_t hr = pread(fd, hdr, sizeof hdr, 0);
+    if (hr < 28){ close(fd); return -1; }
+    uint64_t hdr_sz = 0, sparse_off = 0, sparse_bytes = 0, end = 0;
+    if (lsm_run_parse_bounds(hdr, (size_t)hr, flen, &hdr_sz, &sparse_off, &sparse_bytes, &end) != 0){
+        close(fd); return -1;
+    }
+    /* Already sealed with CRC4? */
+    if (flen == end + 12){
+        unsigned char tr[4];
+        if (pread(fd, tr, 4, (off_t)end) == 4){
+            uint32_t tm = 0; memcpy(&tm, tr, 4);
+            if (tm == MAGIC_RUN_CRC4){ close(fd); return 0; }
+        }
+    }
+    if (flen != end){ close(fd); return -1; }
+    unsigned char* buf = (unsigned char*)malloc(65536);
+    if (!buf){ close(fd); return -1; }
+    uint32_t full_crc = 0;
+    uint64_t pos = 0;
+    while (pos < end){
+        size_t chunk = (end - pos > 65536) ? 65536 : (size_t)(end - pos);
+        ssize_t r = pread(fd, buf, chunk, (off_t)pos);
+        if (r != (ssize_t)chunk){ free(buf); close(fd); return -1; }
+        full_crc = bmc_crc32c_update(full_crc, buf, chunk);
+        pos += chunk;
+    }
+    uint32_t hs_crc = bmc_crc32c(hdr, (size_t)hdr_sz);
+    pos = sparse_off;
+    uint64_t rem = sparse_bytes;
+    while (rem > 0){
+        size_t chunk = (rem > 65536) ? 65536 : (size_t)rem;
+        ssize_t r = pread(fd, buf, chunk, (off_t)pos);
+        if (r != (ssize_t)chunk){ free(buf); close(fd); return -1; }
+        hs_crc = bmc_crc32c_update(hs_crc, buf, chunk);
+        pos += chunk; rem -= chunk;
+    }
+    free(buf);
+    unsigned char trailer[12];
+    uint32_t tm = MAGIC_RUN_CRC4;
+    memcpy(trailer, &tm, 4);
+    memcpy(trailer + 4, &hs_crc, 4);
+    memcpy(trailer + 8, &full_crc, 4);
+    if (pwrite(fd, trailer, 12, (off_t)end) != 12 || bmc_fsync_durable(fd) != 0){
+        if (ftruncate(fd, (off_t)end) != 0) {}
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    return 0;
+}
+
+int lsm_run_verify_crc32c(const char* path){
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    struct stat sb;
+    if (fstat(fd, &sb) != 0 || sb.st_size < 28){ close(fd); return -1; }
+    uint64_t flen = (uint64_t)sb.st_size;
+    unsigned char hdr[44];
+    ssize_t hr = pread(fd, hdr, sizeof hdr, 0);
+    if (hr < 28){ close(fd); return -1; }
+    uint64_t hdr_sz = 0, sparse_off = 0, sparse_bytes = 0, end = 0;
+    if (lsm_run_parse_bounds(hdr, (size_t)hr, flen, &hdr_sz, &sparse_off, &sparse_bytes, &end) != 0){
+        close(fd); return -1;
+    }
+    if (flen == end){ close(fd); return 0; } /* legacy unsealed run */
+    if (flen != end + 12){ close(fd); return -1; }
+    unsigned char tr[12];
+    if (pread(fd, tr, 12, (off_t)end) != 12){ close(fd); return -1; }
+    uint32_t tm = 0, want_hs = 0, want_full = 0;
+    memcpy(&tm, tr, 4); memcpy(&want_hs, tr + 4, 4); memcpy(&want_full, tr + 8, 4);
+    if (tm != MAGIC_RUN_CRC4){ close(fd); return -1; }
+    unsigned char* buf = (unsigned char*)malloc(65536);
+    if (!buf){ close(fd); return -1; }
+    uint32_t full_crc = 0;
+    uint64_t pos = 0;
+    while (pos < end){
+        size_t chunk = (end - pos > 65536) ? 65536 : (size_t)(end - pos);
+        ssize_t r = pread(fd, buf, chunk, (off_t)pos);
+        if (r != (ssize_t)chunk){ free(buf); close(fd); return -1; }
+        full_crc = bmc_crc32c_update(full_crc, buf, chunk);
+        pos += chunk;
+    }
+    uint32_t hs_crc = bmc_crc32c(hdr, (size_t)hdr_sz);
+    pos = sparse_off;
+    uint64_t rem = sparse_bytes;
+    while (rem > 0){
+        size_t chunk = (rem > 65536) ? 65536 : (size_t)rem;
+        ssize_t r = pread(fd, buf, chunk, (off_t)pos);
+        if (r != (ssize_t)chunk){ free(buf); close(fd); return -1; }
+        hs_crc = bmc_crc32c_update(hs_crc, buf, chunk);
+        pos += chunk; rem -= chunk;
+    }
+    free(buf);
+    close(fd);
+    return (hs_crc == want_hs && full_crc == want_full) ? 0 : -1;
 }

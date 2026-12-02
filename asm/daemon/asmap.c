@@ -138,6 +138,70 @@ unsigned asmap_lookup_raw(const unsigned char* code, unsigned long codelen,
     return 0;
 }
 
+/* Core SanityCheckASMap: validate bytecode structure at load time so corrupt
+ * or adversarial ASMap files are rejected immediately instead of silently
+ * misrouting peers during lookup. */
+static int asmap_sanity_check(const unsigned char* code, unsigned long codelen, int bits){
+    if (!code || codelen == 0) return 0;
+    unsigned long pos = 0, endpos = codelen * 8;
+    struct { unsigned long target; int bits; } jumps[130];
+    int njumps = 0;
+    unsigned prev_op = 0xFFFFFFFFu;
+    int cur_bits = bits;
+
+    while (pos < endpos){
+        if (njumps > 0 && pos >= jumps[njumps - 1].target){
+            return 0; /* fell through into a jump target without OP_RETURN */
+        }
+        unsigned op = decode_bits(&pos, code, codelen, 0, TYPE_SIZES, 3);
+        if (op == ASMAP_INVALID) return 0;
+        if (op == OP_RETURN){
+            if (prev_op == OP_DEFAULT) return 0;
+            unsigned asn = decode_bits(&pos, code, codelen, 1, ASN_SIZES, 10);
+            if (asn == ASMAP_INVALID) return 0;
+            if (njumps == 0){
+                if (endpos - pos > 7) return 0;
+                while (pos < endpos){
+                    int b = bit_le(&pos, code, codelen);
+                    if (b != 0) return 0;
+                }
+                return 1;
+            }
+            if (pos != jumps[njumps - 1].target) return 0;
+            cur_bits = jumps[njumps - 1].bits;
+            njumps--;
+            prev_op = OP_RETURN;
+        } else if (op == OP_JUMP){
+            unsigned jump = decode_bits(&pos, code, codelen, 17, JUMP_SIZES, 26);
+            if (jump == ASMAP_INVALID) return 0;
+            if ((unsigned long)jump >= endpos - pos) return 0;
+            if (cur_bits <= 0 || njumps >= 129) return 0;
+            unsigned long target = pos + jump;
+            if (njumps > 0 && target > jumps[njumps - 1].target) return 0;
+            cur_bits--;
+            jumps[njumps].target = target;
+            jumps[njumps].bits = cur_bits;
+            njumps++;
+            prev_op = OP_JUMP;
+        } else if (op == OP_MATCH){
+            unsigned match = decode_bits(&pos, code, codelen, 2, MATCH_SIZES, 8);
+            if (match == ASMAP_INVALID) return 0;
+            int matchlen = top_bit(match) - 1;
+            if (matchlen < 1 || cur_bits < matchlen) return 0;
+            cur_bits -= matchlen;
+            prev_op = OP_MATCH;
+        } else if (op == OP_DEFAULT){
+            if (prev_op == OP_DEFAULT) return 0;
+            unsigned asn = decode_bits(&pos, code, codelen, 1, ASN_SIZES, 10);
+            if (asn == ASMAP_INVALID) return 0;
+            prev_op = OP_DEFAULT;
+        } else {
+            return 0;
+        }
+    }
+    return 0;
+}
+
 /* 1 on success. Failure is NOT fatal -- the caller falls back to /16. */
 int asmap_load(const char* path){
     asmap_unload();
@@ -149,6 +213,11 @@ int asmap_load(const char* path){
     void* m = mmap(NULL, (size_t)sb.st_size, PROT_READ, MAP_SHARED, fd, 0);
     close(fd);
     if (m == MAP_FAILED){ fprintf(stderr,"[asmap] cannot map %s\n", path); return 0; }
+    if (!asmap_sanity_check((const unsigned char*)m, (unsigned long)sb.st_size, 128)){
+        fprintf(stderr,"[asmap] ERROR: %s failed bytecode sanity check -- rejecting malformed ASMap\n", path);
+        munmap(m, (size_t)sb.st_size);
+        return 0;
+    }
     g_map = m; g_map_len = (unsigned long)sb.st_size;
     snprintf(g_map_path, sizeof g_map_path, "%s", path);
     return 1;

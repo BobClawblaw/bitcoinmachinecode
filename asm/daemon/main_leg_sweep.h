@@ -100,6 +100,7 @@ static void dlc_rank_by_throughput(char live[][DL_POOL_SLOT], int nlive){
             pid_t pid = fork();
             if (pid < 0){ kids[i] = 0; done++; continue; }
             if (pid == 0){
+                bmc_child_sandbox("p2p-rank", 0, BMC_SB_FS_NON_WALLET);
                 alarm(RANK_TIMEOUT_S);                          /* nothing below may outlive this */
                 int pport = 0; unsigned ip = pool_ipv4(live[i], &pport);
                 if (!ip) _exit(0);
@@ -195,6 +196,7 @@ static int leg_pass_start(int i, unsigned budget_s){
     if(pid < 0){ g_pass_start_errno = errno ? errno : EIO; close(pp[0]); close(pp[1]); return 0; }
     if(pid == 0){
         close(pp[0]); g_pass_in_child = 1; g_pass_child_rewound = -1;
+        bmc_child_sandbox("p2p-leg-pass", 0, BMC_SB_FS_DATADIR);
         signal(SIGCHLD, SIG_DFL); signal(SIGPIPE, SIG_IGN);   /* a peer that hung up must not kill the report */
         struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = mux_budget_alarm; sigemptyset(&sa.sa_mask); sigaction(SIGALRM, &sa, NULL);
         mux_sync_budget_fired = 0; mux_budget_fd = mux_out_fd[i];

@@ -112,10 +112,12 @@ _interp_memeq:
 	.equ SCRIPT_VERIFY_LOW_S,(1<<3)
 	.equ SCRIPT_VERIFY_NULLDUMMY,(1<<4)
 	.equ SCRIPT_VERIFY_MINIMALDATA,(1<<6)
+	.equ SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS,(1<<7)
 	.equ SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY,(1<<9)
 	.equ SCRIPT_VERIFY_CHECKSEQUENCEVERIFY,(1<<10)
 	.equ SCRIPT_VERIFY_MINIMALIF,(1<<13)
 	.equ SCRIPT_VERIFY_NULLFAIL,(1<<14)          /* BIP146: a failing NON-EMPTY signature is an error, not false */
+	.equ SCRIPT_VERIFY_WITNESS_PUBKEYTYPE,(1<<15) /* BIP141 policy: compressed pubkeys only in SIGVERSION_WITNESS_V0 */
 	.equ SCRIPT_VERIFY_CONST_SCRIPTCODE,(1<<16)  /* a signature found in the scriptCode (legacy FindAndDelete) is an error */
 	.equ SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS,(1<<19) /* Core bit 19 (18 is DISCOURAGE_UPGRADABLE_TAPROOT_VERSION);
 	                                          * the port had 18 until 2026-09-02 -- nothing ever set it, so it was
@@ -152,7 +154,9 @@ _interp_memeq:
 	.equ SE_CLEANSTACK,30
 	.equ SE_MINIMALIF,31
 	.equ SE_SIG_NULLFAIL,32
+	.equ SE_DISCOURAGE_UPGRADABLE_NOPS,33
 	.equ SE_DISCOURAGE_OP_SUCCESS,36
+	.equ SE_WITNESS_PUBKEYTYPE,44
 	.equ SE_TAPSCRIPT_CHECKMULTISIG,50
 	.equ SE_TAPSCRIPT_MINIMALIF,51
 	.equ SE_SIG_FINDANDDELETE,54
@@ -808,22 +812,29 @@ _script_eval:
 	cmp  x2,#OP_CHECKSEQUENCEVERIFY
 	b.eq .op_csv
 	cmp  x2,#OP_NOP1
-	b.eq .next_op
+	b.eq .op_upgradable_nop
 	cmp  x2,#OP_NOP4
-	b.eq .next_op
+	b.eq .op_upgradable_nop
 	cmp  x2,#OP_NOP5
-	b.eq .next_op
+	b.eq .op_upgradable_nop
 	cmp  x2,#OP_NOP6
-	b.eq .next_op
+	b.eq .op_upgradable_nop
 	cmp  x2,#OP_NOP7
-	b.eq .next_op
+	b.eq .op_upgradable_nop
 	cmp  x2,#OP_NOP8
-	b.eq .next_op
+	b.eq .op_upgradable_nop
 	cmp  x2,#OP_NOP9
-	b.eq .next_op
+	b.eq .op_upgradable_nop
 	cmp  x2,#OP_NOP10
-	b.eq .next_op
+	b.eq .op_upgradable_nop
 	b    .bad_opcode
+
+.op_upgradable_nop:
+	ldr  x2,[x20,#56]
+	tst  x2,#SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS
+	b.eq .next_op
+	mov  w0,#SE_DISCOURAGE_UPGRADABLE_NOPS
+	b    .err_ret0
 
 /* --- pushnum: OP_1..OP_16 / OP_1NEGATE --- */
 .pushnum:
@@ -1893,6 +1904,8 @@ _script_eval:
 	cmp  x0,#-5
 	b.eq .err_findanddelete		/* the C checker: CONST_SCRIPTCODE found the
 					 * signature's push inside the scriptCode */
+	cmp  x0,#-6
+	b.eq .err_witpubkeytype		/* WITNESS_PUBKEYTYPE: uncompressed pubkey in WITNESS_V0 */
 	mov  x23,x0		/* success */
 	/* BIP146 NULLFAIL (2026-09-02, the verify differential vs Core): under
 	 * the flag a failing signature that is NOT empty is an ERROR, not the
@@ -1949,6 +1962,9 @@ _script_eval:
 	b    .err_ret0
 .err_findanddelete:
 	mov  w0,#SE_SIG_FINDANDDELETE
+	b    .err_ret0
+.err_witpubkeytype:
+	mov  w0,#SE_WITNESS_PUBKEYTYPE
 	b    .err_ret0
 
 .op_checksigadd:
@@ -2451,30 +2467,45 @@ order_n:
 	.byte 0xBA,0xAE,0xDC,0xE6,0xAF,0x48,0xA0,0x3B,0xBF,0xD2,0x5E,0x8C,0xD0,0x36,0x41,0x41
 	.text
 
-	/* interp_pubkey_encoding_ok(publen=x0, pubdata=x1) -> x0 = 1 ok / 0 = the
-	 * script must fail with SCRIPT_ERR_PUBKEYTYPE. Core's CheckPubKeyEncoding:
-	 * under STRICTENC the key is 33 bytes starting 02/03, or 65 starting 04
-	 * (IsCompressedOrUncompressedPubKey). Runs BEFORE the empty-signature
-	 * shortcut, in Core's order (2026-09-02: STRICTENC scripts with a malformed
-	 * key passed here where Core errors PUBKEYTYPE). Leaf: x0..x2 only. */
+	/* interp_pubkey_encoding_ok(publen=x0, pubdata=x1) ->
+	 *   x0 =  1 ok
+	 *   x0 =  0 -> SCRIPT_ERR_PUBKEYTYPE (STRICTENC)
+	 *   x0 = -1 -> SCRIPT_ERR_WITNESS_PUBKEYTYPE (WITNESS_PUBKEYTYPE in WITNESS_V0)
+	 * Leaf: x0..x3 only. Matches Bitcoin Core CheckPubKeyEncoding. */
 interp_pubkey_encoding_ok:
 	ldr  x2,[x20,#56]
 	tst  x2,#SCRIPT_VERIFY_STRICTENC
-	b.eq .pke_ok
+	b.eq .pke_wit
 	cmp  x0,#33
 	b.ne .pke_65
-	ldrb w2,[x1]
-	cmp  w2,#2
-	b.eq .pke_ok
-	cmp  w2,#3
-	b.eq .pke_ok
+	ldrb w3,[x1]
+	cmp  w3,#2
+	b.eq .pke_wit
+	cmp  w3,#3
+	b.eq .pke_wit
 	b    .pke_bad
 .pke_65:
 	cmp  x0,#65
 	b.ne .pke_bad
-	ldrb w2,[x1]
-	cmp  w2,#4
+	ldrb w3,[x1]
+	cmp  w3,#4
+	b.ne .pke_bad
+.pke_wit:
+	tst  x2,#SCRIPT_VERIFY_WITNESS_PUBKEYTYPE
 	b.eq .pke_ok
+	ldr  w3,[x20,#48]
+	cmp  w3,#SIGVERSION_WITNESS_V0
+	b.ne .pke_ok
+	cmp  x0,#33
+	b.ne .pke_witbad
+	ldrb w3,[x1]
+	cmp  w3,#2
+	b.eq .pke_ok
+	cmp  w3,#3
+	b.eq .pke_ok
+.pke_witbad:
+	mov  x0,#-1
+	ret
 .pke_bad:
 	mov  w0,#0
 	ret
@@ -2550,8 +2581,14 @@ interp_checksig:
 	mov  x0,x22		/* publen */
 	mov  x1,x23		/* pubdata */
 	bl   interp_pubkey_encoding_ok
-	cbnz x0,.cs_pubenc_ok
+	cmp  x0,#1
+	b.eq .cs_pubenc_ok
+	cmp  x0,#-1
+	b.eq .cs_enc_witpub
 	mov  x22,#-2		/* SCRIPT_ERR_PUBKEYTYPE (_script_eval maps it) */
+	b    .cs_enc_err
+.cs_enc_witpub:
+	mov  x22,#-6		/* SCRIPT_ERR_WITNESS_PUBKEYTYPE (_script_eval maps it) */
 	b    .cs_enc_err
 .cs_enc_err:
 	/* 2026-09-03, findanddelete ordering (FEATURE_GAPS "SIG_FINDANDDELETE is
@@ -2969,7 +3006,10 @@ interp_checkmultisig:
 					 * test_verify_core_vectors' p2sh bad-cb-parity vector) */
 	add  x1,x22,#ELEM_DATA_OFF
 	bl   interp_pubkey_encoding_ok
-	cbnz x0,.enc_pub_ok
+	cmp  x0,#1
+	b.eq .enc_pub_ok
+	cmp  x0,#-1
+	b.eq .cms_err_witpubkeytype
 	b    .cms_err_pubkeytype
 .enc_pub_ok:
 	ldr  x23,[x20,#88]		/* ctx */
@@ -3086,6 +3126,9 @@ interp_checkmultisig:
 	b    .err_set
 .cms_err_nullfail:
 	mov  w0,#SE_SIG_NULLFAIL
+	b    .err_set
+.cms_err_witpubkeytype:
+	mov  w0,#SE_WITNESS_PUBKEYTYPE
 	b    .err_set
 .err_set:
 	ldr  x2,[x24,#SL_IERR]

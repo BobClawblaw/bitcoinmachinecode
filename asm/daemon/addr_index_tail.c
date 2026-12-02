@@ -146,7 +146,7 @@ static void axt_tx_cb(void* ctxv, const u8* tx, u32 off, u32 len){
     u64 nin = txi_rd_varint(p, end, &cc); if (!cc){ c->ok = 0; return; }
     p += cc;
     for (u64 i = 0; i < nin; i++){
-        if (p + 36 > end){ c->ok = 0; return; }
+        if ((size_t)(end - p) < 36){ c->ok = 0; return; }
         static const u8 zero36[36] = {0};       /* trailing 0xffffffff differs */
         int coinbase_in = (memcmp(p, zero36, 32) == 0 &&
                            p[32]==0xff && p[33]==0xff && p[34]==0xff && p[35]==0xff);
@@ -159,18 +159,19 @@ static void axt_tx_cb(void* ctxv, const u8* tx, u32 off, u32 len){
         }
         p += 36;
         u64 sl = txi_rd_varint(p, end, &cc); if (!cc){ c->ok = 0; return; }
-        p += cc + sl + 4;
-        if (p > end){ c->ok = 0; return; }
+        p += cc;
+        if (sl > (u64)(end - p) || (u64)(end - p) - sl < 4){ c->ok = 0; return; }
+        p += sl + 4;
     }
     u64 nout = txi_rd_varint(p, end, &cc); if (!cc){ c->ok = 0; return; }
     p += cc;
     for (u64 i = 0; i < nout; i++){
-        if (p + 8 > end){ c->ok = 0; return; }
+        if ((size_t)(end - p) < 8){ c->ok = 0; return; }
         u64 value = 0; for (int b = 0; b < 8; b++) value |= (u64)p[b] << (8*b);
         p += 8;
         u64 sl = txi_rd_varint(p, end, &cc); if (!cc){ c->ok = 0; return; }
         p += cc;
-        if (p + sl > end){ c->ok = 0; return; }
+        if (sl > (u64)(end - p)){ c->ok = 0; return; }
         u8 hash[32];
         int t = axf_classify(p, (u32)sl, hash);
         if (t != AXF_INVALID){

@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include "anchors.h"
 #include "netaddr.h"
+#include "../bmc_fsync.h"
 extern void sha256d(unsigned char out[32], const void* data, unsigned long len);
 static long put_cs(unsigned char* o, unsigned long long v){
     if (v < 253){ o[0] = (unsigned char)v; return 1; }
@@ -30,8 +31,12 @@ long anchors_write(const char* path, const char* const* hosts, int n, unsigned m
     sha256d(buf + o, buf, (unsigned long)o); o += 32;
     char tmp[512]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE* f = fopen(tmp, "wb"); if (!f) return -1;
-    long ok = fwrite(buf, 1, (size_t)o, f) == (size_t)o; fclose(f);
+    long ok = fwrite(buf, 1, (size_t)o, f) == (size_t)o
+           && fflush(f) == 0
+           && bmc_fsync_durable(fileno(f)) == 0;
+    if (fclose(f) != 0) ok = 0;
     if (!ok || rename(tmp, path) != 0){ unlink(tmp); return -1; }
+    (void)bmc_fsync_parent_dir(path);
     return wrote;
 }
 long anchors_read(const char* path, char (*hosts)[128], int cap, unsigned magic){

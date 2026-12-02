@@ -91,6 +91,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <pthread.h>
+#include "bmc_crc32c.h"
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #endif
@@ -111,6 +112,7 @@ typedef uint64_t u64;
 #define MAGIC_RUN   0x4E555255u   /* "URUN" */
 #define MAGIC_RUN2  0x32555255u   /* "URU2" */
 #define MAGIC_RUN3  0x33555255u   /* "URU3" */
+#define MAGIC_RUN_CRC4 0x43524334u /* "CRC4" 12-byte integrity trailer */
 
 #define SPARSE_ENT_SIZE  44
 #define KEY_SIZE         36
@@ -358,17 +360,36 @@ static int parse_header(lsm_run_t *s){
      * with sparse_n == 0, a sparse_off past the file let the scan run off the
      * mapping (SIGBUS) and one inside the header ended it before it began. */
     if (s->sparse_off && (s->sparse_off < s->records_start || s->sparse_off > s->len)) return -1;
+    u64 end = s->sparse_off ? s->sparse_off : (u64)s->len;
     if (s->sparse_n) {
-        u64 end;
-        if (__builtin_mul_overflow(s->sparse_n, (u64)SPARSE_ENT_SIZE, &end)) return -1;
-        if (__builtin_add_overflow(end, s->sparse_off, &end)) return -1;
+        u64 sp_bytes;
+        if (__builtin_mul_overflow(s->sparse_n, (u64)SPARSE_ENT_SIZE, &sp_bytes)) return -1;
+        if (__builtin_add_overflow(sp_bytes, s->sparse_off, &end)) return -1;
         if (end > s->len) return -1;
+    }
+    /* Verify CRC4 integrity trailer when present (header + sparse always; full
+     * file for runs <= 64 MiB so large runs avoid RSS page-fault storms).
+     * Return -2 on CRC mismatch so lookup fails closed (LSM_MM_ERR) instead of
+     * falling back to unchecked asm. */
+    if (s->sparse_off && s->len == end + 12 && rd32(s->base + end) == MAGIC_RUN_CRC4){
+        u32 want_hs = rd32(s->base + end + 4);
+        u32 want_full = rd32(s->base + end + 8);
+        u32 got_hs = bmc_crc32c(s->base, (size_t)s->header_size);
+        if (s->sparse_n)
+            got_hs = bmc_crc32c_update(got_hs, s->base + s->sparse_off, (size_t)(s->sparse_n * SPARSE_ENT_SIZE));
+        if (got_hs != want_hs) return -2;
+        if (end <= (64ULL << 20)){
+            u32 got_full = bmc_crc32c(s->base, (size_t)end);
+            if (got_full != want_full) return -2;
+        }
     }
     return 0;
 }
 
 /* Acquire a mapping for (run_no, gen), reusing the cache when possible. */
+static __thread int g_mm_last_corrupt = 0;
 static lsm_run_t *slot_get(u64 run_no, u64 gen){
+    g_mm_last_corrupt = 0;
     if (t_epoch != g_epoch) {                 /* new LSM instance -- drop all */
         for (int i = 0; i < LSM_MM_SLOTS; i++)
             if (g_cache[i].valid) slot_release(&g_cache[i]);
@@ -424,7 +445,12 @@ static lsm_run_t *slot_get(u64 run_no, u64 gen){
      * Bloom or sparse touch must not fault the records around it in */
     if (reads_pread()) (void)madvise(m, (size_t)st.st_size, MADV_RANDOM);
 
-    if (parse_header(s) != 0) { slot_release(s); return NULL; }
+    int ph = parse_header(s);
+    if (ph != 0) {
+        if (ph == -2) g_mm_last_corrupt = 1;
+        slot_release(s);
+        return NULL;
+    }
 
     /* The file's own generation must be the one the manifest promised.
      * Guards against a run_no whose file was replaced underneath us. */
@@ -580,7 +606,7 @@ static long lookup_body(u64 run_no, u64 gen, const u8 *txid, u32 index,
                         const u8 **out_script, u32 *out_slen)
 {
     lsm_run_t *s = slot_get(run_no, gen);
-    if (!s) return LSM_MM_FALLBACK;
+    if (!s) return g_mm_last_corrupt ? LSM_MM_ERR : LSM_MM_FALLBACK;
 
     u8 key[KEY_SIZE];
     memcpy(key, txid, 32);

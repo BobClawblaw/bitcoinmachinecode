@@ -45,7 +45,7 @@ static __thread rj_arena* t_arena;
 static size_t arena_round(size_t n){ return (n + (RJ_ARENA_ALIGN - 1)) & ~(size_t)(RJ_ARENA_ALIGN - 1); }
 static rj_chunk* arena_chunk_new(size_t cap){
     rj_chunk* c = malloc(sizeof *c + cap);
-    if (!c) abort();
+    if (!c) return NULL;
     c->next = NULL; c->cap = cap; c->used = 0; c->base = (unsigned char*)(c + 1);
     return c;
 }
@@ -58,6 +58,7 @@ static void* arena_alloc(size_t n){
         if (cap > (64u << 20)) cap = 64u << 20;
         if (cap < n) cap = n;
         rj_chunk* nc = arena_chunk_new(cap);
+        if (!nc) return NULL;
         if (c) c->next = nc; else a->head = nc;
         a->cur = c = nc; a->chunks++;
     }
@@ -72,7 +73,7 @@ static int arena_owns(const void* p){
 }
 void rj_arena_begin(void){
     if (t_arena){ t_arena->depth++; return; }
-    rj_arena* a = malloc(sizeof *a); if (!a) abort();
+    rj_arena* a = malloc(sizeof *a); if (!a) return;
     memset(a, 0, sizeof *a); a->depth = 1; t_arena = a;
 }
 void rj_arena_end(void){
@@ -108,15 +109,12 @@ long rj_arena_bytes(void){ return t_arena ? (long)t_arena->total : -1; }
 int  rj_arena_owns(const void* p){ return arena_owns(p); }
 
 /* ---------------- allocation helpers ---------------- */
-static void* xmalloc(size_t n) { if (t_arena) return arena_alloc(n); void* p = malloc(n ? n : 1); if (!p) abort(); return p; }
+static void* xmalloc(size_t n) { if (t_arena) return arena_alloc(n); return malloc(n ? n : 1); }
 /* xfree: a pointer the arena owns is released with the arena, not here */
 static void xfree(void* p) { if (!p) return; if (t_arena && arena_owns(p)) return; free(p); }
-/* xrealloc: the caller knows the old size (the containers keep their
- * capacity), so an arena block grows in place when it is the arena's last
- * allocation and is copied otherwise; a foreign block (malloc'd before the
- * arena began) is copied in and freed. */
+/* xrealloc: returns NULL on OOM without aborting or freeing p. */
 static void* xrealloc(void* p, size_t old_bytes, size_t new_bytes) {
-    if (!t_arena){ void* q = realloc(p, new_bytes); if (!q) abort(); return q; }
+    if (!t_arena){ return realloc(p, new_bytes); }
     if (p && arena_owns(p)){
         rj_chunk* c = t_arena->cur;
         size_t ro = arena_round(old_bytes), rn = arena_round(new_bytes);
@@ -124,19 +122,21 @@ static void* xrealloc(void* p, size_t old_bytes, size_t new_bytes) {
             c->used += rn - ro; t_arena->total += rn - ro; return p;   /* the last allocation: extend in place */
         }
         void* q = arena_alloc(new_bytes);
+        if (!q) return NULL;
         memcpy(q, p, old_bytes < new_bytes ? old_bytes : new_bytes);
         return q;
     }
     void* q = arena_alloc(new_bytes);
+    if (!q) return NULL;
     if (p){ memcpy(q, p, old_bytes < new_bytes ? old_bytes : new_bytes); free(p); }
     return q;
 }
-static char* xstrdup(const char* s) { size_t n = strlen(s) + 1; char* p = xmalloc(n); memcpy(p, s, n); return p; }
-static char* xstrndup(const char* s, size_t n) { char* p = xmalloc(n + 1); memcpy(p, s, n); p[n] = 0; return p; }
+static char* xstrdup(const char* s) { size_t n = strlen(s) + 1; char* p = xmalloc(n); if (!p) return NULL; memcpy(p, s, n); return p; }
+static char* xstrndup(const char* s, size_t n) { char* p = xmalloc(n + 1); if (!p) return NULL; memcpy(p, s, n); p[n] = 0; return p; }
 
-rj_val* rj_null(void) { rj_val* v = xmalloc(sizeof(*v)); memset(v, 0, sizeof(*v)); v->typ = RJ_NULL; return v; }
-rj_val* rj_bool(int b) { rj_val* v = xmalloc(sizeof(*v)); memset(v, 0, sizeof(*v)); v->typ = RJ_BOOL; v->str = xstrdup(b ? "1" : "0"); return v; }
-rj_val* rj_num(const char* s) { rj_val* v = xmalloc(sizeof(*v)); memset(v, 0, sizeof(*v)); v->typ = RJ_NUM; v->str = xstrdup(s); return v; }
+rj_val* rj_null(void) { rj_val* v = xmalloc(sizeof(*v)); if (!v) return NULL; memset(v, 0, sizeof(*v)); v->typ = RJ_NULL; return v; }
+rj_val* rj_bool(int b) { rj_val* v = xmalloc(sizeof(*v)); if (!v) return NULL; memset(v, 0, sizeof(*v)); v->typ = RJ_BOOL; v->str = xstrdup(b ? "1" : "0"); if (!v->str){ xfree(v); return NULL; } return v; }
+rj_val* rj_num(const char* s) { rj_val* v = xmalloc(sizeof(*v)); if (!v) return NULL; memset(v, 0, sizeof(*v)); v->typ = RJ_NUM; v->str = xstrdup(s ? s : "0"); if (!v->str){ xfree(v); return NULL; } return v; }
 /* the integer formats rj_numf is called with (grep 2026-10-06: %lld %ld %d
  * %u %llu %lu %zu are 340 of 400 call sites) are formatted by hand; anything
  * else goes through vsnprintf as before. Same digits, same sign, no
@@ -163,7 +163,7 @@ rj_val* rj_numf(const char* fmt, ...) {
     va_end(ap);
     return rj_num(s);
 }
-rj_val* rj_str(const char* s) { rj_val* v = xmalloc(sizeof(*v)); memset(v, 0, sizeof(*v)); v->typ = RJ_STR; v->str = xstrdup(s ? s : ""); return v; }
+rj_val* rj_str(const char* s) { rj_val* v = xmalloc(sizeof(*v)); if (!v) return NULL; memset(v, 0, sizeof(*v)); v->typ = RJ_STR; v->str = xstrdup(s ? s : ""); if (!v->str){ xfree(v); return NULL; } return v; }
 /* a lowercase-hex string value written straight into the value (2026-10-06:
  * the callers hex-encoded into a malloc'd buffer, rj_str copied it, the
  * buffer was freed -- three passes and two allocations per script,
@@ -174,8 +174,8 @@ static const char RJ_HEX2[512] =
     "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
     "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff";
 rj_val* rj_hex(const unsigned char* b, size_t n) {
-    rj_val* v = xmalloc(sizeof(*v)); memset(v, 0, sizeof(*v)); v->typ = RJ_STR;
-    char* h = xmalloc(n * 2 + 1);
+    rj_val* v = xmalloc(sizeof(*v)); if (!v) return NULL; memset(v, 0, sizeof(*v)); v->typ = RJ_STR;
+    char* h = xmalloc(n * 2 + 1); if (!h){ xfree(v); return NULL; }
     for (size_t i = 0; i < n; i++) memcpy(h + i * 2, RJ_HEX2 + b[i] * 2, 2);
     h[n * 2] = 0; v->str = h;
     return v;
@@ -185,30 +185,40 @@ rj_val* rj_strf(const char* fmt, ...) {
     return rj_str(buf);
 }
 
-static void rj_arr_reserve(rj_val* a, size_t n) {
-    if (a->cap_items >= n) return;
+static int rj_arr_reserve(rj_val* a, size_t n) {
+    if (!a) return 0;
+    if (a->cap_items >= n) return 1;
     size_t nc = a->cap_items ? a->cap_items : 8;
     while (nc < n) nc *= 2;
-    a->items = xrealloc(a->items, a->cap_items * sizeof(rj_val*), nc * sizeof(rj_val*));
+    rj_val** ni = xrealloc(a->items, a->cap_items * sizeof(rj_val*), nc * sizeof(rj_val*));
+    if (!ni) return 0;
+    a->items = ni;
     a->cap_items = nc;
+    return 1;
 }
-rj_val* rj_arr(void) { rj_val* v = xmalloc(sizeof(*v)); memset(v, 0, sizeof(*v)); v->typ = RJ_ARR; return v; }
+rj_val* rj_arr(void) { rj_val* v = xmalloc(sizeof(*v)); if (!v) return NULL; memset(v, 0, sizeof(*v)); v->typ = RJ_ARR; return v; }
 void rj_arr_push(rj_val* a, rj_val* v) {
-    rj_arr_reserve(a, a->nitems + 1);
+    if (!a || !rj_arr_reserve(a, a->nitems + 1)) return;
     a->items[a->nitems++] = v;
 }
 
-static void rj_obj_reserve(rj_val* o, size_t n) {
-    if (o->cap_members >= n) return;
+static int rj_obj_reserve(rj_val* o, size_t n) {
+    if (!o) return 0;
+    if (o->cap_members >= n) return 1;
     size_t nc = o->cap_members ? o->cap_members : 8;
     while (nc < n) nc *= 2;
-    o->members = xrealloc(o->members, o->cap_members * sizeof(rj_member), nc * sizeof(rj_member));
+    rj_member* nm = xrealloc(o->members, o->cap_members * sizeof(rj_member), nc * sizeof(rj_member));
+    if (!nm) return 0;
+    o->members = nm;
     o->cap_members = nc;
+    return 1;
 }
-rj_val* rj_obj(void) { rj_val* v = xmalloc(sizeof(*v)); memset(v, 0, sizeof(*v)); v->typ = RJ_OBJ; return v; }
+rj_val* rj_obj(void) { rj_val* v = xmalloc(sizeof(*v)); if (!v) return NULL; memset(v, 0, sizeof(*v)); v->typ = RJ_OBJ; return v; }
 void rj_obj_set(rj_val* o, const char* key, rj_val* v) {
-    rj_obj_reserve(o, o->nmembers + 1);
-    o->members[o->nmembers].key = xstrdup(key);
+    if (!o || !rj_obj_reserve(o, o->nmembers + 1)) return;
+    char* k = xstrdup(key ? key : "");
+    if (!k) return;
+    o->members[o->nmembers].key = k;
     o->members[o->nmembers].val = v;
     o->nmembers++;
 }
@@ -289,6 +299,7 @@ typedef struct {
     int (*sink)(void* ctx, const char* p, size_t n); void* ctx; int failed;
 } sbuf;
 static void sb_push(sbuf* s, const char* txt, size_t n) {
+    if (s->failed) return;
     if (s->count_only) { s->len += n; return; }
     if (s->sink) {
         if (!s->failed && n && s->sink(s->ctx, txt, n) != 0) s->failed = 1;
@@ -296,8 +307,14 @@ static void sb_push(sbuf* s, const char* txt, size_t n) {
         return;
     }
     if (s->len + n + 1 >= s->cap) {
-        while (s->cap < s->len + n + 1) s->cap = s->cap ? s->cap * 2 : 128;
-        s->buf = realloc(s->buf, s->cap); if (!s->buf) abort();
+        size_t nc = s->cap ? s->cap : 128;
+        while (nc < s->len + n + 1) {
+            if (nc > ((size_t)-1) / 2) { s->failed = 1; return; }
+            nc *= 2;
+        }
+        char* nb = realloc(s->buf, nc);
+        if (!nb) { s->failed = 1; return; }
+        s->buf = nb; s->cap = nc;
     }
     memcpy(s->buf + s->len, txt, n); s->len += n;
     s->buf[s->len] = 0;
@@ -464,8 +481,9 @@ long rj_write(char* out, long cap, const rj_val* v, int pretty) {
 char* rj_write_alloc(const rj_val* v, int pretty, long* len_out) {
     sbuf s = {0};
     rj_w(&s, v, pretty, 0);
+    if (s.failed){ free(s.buf); if (len_out) *len_out = 0; return NULL; }
     if (!s.buf) { s.buf = malloc(1); if (s.buf) s.buf[0] = 0; }
-    else s.buf[s.len] = 0;                      /* sb_push keeps cap >= len+1 */
+    else s.buf[s.len] = 0;
     if (len_out) *len_out = (long)s.len;
     return s.buf;
 }

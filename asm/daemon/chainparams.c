@@ -120,12 +120,11 @@ static const u8 GENESIS_T4_HASH[32] = {
     0xae,0x72,0x5a,0xe2,0xde,0x53,0xbc,0xfb,0xba,0xf2,0x84,0xda,0x00,0x00,0x00,0x00
 };
 
-/* DNS seeds, from each chain's chainparams.cpp vSeeds. Bootstrap-only. */
+/* Active DNS seeds matching Bitcoin Core v29/v32 chainparams.cpp vSeeds. Bootstrap-only. */
 static const char* const SEEDS_MAIN[] = {
-    "seed.bitcoin.sipa.be", "dnsseed.bluematt.me", "seed.bitcoinstats.com",
-    "seed.bitcoin.jonasschnelli.ch", "seed.btc.petertodd.net",
-    "seed.bitcharcoal.com", "seed.bitcoin.wiz.biz",
-    "dnsseed.bitcoin.dashjr.org", "seed.bitnodes.io" };
+    "seed.bitcoin.sipa.be", "dnsseed.bluematt.me", "seed.bitcoin.jonasschnelli.ch",
+    "seed.btc.petertodd.net", "seed.bitcoin.sprovoost.nl", "dnsseed.emzy.de",
+    "seed.bitcoin.wiz.biz", "seed.mainnet.achownodes.xyz" };
 static const char* const SEEDS_T4[] = {
     "seed.testnet4.bitcoin.sprovoost.nl", "seed.testnet4.wiz.biz" };
 static const char* const SEEDS_SIGNET[] = {

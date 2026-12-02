@@ -48,6 +48,7 @@ static volatile int g_rest_on = 0;
 
 /* ---- server state (single instance) ---- */
 static int  g_listen_fd = -1;
+static int  g_listen_fd6 = -1;     /* optional ::1 companion when rpcbind is unset */
 static int  g_esp_fd = -1;
 static int  g_ka_wake[2] = { -1, -1 };
 
@@ -55,6 +56,7 @@ static int  g_ka_wake[2] = { -1, -1 };
  * listener and the Esplora listener (plus the keep-alive wake pipe). */
 void rpc_server_close_listener_in_child(void){
     if (g_listen_fd >= 0){ close(g_listen_fd); g_listen_fd = -1; }
+    if (g_listen_fd6 >= 0){ close(g_listen_fd6); g_listen_fd6 = -1; }
     if (g_esp_fd >= 0){ close(g_esp_fd); g_esp_fd = -1; }
     if (g_ka_wake[0] >= 0){ close(g_ka_wake[0]); g_ka_wake[0] = -1; }
     if (g_ka_wake[1] >= 0){ close(g_ka_wake[1]); g_ka_wake[1] = -1; }
@@ -411,7 +413,7 @@ static int parse_content_length(const char* headers, size_t hlen, size_t max_len
  * node; rpcauth removes the plaintext from the config file for the cases where
  * a fixed credential is genuinely wanted. */
 #define RPC_MAX_AUTH 8
-static struct { char user[64]; char salt[64]; char hash[65]; } g_rpcauth[RPC_MAX_AUTH];
+static struct { char user[256]; char salt[64]; char hash[65]; } g_rpcauth[RPC_MAX_AUTH];
 static int g_n_rpcauth;
 
 /* HMAC-SHA256 now lives in crypto_hkdf.c: BIP324's handshake needs the same
@@ -1391,16 +1393,15 @@ typedef struct { int cfd; char* buf; size_t body_off, blen; unsigned char prev[3
  * the queue below (the same size) always has room for an admitted request. */
 static void lp_serve(lp_req_t* r){
     if (r->have_prev){
-        for (int waited = 0; waited < LP_MAX_WAIT_S * 1000; waited += LP_POLL_MS){
+        for (int waited = 0; waited < LP_MAX_WAIT_S * 1000 && g_run; waited += LP_POLL_MS){
             unsigned char cur[32];
             if (lp_tip_hash(cur) && memcmp(cur, r->prev, 32) != 0) break;   /* tip moved */
             struct timespec ts = {0, LP_POLL_MS * 1000000L};
             nanosleep(&ts, NULL);
         }
     }
-    /* exec_one takes the method's lock for its dispatch; the reply is
-     * written with it released */
-    respond(r->cfd, r->buf + r->body_off, r->blen);
+    if (g_run) respond(r->cfd, r->buf + r->body_off, r->blen);
+    else close(r->cfd);
     free(r->buf); free(r);
 }
 static void (*g_lp_serve_fn)(lp_req_t*) = lp_serve;   /* test seam: rpc_lp_set_serve_for_test */
@@ -1531,6 +1532,46 @@ static inline void rpc_drop_buf_n(int is_heap, char* buf, size_t n){
     if (is_heap) free(buf);
 }
 #define rpc_drop_buf(ih, b) rpc_drop_buf_n((ih), (b), got)
+
+/* DNS-rebinding defense for unauthenticated REST and Esplora endpoints:
+ * if a Host: header is present, require localhost or a numeric IP literal
+ * (IPv4 or IPv6), rejecting arbitrary domain names with 403 Forbidden. */
+static int http_host_allowed(const char* buf, size_t hdrlen){
+    const char* p = buf;
+    const char* end = buf + hdrlen;
+    while (p < end){
+        const char* nl = memchr(p, '\n', (size_t)(end - p));
+        size_t llen = nl ? (size_t)(nl - p) : (size_t)(end - p);
+        while (llen > 0 && p[llen - 1] == '\r') llen--;
+        if (llen >= 5 && strncasecmp(p, "Host:", 5) == 0){
+            const char* v = p + 5;
+            size_t vl = llen - 5;
+            while (vl > 0 && (*v == ' ' || *v == '\t')){ v++; vl--; }
+            while (vl > 0 && (v[vl - 1] == ' ' || v[vl - 1] == '\t')) vl--;
+            if (vl == 0 || vl >= 128) return 0;
+            char host[128];
+            memcpy(host, v, vl); host[vl] = 0;
+            if (host[0] == '['){
+                char* rb = strchr(host, ']');
+                if (!rb) return 0;
+                *rb = 0;
+                memmove(host, host + 1, strlen(host + 1) + 1);
+            } else {
+                char* colon = strrchr(host, ':');
+                if (colon && colon == strchr(host, ':')) *colon = 0;
+            }
+            if (strcasecmp(host, "localhost") == 0) return 1;
+            struct in_addr a4; struct in6_addr a6;
+            if (inet_pton(AF_INET, host, &a4) == 1) return 1;
+            if (inet_pton(AF_INET6, host, &a6) == 1) return 1;
+            return 0;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return 1;
+}
+
 static void service_conn(int cfd, unsigned long long src, int uses) {
     if (uses == 0){
         int one = 1;
@@ -1620,8 +1661,14 @@ static void service_conn(int cfd, unsigned long long src, int uses) {
             const char* e = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
             (void)write_all(cfd, e, strlen(e)); rpc_drop_buf(is_heap, buf); close(cfd); return;
         }
+
         /* Core's REST interface (rest=1) */
         if (g_rest_on && rest_is_path(path, plen)){
+            size_t rhdrlen = hdrend ? (size_t)(hdrend - buf) : got;
+            if (!http_host_allowed(buf, rhdrlen)){
+                const char* e = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                (void)write_all(cfd, e, strlen(e)); rpc_drop_buf(is_heap, buf); close(cfd); return;
+            }
             char* rout = 0; size_t routlen = 0; int rstatus = 500; const char* rctype = "text/plain";
             rpc_exec_set_context("rest", m, mlen, path, plen);
             rest_handle(m, mlen, path, plen, body, blen, g_wallet, &rout, &routlen, &rstatus, &rctype);
@@ -1656,7 +1703,7 @@ static void service_conn(int cfd, unsigned long long src, int uses) {
             (void)write_all(cfd, resp, (size_t)rl); rpc_drop_buf(is_heap, buf); close(cfd); return;
         }
 
-        { char user[64]; snprintf(user, sizeof user, "%s", g_last_auth_user);
+        { char user[256]; snprintf(user, sizeof user, "%s", g_last_auth_user);
           if (wl_forbidden(user, body, blen)){
               const char* e = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
               (void)write_all(cfd, e, strlen(e)); rpc_drop_buf(is_heap, buf); close(cfd); return;
@@ -1765,7 +1812,10 @@ static void service_conn(int cfd, unsigned long long src, int uses) {
 #define ESP_REQ_MAX (8u << 20)
 #define ESP_IO_TIMEOUT_S 60          /* per read / per write, as before */
 #define ESP_WRITE_DEADLINE_S 120     /* the whole response */
-static int g_esp_q[ESP_QUEUE_CAP]; static int g_esp_q_head, g_esp_q_tail, g_esp_q_n;
+static int g_esp_q[ESP_QUEUE_CAP]; static unsigned long long g_esp_q_src[ESP_QUEUE_CAP];
+static int g_esp_q_head, g_esp_q_tail, g_esp_q_n;
+static unsigned long long g_esp_src[ESP_MAX_CONN];
+static pthread_mutex_t g_esp_src_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_esp_q_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_esp_q_cond = PTHREAD_COND_INITIALIZER;
 static int g_esp_workers;
@@ -1821,7 +1871,7 @@ static void esp_serve(int cfd){
         if (hdrend){
             size_t hdrlen = (size_t)(hdrend - buf);
             long nv = 0;
-            int clr = parse_content_length(buf, hdrlen, RPC_REQ_MAX, &nv);
+            int clr = parse_content_length(buf, hdrlen, ESP_REQ_MAX, &nv);
             if (clr < 0){
                 struct timespec tw0; clock_gettime(CLOCK_MONOTONIC, &tw0);
                 const char* e = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
@@ -1835,6 +1885,11 @@ static void esp_serve(int cfd){
     const char *m, *path, *body; size_t mlen, plen, blen;
     if (got == 0 || !http_request_parse(buf, got, &m, &mlen, &path, &plen, &body, &blen)){
         const char* e = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"; (void)esp_write_by(cfd, e, strlen(e), &tw);
+        free(buf); close(cfd); return;
+    }
+    if (!http_host_allowed(buf, hdrend ? (size_t)(hdrend - buf) : got)){
+        const char* e = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        (void)esp_write_by(cfd, e, strlen(e), &tw);
         free(buf); close(cfd); return;
     }
     char* out = 0; size_t outlen = 0; int status = 500; const char* ctype = "text/plain";
@@ -1854,13 +1909,29 @@ static void esp_serve(int cfd){
     free(out); free(buf); close(cfd);
 }
 static void* esp_worker_thread(void* arg){
-    (void)arg;
+    int me = (int)(long)arg;
     for (;;){
         pthread_mutex_lock(&g_esp_q_lock);
         while (g_esp_q_n == 0) pthread_cond_wait(&g_esp_q_cond, &g_esp_q_lock);
-        int c = g_esp_q[g_esp_q_head]; g_esp_q_head = (g_esp_q_head + 1) % ESP_QUEUE_CAP; g_esp_q_n--;
+        int c = g_esp_q[g_esp_q_head];
+        unsigned long long src = g_esp_q_src[g_esp_q_head];
+        g_esp_q_head = (g_esp_q_head + 1) % ESP_QUEUE_CAP; g_esp_q_n--;
         pthread_mutex_unlock(&g_esp_q_lock);
+        if (src){
+            int busy = 0;
+            pthread_mutex_lock(&g_esp_src_mu);
+            for (int i = 0; i < ESP_MAX_CONN; i++) if (i != me && g_esp_src[i] == src) busy++;
+            if (busy < ESP_MAX_CONN - 1) g_esp_src[me] = src;
+            pthread_mutex_unlock(&g_esp_src_mu);
+            if (busy >= ESP_MAX_CONN - 1){
+                struct timeval tv = { 1, 0 }; setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+                const char* e = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
+                (void)write_all(c, e, strlen(e)); close(c);
+                continue;
+            }
+        }
         esp_serve(c);
+        if (src){ pthread_mutex_lock(&g_esp_src_mu); g_esp_src[me] = 0; pthread_mutex_unlock(&g_esp_src_mu); }
     }
     return 0;
 }
@@ -1870,13 +1941,25 @@ static void* esp_server_thread(void* arg){
         struct sockaddr_storage cli; socklen_t cl = sizeof cli;
         int c = accept(g_esp_fd, (struct sockaddr*)&cli, &cl);
         if (c < 0){ if (errno == EMFILE || errno == ENFILE){ struct timespec ts = { 0, 50 * 1000 * 1000 }; nanosleep(&ts, NULL); } continue; }
+        if (g_allows){
+            char ip[64] = {0};
+            if (cli.ss_family == AF_INET6)
+                inet_ntop(AF_INET6, &((struct sockaddr_in6*)&cli)->sin6_addr, ip, sizeof ip);
+            else
+                inet_ntop(AF_INET, &((struct sockaddr_in*)&cli)->sin_addr, ip, sizeof ip);
+            if (!g_allows(ip)){
+                fprintf(stderr, "[esplora] refused connection from %s (not in -rpcallowip)\n", ip);
+                close(c); continue;
+            }
+        }
+        unsigned long long src = rpc_src_key(&cli);
         pthread_mutex_lock(&g_esp_q_lock);
         if (g_esp_q_n >= ESP_QUEUE_CAP){
             pthread_mutex_unlock(&g_esp_q_lock);
             struct timeval tv = { 1, 0 }; setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
             const char* e = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"; (void)write_all(c, e, strlen(e)); close(c); continue;
         }
-        g_esp_q[g_esp_q_tail] = c; g_esp_q_tail = (g_esp_q_tail + 1) % ESP_QUEUE_CAP; g_esp_q_n++;
+        g_esp_q[g_esp_q_tail] = c; g_esp_q_src[g_esp_q_tail] = src; g_esp_q_tail = (g_esp_q_tail + 1) % ESP_QUEUE_CAP; g_esp_q_n++;
         pthread_cond_signal(&g_esp_q_cond);
         pthread_mutex_unlock(&g_esp_q_lock);
     }
@@ -1911,7 +1994,7 @@ int rpc_esplora_start(const char* bind_addr, int port, char* errmsg, size_t errc
     g_esp_fd = fd;
     pthread_t th;
     for (int i = g_esp_workers; i < ESP_MAX_CONN; i++){
-        if (bmc_pthread_create(&th, esp_worker_thread, 0) != 0) break;
+        if (bmc_pthread_create(&th, esp_worker_thread, (void*)(long)i) != 0) break;
         pthread_detach(th); g_esp_workers++;
     }
     if (g_esp_workers == 0){ snprintf(errmsg, errcap, "thread: %s", strerror(errno)); close(fd); g_esp_fd = -1; return -1; }
@@ -1938,7 +2021,7 @@ static void* server_thread(void* arg) {
     (void)arg;
     rpc_ka_slot ka[RPC_KA_CAP];
     int n_ka = 0;
-    struct pollfd pfds[2 + RPC_KA_CAP];
+    struct pollfd pfds[3 + RPC_KA_CAP];
     while (g_run) {
         if (g_ka_in_n > 0){
             pthread_mutex_lock(&g_ka_lock);
@@ -1950,8 +2033,9 @@ static void* server_thread(void* arg) {
             pthread_mutex_unlock(&g_ka_lock);
         }
         int nfds = 0;
-        int lidx = -1, widx = -1, kbase = 0;
+        int lidx = -1, l6idx = -1, widx = -1, kbase = 0;
         if (g_listen_fd >= 0){ lidx = nfds; pfds[nfds++] = (struct pollfd){ g_listen_fd, POLLIN, 0 }; }
+        if (g_listen_fd6 >= 0){ l6idx = nfds; pfds[nfds++] = (struct pollfd){ g_listen_fd6, POLLIN, 0 }; }
         if (g_ka_wake[0] >= 0){ widx = nfds; pfds[nfds++] = (struct pollfd){ g_ka_wake[0], POLLIN, 0 }; }
         kbase = nfds;
         for (int i = 0; i < n_ka; i++) pfds[nfds++] = (struct pollfd){ ka[i].fd, POLLIN, 0 };
@@ -1968,9 +2052,12 @@ static void* server_thread(void* arg) {
             char sink[64];
             while (read(g_ka_wake[0], sink, sizeof sink) > 0) {}
         }
-        if (lidx >= 0 && (pfds[lidx].revents & POLLIN)){
+        int lf_list[2] = { lidx, l6idx };
+        int fd_list[2] = { g_listen_fd, g_listen_fd6 };
+        for (int li = 0; li < 2; li++){
+            if (lf_list[li] < 0 || !(pfds[lf_list[li]].revents & POLLIN)) continue;
             struct sockaddr_storage cli; socklen_t cl = sizeof cli;
-            int c = accept(g_listen_fd, (struct sockaddr*)&cli, &cl);
+            int c = accept(fd_list[li], (struct sockaddr*)&cli, &cl);
             if (c < 0) {
                 if (errno == EMFILE || errno == ENFILE) {
                     static int said = 0;
@@ -2149,11 +2236,17 @@ int rpc_server_start(const rpc_server_cfg* cfg, int* actual_port,
     } else {
         g_ka_wake[0] = g_ka_wake[1] = -1;
     }
+    int bound_port = cfg->port;
     { socklen_t al = sizeof ss;
-      if (getsockname(g_listen_fd, (struct sockaddr*)&ss, &al) == 0 && actual_port)
-          *actual_port = ntohs(family == AF_INET6
-                               ? ((struct sockaddr_in6*)&ss)->sin6_port
-                               : ((struct sockaddr_in*)&ss)->sin_port); }
+      if (getsockname(g_listen_fd, (struct sockaddr*)&ss, &al) == 0){
+          bound_port = ntohs(family == AF_INET6
+                             ? ((struct sockaddr_in6*)&ss)->sin6_port
+                             : ((struct sockaddr_in*)&ss)->sin_port);
+          if (actual_port) *actual_port = bound_port;
+      } }
+    /* Keep default (no -rpcbind) strictly IPv4 loopback (RPC-18 contract);
+     * explicit rpcbind=::1 selects AF_INET6 with IPV6_V6ONLY=1 above. */
+    g_listen_fd6 = -1;
 
     g_threads   = cfg->threads   > 0 ? (cfg->threads > 256 ? 256 : cfg->threads) : 4;
     g_workqueue = cfg->workqueue > 0 ? (cfg->workqueue > RPC_QUEUE_CAP ? RPC_QUEUE_CAP : cfg->workqueue) : 64;
@@ -2197,6 +2290,7 @@ int rpc_server_start(const rpc_server_cfg* cfg, int* actual_port,
         for (int i = 0; i < g_n_xworkers; i++) pthread_join(g_xworkers[i], NULL);
         g_n_workers = g_n_xworkers = 0;
         close(g_listen_fd); g_listen_fd = -1;
+        if (g_listen_fd6 >= 0){ close(g_listen_fd6); g_listen_fd6 = -1; }
         return -1;
     }
     return 0;
@@ -2206,9 +2300,8 @@ void rpc_server_stop(void) {
     if (!g_run) return;
     g_run = 0;
     if (g_ka_wake[1] >= 0){ char b = 1; ssize_t wr = write(g_ka_wake[1], &b, 1); (void)wr; }
-    shutdown(g_listen_fd, SHUT_RDWR);
-    close(g_listen_fd);
-    g_listen_fd = -1;
+    if (g_listen_fd >= 0){ shutdown(g_listen_fd, SHUT_RDWR); close(g_listen_fd); g_listen_fd = -1; }
+    if (g_listen_fd6 >= 0){ shutdown(g_listen_fd6, SHUT_RDWR); close(g_listen_fd6); g_listen_fd6 = -1; }
     pthread_join(g_thread, NULL);
     if (g_ka_wake[0] >= 0){ close(g_ka_wake[0]); g_ka_wake[0] = -1; }
     if (g_ka_wake[1] >= 0){ close(g_ka_wake[1]); g_ka_wake[1] = -1; }

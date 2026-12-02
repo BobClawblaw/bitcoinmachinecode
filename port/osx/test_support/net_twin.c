@@ -68,7 +68,7 @@ extern void sha256d(u8 out[32], const void *msg, long len);
 /* ---- data symbols (section .data on x86; writable here) ---- */
 u32 net_magic = 0xd9b4bef9u;
 
-#define V2_FD_MAX 4096
+#define V2_FD_MAX 65536
 u8 g_v2_active[V2_FD_MAX];
 
 void *g_p2p_write_hook;   /* void (*)(int fd, u32 plen, const char *cmd, u32 cmdlen) */

@@ -486,6 +486,13 @@ long reorg_chainwork_open(void* st){
      * EVERY candidate chain would compare as heavier. */
     long nrec = store_chainwork_reload(st);
     if (nrec < 0) return -1;
+    long tip = store_tip(st);
+    if (tip >= 0 && nrec > tip + 1){
+        fprintf(stderr, "[chainwork] chainwork.dat (%ld records) ahead of index.dat (tip %ld) -- truncating to match\n",
+                nrec, tip);
+        if (store_chainwork_truncate(st, tip) != 1) return -1;
+        nrec = tip + 1;
+    }
     long bad_h = -1; unsigned char got[16], want[16];
     long checked = chainwork_spot_check(st, nrec, &bad_h, got, want);
     if (checked < 0){
@@ -521,23 +528,27 @@ long reorg_chainwork_sync(void* st, long max_blocks){
         if (rh == 1){
             block_work(w, hdr_bits(hdr));
         } else if (rh == -3){
-            /* PRUNED HEIGHT: the block data is gone by design, so this
-             * height's work is unknowable. Record ZERO work and keep going,
-             * rather than stopping -- stopping would leave chainwork.dat
-             * permanently short of the tip on any pruned node, which makes
-             * store_chainwork_get_at fail at every fork height and disables
-             * reorg handling outright.
-             *
-             * Zero is safe for fork choice specifically because fork choice
-             * only ever compares two totals that share the SAME baseline:
-             * ours = cumulative(fork) + work(our blocks above fork), theirs =
-             * cumulative(fork) + work(their blocks above fork). Any error
-             * baked into cumulative(fork) appears identically on both sides
-             * and cancels. What it does mean is that the ABSOLUTE cumulative
-             * figure printed in the [reorg] log lines understates reality on
-             * a pruned node; the comparison it is used for is still exact. */
-            memset(w, 0, 16);
-            pruned++;
+            /* PRUNED HEIGHT: recover the exact 80-byte header from headers.dat
+             * (112-byte records: 80-byte header + 32-byte hash) and verify it
+             * matches index.dat before computing exact block_work. Only fall
+             * back to zero work if headers.dat is absent or mismatches. */
+            int got_hdr = 0;
+            int hfd = open("headers.dat", O_RDONLY);
+            if (hfd >= 0){
+                unsigned char hrec[112], bh[32], ih[32];
+                if (pread(hfd, hrec, 112, (off_t)h * 112) == 112){
+                    block_hash(bh, hrec);
+                    if (our_hash_at(st, h, ih) && memcmp(bh, ih, 32) == 0){
+                        block_work(w, hdr_bits(hrec));
+                        got_hdr = 1;
+                    }
+                }
+                close(hfd);
+            }
+            if (!got_hdr){
+                memset(w, 0, 16);
+                pruned++;
+            }
         } else {
             fprintf(stderr, "[chainwork] cannot read header at height %ld -- stopping sync short (tip=%ld)\n", h, tip);
             break;
@@ -1051,7 +1062,14 @@ long reorg_execute(void* st, long fork_height, long nblocks,
     /* never-connected heights (3.3): no unapply, no applied-height step; a
      * stale undo file from a failed apply attempt is discarded so a block
      * later reconnected at that height starts clean */
-    for (long h = tip; h > conn_top && h > fork_height; h--) undo_discard(h);
+    for (long h = tip; h > conn_top && h > fork_height; h--){
+        if (undo_discard(h) < 0){
+            fprintf(stderr, "[reorg] FATAL: undo_discard(%ld) failed during disconnect\n", h);
+            if (locked) flock(lfd, LOCK_UN);
+            hdr_fd_close();
+            return -1;
+        }
+    }
     for (long h = conn_top; h > fork_height; h--){
         long len = read_stored_block(st, h, blkbuf, sizeof blkbuf);
         if (len < 81){
@@ -1226,6 +1244,17 @@ long reorg_execute(void* st, long fork_height, long nblocks,
             return -1;
         }
         unsigned char bh[32]; block_hash(bh, blkbuf);
+        long ap_pre = utxo_live_applied_height();
+        long next_h = store_tip(st) + 1;
+        if (ap_pre >= 0 && next_h == ap_pre + 1){
+            extern long utxo_live_dryrun_block(const unsigned char*, uint64_t, long) __attribute__((weak));
+            if (utxo_live_dryrun_block && utxo_live_dryrun_block(blkbuf, (uint64_t)len, next_h) != 1){
+                fprintf(stderr, "[reorg] FATAL: replacement block %ld failed UTXO dry-run before archive append (height %ld)\n",
+                        i, next_h);
+                if (locked) flock(lfd, LOCK_UN);
+                return -1;
+            }
+        }
         long h = locked ? idxscan_append_nolocked(st, bh, blkbuf, len)
                         : idxscan_append_locked(st, bh, blkbuf, len);
         if (h < 0){
@@ -1236,30 +1265,29 @@ long reorg_execute(void* st, long fork_height, long nblocks,
         unsigned char w[16];
         block_work(w, hdr_bits(blkbuf));
         if (store_chainwork_append(st, h, w) != 1){
+            int rb_io = 0;
+            (void)archive_truncate_safe(st, h - 1, &rb_io);
+            store_rd_close(st);
             fprintf(stderr, "[reorg] FATAL: chainwork append failed at height %ld\n", h);
             if (locked) flock(lfd, LOCK_UN);
             return -1;
         }
-        /* 2026-09-24: only the NEXT height goes into the UTXO set. With the
-         * fork at or below the connected tip the disconnect above left the
-         * apply at the fork, so every replacement block is next in turn. With
-         * the fork ABOVE it (the archive ran ahead of a held apply) nothing
-         * was disconnected, and applying here put block fork+1 onto the set
-         * at `applied`, then persisted it as connected: testnet4 node B
-         * (Mac Studio) went from applied 153,876 to 153,892 with 153,877..887
-         * never applied. Such blocks are only STORED; the catch-up connects
-         * [applied+1 .. new tip] in order. (applied < 0: no UTXO engine in
-         * this process -- unchanged.) */
         long ap_now = utxo_live_applied_height();
         int apply_now = ap_now < 0 || h == ap_now + 1;
         if (apply_now){
             if (!utxo_live_apply_block(blkbuf, (uint64_t)len, h)){
-                fprintf(stderr, "[reorg] FATAL: UTXO apply failed at height %ld\n", h);
+                int rb_io = 0;
+                (void)archive_truncate_safe(st, h - 1, &rb_io);
+                (void)store_chainwork_truncate(st, h - 1);
+                store_rd_close(st);
+                fprintf(stderr, "[reorg] FATAL: UTXO apply failed at height %ld (archive rolled back to %ld)\n", h, h - 1);
                 if (locked) flock(lfd, LOCK_UN);
                 return -1;
             }
             if (!utxo_live_rewind_to(h)){
-                fprintf(stderr, "[reorg] WARNING: could not persist applied height %ld\n", h);
+                fprintf(stderr, "[reorg] FATAL: could not persist applied height %ld -- aborting reorg\n", h);
+                if (locked) flock(lfd, LOCK_UN);
+                return -1;
             }
         }
         char hs[65]; hash_short(hs, bh);
@@ -1297,6 +1325,9 @@ long reorg_execute(void* st, long fork_height, long nblocks,
      * Blocks are offered oldest-first, so an intra-branch parent is seen
      * before its child. */
     if (g_reorg_mp_set){
+        extern void tx_accept_set_tip(long) __attribute__((weak));
+        long new_ap = utxo_live_applied_height();
+        if (tx_accept_set_tip && new_ap >= 0) tx_accept_set_tip(new_ap);
         const unsigned char* dptr[REORG_DISC_MAX_BLOCKS];
         uint32_t             dlen[REORG_DISC_MAX_BLOCKS];
         long                 n = disc_overflow ? 0 : ndisc;
@@ -1570,12 +1601,19 @@ long reorg_mempool_reconcile_ex(reorg_mempool_t* m,
     char* done = (char*)calloc((size_t)ncand ? (size_t)ncand : 1, 1);
     long accepted = 0;
     if (done){
+        extern int  tx_accept_reorg_check_candidate(void*, const unsigned char*, unsigned long) __attribute__((weak));
+        extern void tx_accept_reorg_note_accepted(void*, const unsigned char[32], const unsigned char*, unsigned long) __attribute__((weak));
+        int use_txacc = (tx_accept_reorg_check_candidate != NULL && m->utxo_arg == (void*)1);
         for (long pass = 0; pass < ncand + 1; pass++){
             long progress = 0;
             for (long i = 0; i < ncand; i++){
                 if (done[i]) continue;
+                if (use_txacc && !tx_accept_reorg_check_candidate(m->mp, cand[i].tx, cand[i].len))
+                    continue;
                 if (mpool_policy_add(m->pol, m->pol_state, m->mp,
                                      cand[i].tx, cand[i].len, cand[i].txid, m->utxo_arg) == 1){
+                    if (use_txacc && tx_accept_reorg_note_accepted)
+                        tx_accept_reorg_note_accepted(m->mp, cand[i].txid, cand[i].tx, cand[i].len);
                     done[i] = 1; accepted++; progress++;
                 }
             }

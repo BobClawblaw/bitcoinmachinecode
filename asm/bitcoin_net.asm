@@ -70,7 +70,7 @@ net_magic: dd 0xd9b4bef9
 ; BIP324 path enforces (BIP324_MAX_MESSAGE_LEN).
 P2P_MAX_MSG equ 4000000
 
-V2_FD_MAX equ 4096
+V2_FD_MAX equ 65536
 global g_v2_hook_write
 global g_v2_hook_read
 global g_v2_active

@@ -67,4 +67,14 @@ int lsm_manifest_sweep_orphans(const struct lsm_state* lst);
 long lsm_compact_pick(const uint64_t* sizes, long n, long threshold, long max_k, long* lo);
 /* same, with a byte budget over the runs' total (0 = off): above it the count threshold is 2 */
 long lsm_compact_pick_budget(const uint64_t* sizes, long n, long threshold, long max_k, uint64_t budget, long* lo);
+/* Verify manifest file integrity (magic, entries, successor bounds, and
+ * optional trailing CRC32C checksum). Returns 0 ok / -1 corrupt or unreadable. */
+int lsm_manifest_verify_file(const char* path);
+/* Append CRC32C integrity trailer ("CRC4" + hdr/sparse CRC + full-file CRC)
+ * to a newly written LSM run file utxo_run_%06u.dat and fsync it.
+ * Returns 0 ok / -1 on I/O error. */
+int lsm_run_seal_crc32c(uint64_t run_no);
+/* Verify an LSM run file's header bounds and CRC4 trailer (if present).
+ * Returns 0 ok / -1 corrupt or unreadable. */
+int lsm_run_verify_crc32c(const char* path);
 #endif

@@ -458,6 +458,7 @@ static int dlc_headers_probe(char live[][DL_POOL_SLOT], int nlive, unsigned char
     for(int k=0;k<n;k++){
         pid_t pid=fork(); if(pid<0){ kids[k]=0; continue; }
         if(pid==0){
+            bmc_child_sandbox("p2p-hdr-probe", 0, BMC_SB_FS_NON_WALLET);
             alarm(DLC_HDR_PROBE_S);                                   /* nothing below may outlive this */
             const char* c = live[cand[k]];
             unsigned ip=0; int pport=0; if(!dlc_parse_peer(c,&ip,&pport)) _exit(0);

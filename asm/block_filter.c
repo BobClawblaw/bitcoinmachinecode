@@ -188,31 +188,32 @@ long bf_basic_build(const unsigned char* block, unsigned long blocklen,
     if (cc == 0){ free(el); free(h); return -1; }
     p += cc;
     for (unsigned long t = 0; t < ntx; t++){
-        if (p + 4 > end) goto malformed;
+        if ((size_t)(end - p) < 4) goto malformed;
         p += 4;
         int segwit = 0;
-        if (p + 2 <= end && p[0] == 0x00 && p[1] == 0x01){ segwit = 1; p += 2; }
+        if ((size_t)(end - p) >= 2 && p[0] == 0x00 && p[1] == 0x01){ segwit = 1; p += 2; }
         unsigned long n_in = bf_varint(p, end, &cc);
         if (cc == 0 || n_in == 0) goto malformed;
         p += cc;
         for (unsigned long i = 0; i < n_in; i++){
-            if (p + 36 > end) goto malformed;
+            if ((size_t)(end - p) < 36) goto malformed;
             p += 36;
             unsigned long sl = bf_varint(p, end, &cc);
             if (cc == 0) goto malformed;
-            p += cc + sl + 4;
-            if (p > end) goto malformed;
+            p += cc;
+            if (sl > (unsigned long)(end - p) || (unsigned long)(end - p) - sl < 4) goto malformed;
+            p += sl + 4;
         }
         unsigned long n_out = bf_varint(p, end, &cc);
         if (cc == 0) goto malformed;
         p += cc;
         for (unsigned long i = 0; i < n_out; i++){
-            if (p + 8 > end) goto malformed;
+            if ((size_t)(end - p) < 8) goto malformed;
             p += 8;
             unsigned long sl = bf_varint(p, end, &cc);
             if (cc == 0) goto malformed;
             p += cc;
-            if (p + sl > end) goto malformed;
+            if (sl > (unsigned long)(end - p)) goto malformed;
             if (bf_element_ok(p, sl) && n < max_el){
                 el[n].script = p; el[n].len = sl; n++;      /* STO-14 */
             }
@@ -226,12 +227,13 @@ long bf_basic_build(const unsigned char* block, unsigned long blocklen,
                 for (unsigned long k = 0; k < items; k++){
                     unsigned long il = bf_varint(p, end, &cc);
                     if (cc == 0) goto malformed;
-                    p += cc + il;
-                    if (p > end) goto malformed;
+                    p += cc;
+                    if (il > (unsigned long)(end - p)) goto malformed;
+                    p += il;
                 }
             }
         }
-        if (p + 4 > end) goto malformed;
+        if ((size_t)(end - p) < 4) goto malformed;
         p += 4;
     }
 

@@ -39,8 +39,9 @@
 #include "../crypto_bip324_transport.h"
 #include "../crypto_ellswift.h"
 #include "secure_zero.h"     /* CRY-4: the ephemeral key and session state are wiped */
+#include "../bmc_csprng.h"
 
-#define V2_FD_MAX 4096
+#define V2_FD_MAX 65536
 
 /* filled in by us, read by bitcoin_net.asm's p2p_read/p2p_write */
 extern unsigned char g_v2_active[V2_FD_MAX];
@@ -83,16 +84,23 @@ int bmc_v2_is_active(int fd){
  * key, which is a fingerprint. So this fails rather than fall back to
  * anything weaker. */
 static int fill_random(unsigned char* p, unsigned long n){
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);   /* CRY-4: not inherited by an exec'd notify child */
-    if (fd < 0) return 0;
-    unsigned long got = 0;
-    while (got < n){
-        ssize_t r = read(fd, p + got, n - got);
-        if (r <= 0){ close(fd); return 0; }
-        got += (unsigned long)r;
+    return bmc_csprng_fill(p, (size_t)n);
+}
+
+/* Unbiased uniform sampling of a secp256k1 secret scalar in [1, N-1]. */
+static int v2_sample_seckey(unsigned char out[32]){
+    static const unsigned char SECP_N[32] = {
+        0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFE,
+        0xBA,0xAE,0xDC,0xE6,0xAF,0x48,0xA0,0x3B,0xBF,0xD2,0x5E,0x8C,0xD0,0x36,0x41,0x41
+    };
+    for (int attempt = 0; attempt < 64; attempt++){
+        if (!fill_random(out, 32)) return 0;
+        unsigned char any = 0;
+        for (int i = 0; i < 32; i++) any |= out[i];
+        if (!any) continue;
+        if (memcmp(out, SECP_N, 32) < 0) return 1;
     }
-    close(fd);
-    return 1;
+    return 0;
 }
 
 /* ------------------------------ socket I/O ------------------------------- */
@@ -175,11 +183,9 @@ int bmc_v2_handshake(int fd, int initiator, int timeout_ms){
      * ephemeral key used to return with it still in this frame, and the one
      * wipe was a memset of a dead local. */
 #define HS_FAIL() do { secure_zero(seckey, sizeof seckey); secure_zero(rnd, sizeof rnd); return -1; } while (0)
-    if (!fill_random(seckey, sizeof seckey)) HS_FAIL();
+    if (!v2_sample_seckey(seckey)) HS_FAIL();
     if (!fill_random(rnd, sizeof rnd)) HS_FAIL();
     if (!fill_random(lenpick, sizeof lenpick)) HS_FAIL();
-    seckey[0] &= 0x7f;                      /* keep it below the group order */
-    if (!seckey[0] && !seckey[1]) seckey[1] = 1;
 
     unsigned long glen = 0;
     if (g_garbage_max){
@@ -421,22 +427,28 @@ static int v2_read_hook(int fd, char* cmd_out, void* payload,
     v2_conn* c = (fd >= 0 && fd < V2_FD_MAX) ? g_conn[fd] : 0;
     if (!c) return -1;
 
+    /* Slowloris packet deadline: once bytes for an incomplete packet have begun
+     * arriving, enforce a strict 60-second wall-clock cap to complete one
+     * message so a peer trickling 1 byte/sec cannot hold an inbound slot. */
+    struct timespec pkt_t0;
+    int pkt_started = 0;
+
     for (;;){
         const char* type; const unsigned char* body; unsigned long blen;
         int got = bip324_t_next_message(&c->t, &type, &body, &blen);
         if (got == 1) return deliver(c, type, body, blen, cmd_out, payload, cap, plen_out);
         if (got < 0) return -1;                       /* protocol violation */
 
+        if (pkt_started && hs_deadline_passed(&pkt_t0, 60000)) return -1;
+
         unsigned char buf[65536];
         ssize_t r = recv(fd, buf, sizeof buf, 0);
         if (r == 0) return 0;                          /* clean EOF */
         if (r < 0){
             if (errno == EINTR) continue;
-            /* A timeout arrives as EAGAIN because callers set SO_RCVTIMEO and
-             * rely on p2p_read returning on idle; v1 reports that as an
-             * error, so this must too or the idle loops never turn over. */
             return -1;
         }
+        if (!pkt_started){ clock_gettime(CLOCK_MONOTONIC, &pkt_t0); pkt_started = 1; }
         if (!bip324_t_feed(&c->t, buf, (unsigned long)r)) return -1;
     }
 }

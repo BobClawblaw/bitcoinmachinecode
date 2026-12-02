@@ -2266,14 +2266,15 @@ static int cmd_simulaterawtransaction(const rj_val* params, const rpc_wallet* w,
         if (!tx){ *ec = -7; *em = "oom"; return 0; }
         if (!hex_to_bytes(tx, hx, hl)){ free(tx); *ec = -22; *em = "TX decode failed"; return 0; }
 
-        unsigned long p = 4, cc;
-        int segwit = (txlen > 6 && tx[4] == 0x00 && tx[5] == 0x01);
-        if (segwit) p = 6;
-        unsigned long n_in = srw_varint(tx + p, &cc); p += cc;
-        if (n_in == 0 || n_in > 100000){ free(tx); *ec = -22; *em = "TX decode failed"; return 0; }
-        for (unsigned long i = 0; i < n_in; i++){
-            if (p + 36 > txlen){ free(tx); *ec = -22; *em = "TX decode failed"; return 0; }
-            const unsigned char* op = tx + p;
+        bmc_cur_t cur;
+        bmc_cur_init(&cur, tx, txlen);
+        if (!bmc_cur_skip(&cur, 4)){ free(tx); *ec = -22; *em = "TX decode failed"; return 0; }
+        if (bmc_cur_rem(&cur) >= 2 && cur.p[0] == 0x00 && cur.p[1] == 0x01) (void)bmc_cur_skip(&cur, 2);
+        uint64_t n_in = 0;
+        if (!bmc_cur_cs_relaxed(&cur, &n_in) || n_in == 0 || n_in > 100000){ free(tx); *ec = -22; *em = "TX decode failed"; return 0; }
+        for (uint64_t i = 0; i < n_in; i++){
+            const unsigned char* op = NULL;
+            if (!bmc_cur_bytes(&cur, 36, &op)){ free(tx); *ec = -22; *em = "TX decode failed"; return 0; }
             unsigned long vo = (unsigned long)op[32] | ((unsigned long)op[33]<<8) |
                                ((unsigned long)op[34]<<16) | ((unsigned long)op[35]<<24);
             /* rpc_wallet.utxo_txid is in DISPLAY order -- rpc_commands and
@@ -2287,21 +2288,22 @@ static int cmd_simulaterawtransaction(const rj_val* params, const rpc_wallet* w,
             for (unsigned long u = 0; u < w->utxo_n; u++)
                 if (w->utxo_idx[u] == vo && !memcmp(w->utxo_txid[u], disp, 32)){
                     delta -= (long long)w->utxo_val[u]; break; }
-            p += 36;
-            unsigned long ssl = srw_varint(tx + p, &cc); p += cc + ssl + 4;
-            if (p > txlen){ free(tx); *ec = -22; *em = "TX decode failed"; return 0; }
+            uint64_t ssl = 0;
+            if (!bmc_cur_cs_relaxed(&cur, &ssl) || ssl > bmc_cur_rem(&cur) ||
+                !bmc_cur_skip(&cur, (size_t)ssl) || !bmc_cur_skip(&cur, 4)){
+                free(tx); *ec = -22; *em = "TX decode failed"; return 0;
+            }
         }
-        unsigned long n_out = srw_varint(tx + p, &cc); p += cc;
-        if (n_out > 100000){ free(tx); *ec = -22; *em = "TX decode failed"; return 0; }
-        for (unsigned long i = 0; i < n_out; i++){
-            if (p + 8 > txlen){ free(tx); *ec = -22; *em = "TX decode failed"; return 0; }
-            unsigned long long val = 0;
-            for (int b = 0; b < 8; b++) val |= (unsigned long long)tx[p+b] << (8*b);
-            p += 8;
-            unsigned long sl = srw_varint(tx + p, &cc); p += cc;
-            if (p + sl > txlen){ free(tx); *ec = -22; *em = "TX decode failed"; return 0; }
-            if (simraw_is_ours_spk(w, tx + p, sl)) delta += (long long)val;
-            p += sl;
+        uint64_t n_out = 0;
+        if (!bmc_cur_cs_relaxed(&cur, &n_out) || n_out > 100000){ free(tx); *ec = -22; *em = "TX decode failed"; return 0; }
+        for (uint64_t i = 0; i < n_out; i++){
+            uint64_t val = 0, sl = 0;
+            const unsigned char* spk = NULL;
+            if (!bmc_cur_u64le(&cur, &val) || !bmc_cur_cs_relaxed(&cur, &sl) ||
+                sl > bmc_cur_rem(&cur) || !bmc_cur_bytes(&cur, (size_t)sl, &spk)){
+                free(tx); *ec = -22; *em = "TX decode failed"; return 0;
+            }
+            if (simraw_is_ours_spk(w, spk, (unsigned long)sl)) delta += (long long)val;
         }
         free(tx);
     }
@@ -2332,10 +2334,13 @@ static int crt_walk(const unsigned char* tx, unsigned long len, crt_in_t* ins, i
                     int* n_in_out, unsigned long* out_start, unsigned long* out_end,
                     int* segwit_out){
     if (len < 10) return 0;
-    unsigned long p = 4, cc;
-    int segwit = (len > 6 && tx[4] == 0x00 && tx[5] == 0x01);
-    if (segwit) p = 6;
-    unsigned long n_in = srw_varint(tx + p, &cc); p += cc;
+    bmc_cur_t cur;
+    bmc_cur_init(&cur, tx, len);
+    if (!bmc_cur_skip(&cur, 4)) return 0;
+    int segwit = (bmc_cur_rem(&cur) >= 2 && cur.p[0] == 0x00 && cur.p[1] == 0x01);
+    if (segwit) (void)bmc_cur_skip(&cur, 2);
+    uint64_t n_in = 0;
+    if (!bmc_cur_cs_relaxed(&cur, &n_in)) return 0;
     /* A zero-input transaction is not valid on the network, but it IS a valid
      * thing to wrap in a PSBT: `createpsbt [] {}` builds an empty template to
      * be funded later, and Core answers it with a well-formed PSBT. Refusing
@@ -2343,40 +2348,44 @@ static int crt_walk(const unsigned char* tx, unsigned long len, crt_in_t* ins, i
      * "oom" (error -7) for a request that was never about memory. Found
      * 2026-09-14 by extending the RPC shape differential past its first 64
      * methods. Only the CAP is a real bound. */
-    if ((int)n_in > cap) return 0;
-    for (unsigned long i = 0; i < n_in; i++){
-        if (p + 36 > len) return 0;
-        ins[i].op = tx + p; p += 36;
-        unsigned long sl = srw_varint(tx + p, &cc); p += cc;
-        if (p + sl + 4 > len) return 0;
-        ins[i].ss = tx + p; ins[i].sslen = sl; p += sl;
-        ins[i].seq = (unsigned)tx[p] | ((unsigned)tx[p+1]<<8) |
-                     ((unsigned)tx[p+2]<<16) | ((unsigned)tx[p+3]<<24);
-        p += 4;
+    if (n_in > (uint64_t)cap) return 0;
+    for (uint64_t i = 0; i < n_in; i++){
+        const unsigned char* op = NULL;
+        const unsigned char* ss = NULL;
+        uint64_t sl = 0;
+        uint32_t seq = 0;
+        if (!bmc_cur_bytes(&cur, 36, &op) || !bmc_cur_cs_relaxed(&cur, &sl) ||
+            sl > bmc_cur_rem(&cur) || !bmc_cur_bytes(&cur, (size_t)sl, &ss) ||
+            !bmc_cur_u32le(&cur, &seq)) return 0;
+        ins[i].op = op;
+        ins[i].ss = ss; ins[i].sslen = (unsigned long)sl;
+        ins[i].seq = seq;
         ins[i].wit = NULL; ins[i].witlen = 0; ins[i].witems = 0;
     }
-    *out_start = p;
-    unsigned long n_out = srw_varint(tx + p, &cc); p += cc;
-    for (unsigned long i = 0; i < n_out; i++){
-        if (p + 8 > len) return 0;
-        p += 8;
-        unsigned long sl = srw_varint(tx + p, &cc); p += cc + sl;
-        if (p > len) return 0;
+    *out_start = (unsigned long)(cur.p - tx);
+    uint64_t n_out = 0;
+    if (!bmc_cur_cs_relaxed(&cur, &n_out)) return 0;
+    for (uint64_t i = 0; i < n_out; i++){
+        uint64_t sl = 0;
+        if (!bmc_cur_skip(&cur, 8) || !bmc_cur_cs_relaxed(&cur, &sl) ||
+            sl > bmc_cur_rem(&cur) || !bmc_cur_skip(&cur, (size_t)sl)) return 0;
     }
-    *out_end = p;
+    *out_end = (unsigned long)(cur.p - tx);
     if (segwit){
-        for (unsigned long i = 0; i < n_in; i++){
-            const unsigned char* wstart = tx + p;
-            unsigned long items = srw_varint(tx + p, &cc); p += cc;
-            for (unsigned long k = 0; k < items; k++){
-                unsigned long il = srw_varint(tx + p, &cc); p += cc + il;
-                if (p > len) return 0;
+        for (uint64_t i = 0; i < n_in; i++){
+            const unsigned char* wstart = cur.p;
+            uint64_t items = 0;
+            if (!bmc_cur_cs_relaxed(&cur, &items)) return 0;
+            for (uint64_t k = 0; k < items; k++){
+                uint64_t il = 0;
+                if (!bmc_cur_cs_relaxed(&cur, &il) || il > bmc_cur_rem(&cur) ||
+                    !bmc_cur_skip(&cur, (size_t)il)) return 0;
             }
-            ins[i].wit = wstart; ins[i].witlen = (unsigned long)(tx + p - wstart);
+            ins[i].wit = wstart; ins[i].witlen = (unsigned long)(cur.p - wstart);
             ins[i].witems = (unsigned)items;
         }
     }
-    if (p + 4 > len) return 0;
+    if (bmc_cur_rem(&cur) < 4) return 0;
     *n_in_out = (int)n_in;
     *segwit_out = segwit;
     return 1;

@@ -789,15 +789,20 @@ long txacc_script_verify_count(void){ return g_txacc_script_runs; }
 /* One entry for all three accept paths. Returns 1 ok, else 0 with *rout. */
 static int txacc_script_verify(void* mp_area, const u8* tx, unsigned long txlen,
                                const char** rout){
-    /* g_next_height == 0: use a far-future height so every deployed soft
-     * fork's flags are active (strictest rules -- correct for admission);
-     * the resolver+maturity interplay is safe because a coinbase spend
-     * cannot prove maturity against an unknown tip and the verifier's
-     * conf = next_height - uheight then goes hugely positive -- so guard
-     * coinbase spends here instead, fail-closed. */
-    long nh = g_next_height > 0 ? g_next_height : (1L << 30);
+    /* When g_next_height <= 0 (unknown tip), fail closed on coinbase maturity
+     * FIRST using height 0 (rejecting any coinbase spend), then run script
+     * verification with far-future height so all deployed soft-fork rules are
+     * enforced. */
     static __thread const char* r;
     r = 0;
+    if (g_next_height <= 0){
+        extern int tx_verify_mempool_inputs(const u8*, u64, long, txv_resolve_fn, void*, const char**);
+        if (tx_verify_mempool_inputs(tx, (u64)txlen, 0, (txv_resolve_fn)txacc_resolve_verify, mp_area, &r) != 1){
+            *rout = r ? r : "bad-txns-inputs-missingorspent";
+            return 0;
+        }
+    }
+    long nh = g_next_height > 0 ? g_next_height : (1L << 30);
     __sync_fetch_and_add(&g_txacc_script_runs, 1);
     if (tx_verify_mempool(tx, (u64)txlen, nh, (txv_resolve_fn)txacc_resolve_verify,
                           mp_area, &r) == 1)
@@ -1297,7 +1302,9 @@ long tx_accept_validate_p2p(void* mp_area, const u8 txid[32], const u8* tx,
  * path runs the same order since MPL-1 (2026-10-23). */
 static long txacc_rpc_inputs(void* mp_area, const u8* tx, unsigned long txlen, char* reason, unsigned long rcap){
     extern int tx_verify_mempool_inputs(const u8*, u64, long, txv_resolve_fn, void*, const char**);
-    long nh = g_next_height > 0 ? g_next_height : (1L << 30);
+    /* Fail closed when g_next_height <= 0: height 0 rejects immature coinbases
+     * instead of fabricating a 1-billion-block confirmation depth. */
+    long nh = g_next_height > 0 ? g_next_height : 0;
     const char* r = 0;
     if (tx_verify_mempool_inputs(tx, (u64)txlen, nh, (txv_resolve_fn)txacc_resolve_verify, mp_area, &r) == 1) return 0;
     if (r && !strcmp(r, "input references a missing/already-spent UTXO")){
@@ -1309,6 +1316,21 @@ static long txacc_rpc_inputs(void* mp_area, const u8* tx, unsigned long txlen, c
         return -26; }
     if (reason && rcap) snprintf(reason, rcap, "%s", r ? r : "TX decode failed");
     return -26;
+}
+
+/* Reorg mempool reconciliation helper: re-verify coinbase maturity against
+ * the post-reorg chain height AND sigop/witness standardness (parking the
+ * exact sigop cost for mpool_policy_add). Returns 1 if eligible, 0 if rejected. */
+int tx_accept_reorg_check_candidate(void* mp_area, const u8* tx, unsigned long txlen){
+    if (!g_ready || !g_pol_ready) return 1;
+    if (txacc_prechecks(mp_area, tx, txlen) != 0) return 0;
+    if (txacc_rpc_inputs(mp_area, tx, txlen, NULL, 0) != 0) return 0;
+    return 1;
+}
+
+void tx_accept_reorg_note_accepted(void* mp_area, const u8 txid[32], const u8* tx, unsigned long txlen){
+    if (!g_ready || !g_pol_ready) return;
+    txacc_note_sigops(mp_area, txid, tx, txlen);
 }
 
 long tx_accept_validate_reason(void* mp_area, const u8 txid[32], const u8* tx,

@@ -33,6 +33,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <stdlib.h>
+#include "../bmc_fsync.h"
 
 typedef unsigned char u8;
 typedef unsigned long long u64;
@@ -127,15 +128,10 @@ long mempool_dump_write_ub(const char* path,
      * DIRECTORY fsync matters too: without it the rename itself can be lost,
      * leaving the old file (or none) after a crash. */
     if (fflush(f) != 0) goto fail;
-    if (fsync(fileno(f)) != 0) goto fail;
+    if (bmc_fsync_durable(fileno(f)) != 0) goto fail;
     fclose(f);
     if (rename(tmp, path) != 0){ remove(tmp); return -1; }
-    { /* fsync the containing directory so the rename survives a power loss */
-      char dir[1024]; snprintf(dir, sizeof dir, "%s", path);
-      char* slash = strrchr(dir, '/');
-      if (slash){ *slash = 0; } else { dir[0] = '.'; dir[1] = 0; }
-      int dfd = open(dir, O_RDONLY | O_DIRECTORY);
-      if (dfd >= 0){ fsync(dfd); close(dfd); } }
+    (void)bmc_fsync_parent_dir(path);
     return n;
 fail:
     fclose(f); remove(tmp);

@@ -7,16 +7,14 @@
 #include <poll.h>
 #include <errno.h>
 #include <arpa/inet.h>
-#include <sys/random.h>
-#ifdef __APPLE__
-/* bmc_osx: Darwin's getentropy (<= 256 bytes a call) stands in for getrandom */
-static ssize_t getrandom(void* b, size_t n, unsigned f){ (void)f; return getentropy(b, n) == 0 ? (ssize_t)n : -1; }
-#endif
+#include <sys/socket.h>
+#include <sys/un.h>
+#include "../bmc_csprng.h"
+#include "../bmc_fsync.h"
+#include "secure_zero.h"
 #include "torcontrol.h"
 #include "netaddr.h"
 #include "../crypto_hkdf.h"
-
-extern int tcp_connect_ip(unsigned ip_netorder, unsigned short port_be);
 
 /* read control-protocol reply lines until the final "250 " / "5xx " line;
  * returns the status code (0 on I/O failure). `buf` collects all lines. */
@@ -94,101 +92,192 @@ static void safecookie_hmac(unsigned char out[32], const char* key, const unsign
 #define TOR_SAFE_SERVERKEY "Tor safe cookie authentication server-to-controller hash"
 #define TOR_SAFE_CLIENTKEY "Tor safe cookie authentication controller-to-server hash"
 
+/* Connect to Tor control port via Unix domain socket ("unix:/path" or "/path"),
+ * IPv4, or IPv6 with bounded non-blocking connect timeout. */
+static int tor_ctrl_connect(const char* ctrl_ip, int ctrl_port, int timeout_ms, char* err, size_t errcap){
+    if (!ctrl_ip || !ctrl_ip[0]){ snprintf(err, errcap, "empty control address"); return -1; }
+    int fd = -1;
+    struct sockaddr_storage ss;
+    socklen_t sslen = 0;
+    memset(&ss, 0, sizeof ss);
+    if (!strncmp(ctrl_ip, "unix:", 5) || ctrl_ip[0] == '/'){
+        const char* upath = (!strncmp(ctrl_ip, "unix:", 5)) ? ctrl_ip + 5 : ctrl_ip;
+        struct sockaddr_un* su = (struct sockaddr_un*)&ss;
+        if (strlen(upath) >= sizeof(su->sun_path)){ snprintf(err, errcap, "tor unix socket path too long"); return -1; }
+        su->sun_family = AF_UNIX;
+        snprintf(su->sun_path, sizeof su->sun_path, "%s", upath);
+        sslen = (socklen_t)sizeof(*su);
+        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    } else {
+        char host[128];
+        size_t hl = strlen(ctrl_ip);
+        if (hl >= 2 && ctrl_ip[0] == '[' && ctrl_ip[hl - 1] == ']'){
+            if (hl - 2 >= sizeof host){ snprintf(err, errcap, "bad control address"); return -1; }
+            memcpy(host, ctrl_ip + 1, hl - 2); host[hl - 2] = 0;
+        } else {
+            snprintf(host, sizeof host, "%s", ctrl_ip);
+        }
+        struct in_addr a4; struct in6_addr a6;
+        if (inet_pton(AF_INET, host, &a4) == 1){
+            struct sockaddr_in* s4 = (struct sockaddr_in*)&ss;
+            s4->sin_family = AF_INET; s4->sin_addr = a4; s4->sin_port = htons((unsigned short)ctrl_port);
+            sslen = sizeof(*s4);
+            fd = socket(AF_INET, SOCK_STREAM, 0);
+        } else if (inet_pton(AF_INET6, host, &a6) == 1){
+            struct sockaddr_in6* s6 = (struct sockaddr_in6*)&ss;
+            s6->sin6_family = AF_INET6; s6->sin6_addr = a6; s6->sin6_port = htons((unsigned short)ctrl_port);
+            sslen = sizeof(*s6);
+            fd = socket(AF_INET6, SOCK_STREAM, 0);
+        } else {
+            snprintf(err, errcap, "bad control address");
+            return -1;
+        }
+    }
+    if (fd < 0){ snprintf(err, errcap, "cannot create tor control socket"); return -1; }
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    int rc = connect(fd, (struct sockaddr*)&ss, sslen);
+    if (rc != 0 && errno != EINPROGRESS){ close(fd); snprintf(err, errcap, "cannot connect to tor control port %s:%d", ctrl_ip, ctrl_port); return -1; }
+    if (rc != 0){
+        struct pollfd pf = { fd, POLLOUT, 0 };
+        int pr = poll(&pf, 1, timeout_ms > 0 ? timeout_ms : 5000);
+        if (pr <= 0 || !(pf.revents & POLLOUT)){ close(fd); snprintf(err, errcap, "tor control connect timed out"); return -1; }
+        int soerr = 0; socklen_t sl = sizeof soerr;
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl) < 0 || soerr != 0){ close(fd); snprintf(err, errcap, "tor control connect failed"); return -1; }
+    }
+    if (fl >= 0) fcntl(fd, F_SETFL, fl);
+    return fd;
+}
+
 int torctl_add_onion(torctl_t* t, const char* ctrl_ip, int ctrl_port,
                      const char* password, const char* cookie_override,
                      int virtual_port, const char* target,
                      const char* keyfile, int timeout_ms){
     t->fd = -1; t->onion[0] = 0; t->err[0] = 0;
-    unsigned ip; if (inet_pton(AF_INET, ctrl_ip, &ip) != 1){ snprintf(t->err, sizeof t->err, "bad control address"); return 0; }
-    int fd = tcp_connect_ip(ip, htons((unsigned short)ctrl_port));
-    if (fd < 0){ snprintf(t->err, sizeof t->err, "cannot connect to tor control port %s:%d", ctrl_ip, ctrl_port); return 0; }
-    static char reply[8192];
+    int fd = tor_ctrl_connect(ctrl_ip, ctrl_port, timeout_ms, t->err, sizeof t->err);
+    if (fd < 0) return 0;
+
+    char* reply = (char*)calloc(1, 8192);
+    char cmd[2048];
+    unsigned char cookie[64];
+    char key[1024];
+    char priv[1024];
+    memset(cmd, 0, sizeof cmd);
+    memset(cookie, 0, sizeof cookie);
+    memset(key, 0, sizeof key);
+    memset(priv, 0, sizeof priv);
+    int ok = 0;
+
+    if (!reply){ snprintf(t->err, sizeof t->err, "out of memory"); goto cleanup; }
+
     /* 1. PROTOCOLINFO: which auth methods, where the cookie is */
-    if (!send_cmd(fd, "PROTOCOLINFO 1\r\n", timeout_ms) || read_reply(fd, reply, sizeof reply, timeout_ms) != 250){
-        snprintf(t->err, sizeof t->err, "PROTOCOLINFO failed"); close(fd); return 0; }
+    if (!send_cmd(fd, "PROTOCOLINFO 1\r\n", timeout_ms) || read_reply(fd, reply, 8192, timeout_ms) != 250){
+        snprintf(t->err, sizeof t->err, "PROTOCOLINFO failed"); goto cleanup; }
     char methods[128] = {0}, cookiefile[512] = {0};
     reply_value(reply, "METHODS=", methods, sizeof methods);
     reply_value(reply, "COOKIEFILE=", cookiefile, sizeof cookiefile);
-    /* 2. AUTHENTICATE -- HST-5 (audit 2026-10-23): Core's choice, in Core's
-     * order (torcontrol.cpp protocolinfo_cb):
-     *   - -torpassword set: HASHEDPASSWORD, or fail -- no fallback;
-     *   - else NULL when offered;
-     *   - else SAFECOOKIE: AUTHCHALLENGE with a random client nonce, the
-     *     SERVER proves it knows the cookie (SERVERHASH) before we answer
-     *     with our HMAC; the cookie itself never goes on the wire.
-     * This used to send the plain COOKIE -- the raw bytes of whatever file
-     * the control port's COOKIEFILE= named, hex-encoded -- to any listener
-     * on the control address, and preferred it over NULL. Core never uses
-     * plain COOKIE, and neither does this now: a tor that offers only that
-     * gets Core's "no supported authentication method". */
-    char cmd[2048];
+
+    /* 2. AUTHENTICATE */
     if (password && *password){
         if (!has_method(methods, "HASHEDPASSWORD")){
-            snprintf(t->err, sizeof t->err, "-torpassword is set but tor does not offer HASHEDPASSWORD (%s)", methods); close(fd); return 0; }
-        char esc[1100]; long o = 0;               /* Core: ReplaceAll(torpassword, "\"", "\\\"") */
-        for (const char* p = password; *p && o < (long)sizeof esc - 3; p++){ if (*p == '"') esc[o++] = '\\'; esc[o++] = *p; }
+            snprintf(t->err, sizeof t->err, "-torpassword is set but tor does not offer HASHEDPASSWORD (%s)", methods); goto cleanup; }
+        /* Reject CR/LF control characters and escape both backslash and quote */
+        char esc[1100]; long o = 0;
+        for (const char* p = password; *p; p++){
+            if ((unsigned char)*p < 0x20 || *p == '\r' || *p == '\n'){
+                secure_zero(esc, sizeof esc);
+                snprintf(t->err, sizeof t->err, "-torpassword contains forbidden control character");
+                goto cleanup;
+            }
+            if (o >= (long)sizeof esc - 3){
+                secure_zero(esc, sizeof esc);
+                snprintf(t->err, sizeof t->err, "-torpassword too long");
+                goto cleanup;
+            }
+            if (*p == '"' || *p == '\\') esc[o++] = '\\';
+            esc[o++] = *p;
+        }
         esc[o] = 0;
         snprintf(cmd, sizeof cmd, "AUTHENTICATE \"%s\"\r\n", esc);
+        secure_zero(esc, sizeof esc);
     } else if (has_method(methods, "NULL")){
         snprintf(cmd, sizeof cmd, "AUTHENTICATE\r\n");
     } else if (has_method(methods, "SAFECOOKIE")){
         const char* path = cookie_override ? cookie_override : cookiefile;
-        unsigned char cookie[64]; int n = read_file(path, cookie, sizeof cookie);
-        if (n != 32){ snprintf(t->err, sizeof t->err, "cannot read the tor auth cookie %s (%d bytes, need 32)", path, n); close(fd); return 0; }
+        int n = read_file(path, cookie, sizeof cookie);
+        if (n != 32){ snprintf(t->err, sizeof t->err, "cannot read the tor auth cookie %s (%d bytes, need 32)", path, n); goto cleanup; }
         unsigned char cn[32], sn[32], sh[32], want[32];
-        if (getrandom(cn, sizeof cn, 0) != (ssize_t)sizeof cn){
-            snprintf(t->err, sizeof t->err, "no randomness for the SAFECOOKIE nonce"); close(fd); return 0; }
+        if (!bmc_csprng_fill(cn, sizeof cn)){
+            snprintf(t->err, sizeof t->err, "no randomness for the SAFECOOKIE nonce"); goto cleanup; }
         char hex[65]; for (int i = 0; i < 32; i++) hexbyte(cn[i], hex + 2*i);
         hex[64] = 0;
         snprintf(cmd, sizeof cmd, "AUTHCHALLENGE SAFECOOKIE %s\r\n", hex);
-        if (!send_cmd(fd, cmd, timeout_ms) || read_reply(fd, reply, sizeof reply, timeout_ms) != 250){
-            snprintf(t->err, sizeof t->err, "tor AUTHCHALLENGE failed: %.100s", reply); close(fd); return 0; }
+        if (!send_cmd(fd, cmd, timeout_ms) || read_reply(fd, reply, 8192, timeout_ms) != 250){
+            snprintf(t->err, sizeof t->err, "tor AUTHCHALLENGE failed: %.100s", reply); goto cleanup; }
         char shx[80] = {0}, snx[80] = {0};
-        if (strlen(reply) < 4 || strncmp(reply + 4, "AUTHCHALLENGE ", 14) ||   /* "250 AUTHCHALLENGE SERVERHASH=.. SERVERNONCE=.." */ !reply_value(reply, "SERVERHASH=", shx, sizeof shx)
+        if (strlen(reply) < 4 || strncmp(reply + 4, "AUTHCHALLENGE ", 14) || !reply_value(reply, "SERVERHASH=", shx, sizeof shx)
             || !reply_value(reply, "SERVERNONCE=", snx, sizeof snx) || !unhex32(shx, sh) || !unhex32(snx, sn)){
-            snprintf(t->err, sizeof t->err, "invalid reply to AUTHCHALLENGE"); close(fd); return 0; }
+            snprintf(t->err, sizeof t->err, "invalid reply to AUTHCHALLENGE"); goto cleanup; }
         safecookie_hmac(want, TOR_SAFE_SERVERKEY, cookie, cn, sn);
         unsigned char diff = 0; for (int i = 0; i < 32; i++) diff |= (unsigned char)(want[i] ^ sh[i]);
-        if (diff){ snprintf(t->err, sizeof t->err, "tor's SERVERHASH does not prove the cookie -- not authenticating"); close(fd); return 0; }
+        if (diff){ secure_zero(want, sizeof want); snprintf(t->err, sizeof t->err, "tor's SERVERHASH does not prove the cookie -- not authenticating"); goto cleanup; }
         safecookie_hmac(want, TOR_SAFE_CLIENTKEY, cookie, cn, sn);
         for (int i = 0; i < 32; i++) hexbyte(want[i], hex + 2*i);
         hex[64] = 0;
         snprintf(cmd, sizeof cmd, "AUTHENTICATE %s\r\n", hex);
-        memset(cookie, 0, sizeof cookie);
+        secure_zero(want, sizeof want);
+        secure_zero(hex, sizeof hex);
+        secure_zero(cookie, sizeof cookie);
     } else if (has_method(methods, "HASHEDPASSWORD")){
-        snprintf(t->err, sizeof t->err, "tor wants a password and no -torpassword is set"); close(fd); return 0;
-    } else { snprintf(t->err, sizeof t->err, "no supported tor auth method (%s)", methods); close(fd); return 0; }
-    if (!send_cmd(fd, cmd, timeout_ms) || read_reply(fd, reply, sizeof reply, timeout_ms) != 250){
-        snprintf(t->err, sizeof t->err, "tor AUTHENTICATE rejected: %.100s", reply); close(fd); return 0; }
-    /* 3. ADD_ONION with the persisted key, or NEW:ED25519-V3 the first time.
-     * Core v32.1 (#33414): request Tor PoW DoS defenses when the local Tor
-     * daemon supports PoWDefensesEnabled=1, falling back cleanly if rejected. */
-    char key[1024] = {0};
+        snprintf(t->err, sizeof t->err, "tor wants a password and no -torpassword is set"); goto cleanup;
+    } else { snprintf(t->err, sizeof t->err, "no supported tor auth method (%s)", methods); goto cleanup; }
+
+    if (!send_cmd(fd, cmd, timeout_ms) || read_reply(fd, reply, 8192, timeout_ms) != 250){
+        snprintf(t->err, sizeof t->err, "tor AUTHENTICATE rejected: %.100s", reply); goto cleanup; }
+    secure_zero(cmd, sizeof cmd);
+
+    /* 3. ADD_ONION */
     { int n = read_file(keyfile, (unsigned char*)key, sizeof key - 1);
       if (n > 0){ key[n] = 0; char* nl = strchr(key, '\n'); if (nl) *nl = 0; } else key[0] = 0; }
     snprintf(cmd, sizeof cmd, "ADD_ONION %s PoWDefensesEnabled=1 Port=%d,%s\r\n",
              key[0] ? key : "NEW:ED25519-V3", virtual_port, target);
-    if (!send_cmd(fd, cmd, timeout_ms) || read_reply(fd, reply, sizeof reply, timeout_ms) != 250){
+    if (!send_cmd(fd, cmd, timeout_ms) || read_reply(fd, reply, 8192, timeout_ms) != 250){
         snprintf(cmd, sizeof cmd, "ADD_ONION %s Port=%d,%s\r\n",
                  key[0] ? key : "NEW:ED25519-V3", virtual_port, target);
-        if (!send_cmd(fd, cmd, timeout_ms) || read_reply(fd, reply, sizeof reply, timeout_ms) != 250){
-            snprintf(t->err, sizeof t->err, "ADD_ONION failed: %.100s", reply); close(fd); return 0; }
+        if (!send_cmd(fd, cmd, timeout_ms) || read_reply(fd, reply, 8192, timeout_ms) != 250){
+            snprintf(t->err, sizeof t->err, "ADD_ONION failed: %.100s", reply); goto cleanup; }
     }
-    char sid[80] = {0}, priv[1024] = {0};
+    char sid[80] = {0};
     reply_value(reply, "ServiceID=", sid, sizeof sid);
     reply_value(reply, "PrivateKey=", priv, sizeof priv);
-    if (strlen(sid) != 56){ snprintf(t->err, sizeof t->err, "ADD_ONION returned no v3 ServiceID"); close(fd); return 0; }
+    if (strlen(sid) != 56){ snprintf(t->err, sizeof t->err, "ADD_ONION returned no v3 ServiceID"); goto cleanup; }
     snprintf(t->onion, sizeof t->onion, "%s.onion", sid);
-    /* the address must parse as a valid v3 onion (checksum) -- a controller
-     * that hands us garbage must not be announced */
     bmc_addr_t a;
     if (!bmc_addr_from_string(&a, t->onion) || a.net != BMC_NET_TORV3){
-        snprintf(t->err, sizeof t->err, "ADD_ONION ServiceID is not a valid v3 onion: %s", t->onion); t->onion[0] = 0; close(fd); return 0; }
+        snprintf(t->err, sizeof t->err, "ADD_ONION ServiceID is not a valid v3 onion: %s", t->onion); t->onion[0] = 0; goto cleanup; }
     if (!key[0] && priv[0]){
-        int kf = open(keyfile, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (kf >= 0){ (void)!write(kf, priv, strlen(priv)); (void)!write(kf, "\n", 1); close(kf); }
+        char ktmp[540]; snprintf(ktmp, sizeof ktmp, "%s.tmp", keyfile);
+        int kf = open(ktmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (kf >= 0){
+            size_t pl = strlen(priv);
+            if (write(kf, priv, pl) == (ssize_t)pl && write(kf, "\n", 1) == 1 && bmc_fsync_durable(kf) == 0){
+                close(kf);
+                if (rename(ktmp, keyfile) == 0) (void)bmc_fsync_parent_dir(keyfile);
+                else unlink(ktmp);
+            } else { close(kf); unlink(ktmp); }
+        }
     }
     t->fd = fd;
-    return 1;
+    fd = -1;
+    ok = 1;
+
+cleanup:
+    if (fd >= 0) close(fd);
+    secure_zero(cookie, sizeof cookie);
+    secure_zero(cmd, sizeof cmd);
+    secure_zero(key, sizeof key);
+    secure_zero(priv, sizeof priv);
+    if (reply){ secure_zero(reply, 8192); free(reply); }
+    return ok;
 }
 void torctl_close(torctl_t* t){ if (t->fd >= 0) close(t->fd); t->fd = -1; }

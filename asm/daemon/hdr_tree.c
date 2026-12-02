@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include "hdr_tree.h"
+#include "../bmc_fsync.h"
 extern void block_hash(unsigned char out[32], const unsigned char hdr[80]);
 extern long chainwork_cmp(const unsigned char a[16], const unsigned char b[16]);
 typedef struct { unsigned char hash[32], prev[32]; long height; unsigned bits; unsigned char work[16];
@@ -28,7 +29,10 @@ static int rewrite(void){
     char tmp[64]; snprintf(tmp, sizeof tmp, "%s.tmp", HDRTREE_FILE);
     FILE* f = fopen(tmp, "wb"); if (!f) return 0;
     unsigned char r[HDRTREE_REC]; for (long i = 0; i < g_n; i++){ pack(r, &g_e[i]); if (fwrite(r, 1, HDRTREE_REC, f) != HDRTREE_REC){ fclose(f); return 0; } }
-    fflush(f); fsync(fileno(f)); fclose(f); return rename(tmp, HDRTREE_FILE) == 0;
+    if (fflush(f) != 0 || bmc_fsync_durable(fileno(f)) != 0 || fclose(f) != 0){ unlink(tmp); return 0; }
+    if (rename(tmp, HDRTREE_FILE) != 0){ unlink(tmp); return 0; }
+    (void)bmc_fsync_dir(".");
+    return 1;
 }
 /* -1 when the file does not exist */
 static long load(const char* path, int v2){

@@ -43,6 +43,8 @@
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #include <sys/mount.h>
+#else
+#include <sys/statfs.h>
 #endif
 #include <signal.h>
 #include <pthread.h>
@@ -53,6 +55,7 @@
 #include "utxo_walk.h"
 #include "seqlocks.h"
 #include "log_ts.h"
+#include "../bmc_fsync.h"
 #include "benchlog.h"      /* benchlog_mem_name_region (M1, 2026-10-06) */
 #include "hdrrules.h"      /* H-06: bad-version & BIP94 timewarp on apply_block_inner */
 
@@ -365,6 +368,7 @@ static void tm_fmt(char* out, size_t cap, const u64* v, u64 wall, u64 blocks){
              100.0*(double)v[TM_FLUSH]/d, 100.0*(double)v[TM_CSI]/d, 100.0*(double)other/d,
              blocks ? (double)wall / 1e6 / (double)blocks : 0.0, (unsigned long long)blocks);
 }
+static int  g_halted = 0;               /* UTXO tracking halted for the life of the process (see utxo_live_halted) */
 #include "utxo_live_flush.h"
 
 /* ---- persisted applied-height: crash-safe tmp+fsync+rename+dirfsync,
@@ -485,10 +489,10 @@ static int archive_sync_heights(long lo, long hi){
         char nm[32]; snprintf(nm, sizeof nm, "blk%05u.dat", f);
         int bfd = open(nm, O_RDONLY | O_CLOEXEC);
         if (bfd < 0) continue;
-        int r = fdatasync(bfd); close(bfd);
+        int r = bmc_fsync_durable(bfd); close(bfd);
         if (r != 0){ close(ifd); return -1; }
     }
-    int r = fdatasync(ifd); close(ifd);
+    int r = bmc_fsync_durable(ifd); close(ifd);
     return r == 0 ? 0 : -1;
 }
 static long live_durable_prefix(void){
@@ -510,7 +514,7 @@ static long live_durable_prefix(void){
  * effects are there goes. */
 static long live_before_discard(void){
     if (utxo_store_wal_drain(&g_utxo_lst) != 0) return -1;
-    if (g_utxo_lst.log_fd >= 0 && fsync((int)g_utxo_lst.log_fd) != 0){
+    if (g_utxo_lst.log_fd >= 0 && bmc_fsync_durable((int)g_utxo_lst.log_fd) != 0){
         fprintf(stderr, "[utxo_live] fsync of the WAL before an undo discard failed: %s -- the undo slot stays (the reversal repeats on the next boot)\n", strerror(errno));
         return -1;
     }
@@ -570,7 +574,7 @@ static int persist_applied_height(long h){
                 strerror(errno));
         return 0;
     }
-    if (g_utxo_lst.log_fd >= 0 && fsync((int)g_utxo_lst.log_fd) != 0){
+    if (g_utxo_lst.log_fd >= 0 && bmc_fsync_durable((int)g_utxo_lst.log_fd) != 0){
         fprintf(stderr, "[utxo_live] fsync WAL before checkpoint failed: %s "
                         "-- refusing to record an applied height the data may not back\n",
                 strerror(errno));
@@ -584,7 +588,7 @@ static int persist_applied_height(long h){
     if (fd < 0) { fprintf(stderr, "[utxo_live] open tmp height file failed: %s\n", strerror(errno)); return 0; }
     long wr = write(fd, buf, sizeof buf);
     if (wr != (long)sizeof buf) { fprintf(stderr, "[utxo_live] write height file failed\n"); close(fd); return 0; }
-    if (fsync(fd) != 0) { fprintf(stderr, "[utxo_live] fsync height file failed: %s\n", strerror(errno)); close(fd); return 0; }
+    if (bmc_fsync_durable(fd) != 0) { fprintf(stderr, "[utxo_live] fsync height file failed: %s\n", strerror(errno)); close(fd); return 0; }
     close(fd);
     if (rename("utxo_applied_height.dat.tmp", "utxo_applied_height.dat") != 0) {
         fprintf(stderr, "[utxo_live] rename height file failed: %s\n", strerror(errno));
@@ -607,7 +611,6 @@ static int persist_applied_height(long h){
 
 /* ---- per-block apply, reusing the shared walker from utxo_walk.h ---- */
 static long g_store_inconsistent = 0;   /* set when a spend found no coin the verifier had just resolved (incident 2026-09-01) */
-static int  g_halted = 0;               /* UTXO tracking halted for the life of the process (see utxo_live_halted) */
 typedef struct {
     const u8* txid;
     long fatal;
@@ -2267,11 +2270,17 @@ static int apply_block_inner(const u8* blockbuf, u64 blocklen){
  * helpers it reuses. 1 rolled back / 0 failed. */
 static int rollback_unapplied_block(const u8* blockbuf, u64 blocklen, long h);
 
+static int g_ks_verified_scripts = 0;
+
 /* Public dry-run for submitblock: verification phases only, no mutation, no
  * undo/ghost interaction. Caller must hold the same preconditions the apply
  * loop does (utxo_live_ok, single-threaded worker). 1 clean / 0 with
  * utxo_live_last_reject() set. */
 long utxo_live_dryrun_block(const u8* blockbuf, u64 blocklen, long height){
+    if (g_halted){
+        g_last_reject = "node halted";
+        return 0;
+    }
     long saved = g_apply_height;
     g_apply_height = height;
     g_dry_run = 1;
@@ -2329,8 +2338,8 @@ static int apply_block_at_inner(const u8* blockbuf, u64 blocklen, long height){
     /* headers arrive after init on a fresh sync: while unresolved, look again
      * every 1,000 blocks (one scan of headers.dat, ~100 MB at the tip) */
     if (g_assumevalid_height < 0 && g_cfg.assumevalid_mode != 2 && height > 0 && height % 1000 == 0) utxo_live_resolve_assumevalid();
-    { int on = 1;
-      if (g_assumevalid_height >= 0 && height <= g_assumevalid_height && blocklen >= 80){
+    { int on = g_ks_verified_scripts ? 0 : 1;
+      if (on && g_assumevalid_height >= 0 && height <= g_assumevalid_height && blocklen >= 80){
           unsigned char bh[32]; block_hash(bh, blockbuf);
           on = !utxo_live_assumevalid_skips(height, bh);      /* CON-7: ancestry, not height */
       }
@@ -2695,6 +2704,12 @@ int utxo_live_init(const char* dir){
     { const char *mmenv = getenv("BMC_LSM_MMAP");
       if (!mmenv || mmenv[0] != '0') { extern void lsm_mm_set_enabled(int); lsm_mm_set_enabled(1); } }
 #endif
+    if (has_manifest && lsm_manifest_verify_file("utxo_manifest.dat") != 0){
+        fprintf(stderr, "[utxo_live] FATAL: utxo_manifest.dat failed integrity/CRC32C verification -- halting\n");
+        g_applied_height = read_applied_height();
+        g_halted = 1;
+        return 0;
+    }
     int have_prior_state = has_wal || has_manifest;
     /* utxo_lsm_init(lst) -> 1 ok / -1 err, but utxo_lsm_reload(lst,u) ->
      * REPLAYED RECORD COUNT / -1 err (not literally 1) -- different
@@ -3083,7 +3098,8 @@ static long catchup_run(void* store_buf, long max_ms, int stop_at_hole){
         g_recovery_result = utxo_live_recover_partial_block(store_buf);
     }
     if (g_recovery_result < 0) { g_last_fail_kind = UTXO_FAIL_OTHER; g_last_fail_height = g_applied_height + 1; g_last_stop_reason = UTXO_STOP_FAIL; return -1; }
-    if (g_halted) { g_last_stop_reason = UTXO_STOP_FAIL; return -1; }   /* utxo_live_verify_after_recovery() found the set inconsistent */
+    if (g_halted) { g_last_stop_reason = UTXO_STOP_FAIL; return -1; }   /* utxo_live_verify_after_recovery() or fatal flush I/O halted the store */
+    if (!utxo_live_disk_space_ok()) { g_last_fail_kind = UTXO_FAIL_STORE; g_last_stop_reason = UTXO_STOP_FAIL; return -1; }
     if (tip < 0 || tip <= g_applied_height) {
         /* nothing to apply -- but a carried bulk batch still has its time
          * bound: a download that stalls must not hold the checkpoint open */
@@ -3127,6 +3143,12 @@ static long catchup_run(void* store_buf, long max_ms, int stop_at_hole){
     undo_set_split_timing(bench);
     { extern void undo_set_drop_appends(int); undo_set_drop_appends(g_cfg.drop_appends); }   /* B16: the undo stream */
     for (long h = g_applied_height + 1; h <= tip; h++){
+        if (g_halted || !utxo_live_disk_space_ok()){
+            tm_lap(TM_WALL, tm_call_t0); if (g_tm_on) g_tm_total_blocks += (u64)applied;
+            g_last_fail_kind = UTXO_FAIL_STORE; g_last_fail_height = h;
+            g_last_stop_reason = UTXO_STOP_FAIL;
+            return -1;
+        }
         if (bench){ memcpy(bench_v0, g_tm_total, sizeof bench_v0); memcpy(bench_p0, g_tmp_total, sizeof bench_p0); }
         u64 tm_r0 = tm_now();
         long len = store_read_at(store_buf, h, blockbuf, sizeof blockbuf);
@@ -3191,21 +3213,12 @@ static long catchup_run(void* store_buf, long max_ms, int stop_at_hole){
               arch_retry = 0;
               if (h == g_arch_stuck_h){ g_arch_stuck_h = -1; g_arch_stuck_passes = 0; }
           } }
-        int ok_bmc = apply_block_at(blockbuf, (u64)len, h);
-        if (g_cfg.consensus_engine != 0){
-            extern int ks_check_block(long, const unsigned char*, size_t, int) __attribute__((weak));
-            if (ks_check_block){
-                int ks_rc = ks_check_block(h, blockbuf, (size_t)len, ok_bmc ? 1 : 0);
-                if (ks_rc <= 0 && ok_bmc){
-                    fprintf(stderr, "[utxo_live] FATAL: libbitcoinkernel rejected/diverged at height %ld (rc=%d) -- halting catch-up\n", h, ks_rc);
-                    g_last_fail_kind = UTXO_FAIL_REJECT;
-                    g_last_fail_height = h;
-                    g_halted = 1;
-                    tm_lap(TM_WALL, tm_call_t0); if (g_tm_on) g_tm_total_blocks += (u64)applied;
-                    g_last_stop_reason = UTXO_STOP_FAIL;
-                    return -1;
-                }
-            }
+        int ks_halted = 0;
+        int ok_bmc = apply_block_with_kernel(blockbuf, (u64)len, h, &ks_halted);
+        if (ks_halted){
+            tm_lap(TM_WALL, tm_call_t0); if (g_tm_on) g_tm_total_blocks += (u64)applied;
+            g_last_stop_reason = UTXO_STOP_FAIL;
+            return -1;
         }
         if (!ok_bmc) {
             /* a MUTATED block (Core BLOCK_MUTATED): the bytes are dropped and
@@ -3545,6 +3558,10 @@ long utxo_live_recover(void){
         if (g_utxo_lst.manifest_n >= before) break;   /* no progress -- stop */
         rounds++;
     }
+    if (rounds > 0 && !g_halted && g_fz_fatal && g_utxo_lst.manifest_n < g_utxo_lst.manifest_cap){
+        g_fz_fatal = 0;
+        if (g_utxo_lst.fz_active) fz_adopt(1);
+    }
     return rounds;
 }
 
@@ -3701,5 +3718,7 @@ void utxo_live_close(void){
     utxo_live_compact_shutdown();
     utxo_lsm_close(&g_utxo_lst);
     utxo_store_set_predrain_hook(0); undo_set_discard_hook(0);
+    { extern void ks_shutdown(void) __attribute__((weak));
+      if (ks_shutdown) ks_shutdown(); }
     g_recovery_checked = 0;
 }

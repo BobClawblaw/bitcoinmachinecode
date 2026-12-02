@@ -43,6 +43,8 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include "../bmc_fsync.h"
+#include "../bmc_crc32c.h"
 #include <errno.h>
 #include <sys/stat.h>
 #include <dirent.h>
@@ -342,11 +344,36 @@ static inline long us_extract_block_outpoints(long h, us_outpt_t** out_pts){
     return (long)npts;
 }
 
+/* Read block h's 32-byte hash from index.dat for undo block-hash binding.
+ * Returns 1 if read, 0 if index.dat does not carry height h (fills zeros). */
+static inline int us_block_hash_at(long h, unsigned char out32[32]){
+    memset(out32, 0, 32);
+    if (h < 0) return 0;
+    int ifd = open("index.dat", O_RDONLY);
+    if (ifd < 0) return 0;
+    ssize_t r = pread(ifd, out32, 32, (off_t)h * 48);
+    close(ifd);
+    if (r != 32){ memset(out32, 0, 32); return 0; }
+    return 1;
+}
+
+/* Fold height + 32-byte block hash into a v3 run's CRC32C to bind undo data
+ * to its exact block and detect any 1-bit corruption in rev*.dat. */
+static inline uint32_t us_v3_finalize_crc(uint32_t body_crc, long h, const unsigned char bhash32[32]){
+    unsigned char tag[40];
+    uint64_t hv = (uint64_t)h;
+    memcpy(tag, &hv, 8);
+    memcpy(tag + 8, bhash32, 32);
+    return bmc_crc32c_update(body_crc, tag, sizeof tag);
+}
+
 /* Expand a txid-free compact v3 run buffer into standard 51-byte-header records. */
 static inline long us_read_run_v3(long h, int fd, unsigned long long pos, unsigned char** out, int* torn){
     us_outpt_t* pts = 0;
     long npts = us_extract_block_outpoints(h, &pts);
     if (npts < 0){ close(fd); return -1; }
+    unsigned char bhash32[32];
+    (void)us_block_hash_at(h, bhash32);
 
     size_t rcap = 1u << 18, rlen = 0;
     unsigned char* raw = malloc(rcap);
@@ -366,6 +393,23 @@ static inline long us_read_run_v3(long h, int fd, unsigned long long pos, unsign
                 unsigned long long eh = 0;
                 size_t c = us_get_uvarint(raw + off + 1, rlen - off - 1, &eh);
                 if (!c) break;
+                if (eh != (unsigned long long)h || idx_pt != npts){ bad = 1; break; }
+                found = 1;
+                break;
+            }
+            if (rtag == 0x02){
+                unsigned long long eh = 0;
+                size_t c = us_get_uvarint(raw + off + 1, rlen - off - 1, &eh);
+                if (!c) break;
+                if (rlen - off - 1 - c < 4) break;
+                uint32_t want_crc = 0;
+                memcpy(&want_crc, raw + off + 1 + c, 4);
+                uint32_t body_crc = bmc_crc32c(raw, off);
+                uint32_t got_crc = us_v3_finalize_crc(body_crc, h, bhash32);
+                if (eh != (unsigned long long)h || idx_pt != npts || got_crc != want_crc){
+                    bad = 1;
+                    break;
+                }
                 found = 1;
                 break;
             }
@@ -558,7 +602,11 @@ static inline int us_slot_clear(long h){
     int ifd = open(UNDO_IDX_FILE, O_RDWR); if (ifd < 0) return 0;
     unsigned char e[16]; int had = (pread(ifd, e, 16, (off_t)(h + 1) * 16) == 16); unsigned tag = 0; if (had) memcpy(&tag, e + 12, 4);
     int r = 0;
-    if (tag == UNDO_TAG || tag == UNDO_TAG_V2 || tag == UNDO_TAG_V3){ memset(e, 0, 16); r = pwrite(ifd, e, 16, (off_t)(h + 1) * 16) == 16 ? 1 : -1; }
+    if (tag == UNDO_TAG || tag == UNDO_TAG_V2 || tag == UNDO_TAG_V3){
+        memset(e, 0, 16);
+        if (pwrite(ifd, e, 16, (off_t)(h + 1) * 16) == 16 && bmc_fsync_durable(ifd) == 0) r = 1;
+        else r = -1;
+    }
     close(ifd); return r;
 }
 /* Append a whole run for height h (records as given, then END) as a new run

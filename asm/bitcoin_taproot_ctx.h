@@ -38,6 +38,9 @@ typedef struct {
      * the error code reported to RPC/accept; the verdict (fail) does not
      * change. 0 = not set. */
     int hard_err;
+    /* Script verification policy flags (e.g. DISCOURAGE_UPGRADABLE_PUBKEYTYPE).
+     * Zero on consensus block validation. */
+    uint64_t flags;
 } taproot_checksig_ctx;
 
 extern uint64_t taproot_checksig_fn(void*, const uint8_t*, size_t,

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <arpa/inet.h>
 #include "inbound_evict.h"
 #include "netperm.h"
 /* Core v31.1 node/eviction.cpp SelectNodeToEvict, transcribed (P2P-4, audit
@@ -72,7 +73,10 @@ static void classify(const char* a, int* is_local, int* net){
     if (n > 6 && !strcasecmp(host + n - 6, ".onion")){ *net = EV_NET_ONION; return; }
     if (n > 4 && !strcasecmp(host + n - 4, ".i2p")){ *net = EV_NET_I2P; return; }
     if (!strncmp(host, "127.", 4) || !strncmp(host, "0.", 2) || !strcmp(host, "::1")){ *is_local = 1; return; }
-    if (strchr(host, ':') && (host[0] == 'f' || host[0] == 'F') && (host[1] == 'c' || host[1] == 'C') && n > 4 && host[4] == ':'){ *net = EV_NET_CJDNS; return; }
+    struct in6_addr a6;
+    if (strchr(host, ':') && inet_pton(AF_INET6, host, &a6) == 1 && ((const unsigned char*)&a6)[0] == 0xfc){
+        *net = EV_NET_CJDNS; return;
+    }
 }
 /* Core HasAllDesirableServiceFlags (close to the tip, which is where an
  * inbound slot fills: NODE_NETWORK_LIMITED suffices in place of NODE_NETWORK) */
@@ -158,7 +162,7 @@ int inbound_select_victim(const node_status_t* st, long long now, int first_slot
         const rpc_peer_t* q = &st->peers[i];
         if (!q->used || !q->inbound) continue;                    /* ProtectOutboundConnections */
         if (q->perms & NP_NOBAN) continue;                        /* ProtectNoBanConnections */
-        if (q->evict_requested) continue;                         /* already going */
+        if (__atomic_load_n(&q->evict_requested, __ATOMIC_ACQUIRE)) continue;                         /* already going */
         cand_t* x = &c[n++];
         x->slot = i; x->conn = q->conn_time; x->tx = q->last_tx_time; x->blk = q->last_block_time;
         x->ping = q->min_ping_us > 0 ? q->min_ping_us : LLONG_MAX;   /* unmeasured: Core's microseconds::max() */

@@ -261,28 +261,29 @@ static long bfi_count_spends(const u8* blk, unsigned long blen){
     p += cc;
     long spends = 0;
     for (u64 t = 0; t < ntx; t++){
-        if (p + 4 > end) return -1;
+        if ((size_t)(end - p) < 4) return -1;
         p += 4;
-        int sw = (p + 2 <= end && p[0] == 0x00 && p[1] == 0x01);
+        int sw = ((size_t)(end - p) >= 2 && p[0] == 0x00 && p[1] == 0x01);
         if (sw) p += 2;
         u64 nin = bfi_rd_varint(p, end, &cc); if (!cc) return -1;
         p += cc;
         for (u64 i = 0; i < nin; i++){
-            if (p + 36 > end) return -1;
+            if ((size_t)(end - p) < 36) return -1;
             if (t != 0) spends++;                 /* the coinbase spends nothing */
             p += 36;
             u64 sl = bfi_rd_varint(p, end, &cc); if (!cc) return -1;
-            p += cc + sl + 4;
-            if (p > end) return -1;
+            p += cc;
+            if (sl > (u64)(end - p) || (u64)(end - p) - sl < 4) return -1;
+            p += sl + 4;
         }
         u64 nout = bfi_rd_varint(p, end, &cc); if (!cc) return -1;
         p += cc;
         for (u64 i = 0; i < nout; i++){
-            if (p + 8 > end) return -1;
+            if ((size_t)(end - p) < 8) return -1;
             p += 8;
             u64 sl = bfi_rd_varint(p, end, &cc); if (!cc) return -1;
             p += cc;
-            if (p + sl > end) return -1;
+            if (sl > (u64)(end - p)) return -1;
             p += sl;
         }
         if (sw){
@@ -291,12 +292,13 @@ static long bfi_count_spends(const u8* blk, unsigned long blen){
                 p += cc;
                 for (u64 k = 0; k < items; k++){
                     u64 il = bfi_rd_varint(p, end, &cc); if (!cc) return -1;
-                    p += cc + il;
-                    if (p > end) return -1;
+                    p += cc;
+                    if (il > (u64)(end - p)) return -1;
+                    p += il;
                 }
             }
         }
-        if (p + 4 > end) return -1;
+        if ((size_t)(end - p) < 4) return -1;
         p += 4;
     }
     return spends;

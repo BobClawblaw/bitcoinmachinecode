@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include "log_ts.h"
+#include "../bmc_fsync.h"
 extern void block_hash(unsigned char out[32], const unsigned char* hdr80);
 extern long store_append(void* st, const unsigned char hash[32], const unsigned char* blk, unsigned long len);
 extern long store_reload(void* st);
@@ -68,7 +69,7 @@ int archive_seed_genesis_if_empty(void* store_buf, const unsigned char* genesis,
         if (hole || fno != ofno || pos != opos){
             unsigned char r0[48]; unsigned int sz = (unsigned int)genesis_len;
             memcpy(r0, gh, 32); memcpy(r0 + 32, &ofno, 4); memcpy(r0 + 36, &opos, 8); memcpy(r0 + 44, &sz, 4);
-            if (pwrite((int)ifd, r0, 48, 0) != 48 || fdatasync((int)ifd) != 0) return -1;
+            if (pwrite((int)ifd, r0, 48, 0) != 48 || bmc_fsync_durable((int)ifd) != 0) return -1;
             if (hole)
                 fprintf(stderr, "[boot] index.dat record 0 was cleared -- pointed at genesis in blk%05u.dat at %llu\n", ofno, opos);
             else

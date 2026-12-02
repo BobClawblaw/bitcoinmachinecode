@@ -588,9 +588,9 @@ _utxo_store_sync:
     b     1b
 3:  stp   x25, x26, [x19, #24]            /* ckpt_log_off, ckpt_n */
     mov   w0, w21
-    bl    _fsync
+    bl    Lfullfsync
     ldr   x0, [x19]
-    bl    _fsync                          /* the log too */
+    bl    Lfullfsync                          /* the log too */
     adrp  x0, Lidxtmp@PAGE
     add   x0, x0, Lidxtmp@PAGEOFF
     adrp  x1, Lidxname@PAGE
@@ -885,16 +885,43 @@ _utxo_store_close:
     b.eq  1f
     bl    _utxo_store_wal_drain
     ldr   x0, [x19]
-    bl    _fsync
+    bl    Lfullfsync
     ldr   x0, [x19]
     bl    _close
 1:  ldr   x9, [x19, #8]
     cmn   x9, #1
     b.eq  2f
     mov   x0, x9
-    bl    _fsync
+    bl    Lfullfsync
     ldr   x0, [x19, #8]
     bl    _close
+2:  ldr   x19, [sp, #16]
+    ldp   x29, x30, [sp], #32
+    ret
+
+    .p2align 2
+Lfullfsync:
+    stp   x29, x30, [sp, #-32]!
+    str   x19, [sp, #16]
+    mov   x29, sp
+    mov   w19, w0
+    bl    _fsync
+    tbnz  w0, #31, 2f
+    mov   w0, w19
+    mov   w1, #51
+    bl    _fcntl
+    cbz   w0, 2f
+    bl    ___error
+    ldr   w9, [x0]
+    cmp   w9, #45
+    b.eq  1f
+    cmp   w9, #22
+    b.eq  1f
+    cmp   w9, #25
+    b.eq  1f
+    mov   w0, #-1
+    b     2f
+1:  mov   w0, #0
 2:  ldr   x19, [sp, #16]
     ldp   x29, x30, [sp], #32
     ret

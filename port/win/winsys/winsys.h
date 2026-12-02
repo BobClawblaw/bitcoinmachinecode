@@ -236,6 +236,9 @@ WSAPI i64 __bmc_win_thread_create(ws_thread_fn fn, void *arg, size_t stack, void
 WSAPI i64 __bmc_win_thread_join(void *handle);
 WSAPI void __bmc_win_thread_close(void *handle);
 WSAPI void __bmc_win_run_ctors(void);
+WSAPI void *__bmc_win_dlopen(const char *path, char *errbuf, size_t errcap);
+WSAPI void *__bmc_win_dlsym(void *handle, const char *sym);
+WSAPI void __bmc_win_dlclose(void *handle);
 
 extern char **ws_envp;
 

@@ -337,6 +337,8 @@ static int compact_start_async(long height, const char* why){
          * the idle class: an idle-class writer starves outright under a
          * busy apply and the merge never lands, see the 09-08 note). */
         if (g_test_child_probe) g_test_child_probe(FORK_FOR_MERGE);
+        { extern int bmc_sandbox_apply_worker_ex(const char*, const char*, int, int) __attribute__((weak));
+          if (bmc_sandbox_apply_worker_ex) (void)bmc_sandbox_apply_worker_ex("utxo-compact", ".", 0, 2); }
         setpriority(PRIO_PROCESS, 0, 10);
 #ifndef __APPLE__
         /* macOS has no ioprio(2) and deprecated syscall(); the nice above
@@ -452,7 +454,28 @@ static u64    g_fz_delta = 0;          /* the frozen generation's net over the p
 static int    g_fz_delta_known = 0;
 static u64    g_wal_live_start = 0;    /* utxo.idx's log_off: the first byte of the unretired generations */
 static int    g_fz_punch_ok = -1;      /* -1 untested, 1 the WAL's filesystem punches holes, 0 it does not */
-static int    g_fz_fatal = 0;          /* an adopt failed: the next threshold crossing returns -1 (fatal, as a flush error) */
+static int    g_fz_fatal = 0;          /* an adopt failed: halts immediately */
+static u64    g_min_free_bytes = 50ULL * 1024ULL * 1024ULL; /* Core 50 MiB ENOSPC guard */
+void utxo_live_set_min_free_bytes(u64 bytes){ g_min_free_bytes = bytes; }
+static int utxo_live_disk_space_ok(void){
+    if (g_min_free_bytes == 0) return 1;
+    struct statfs sf;
+    if (statfs(".", &sf) != 0){
+        if (errno == ENOSYS) return 1;
+        return 1;
+    }
+    u64 bsz = (u64)sf.f_bsize;
+    u64 bavail = (u64)sf.f_bavail;
+    if (bsz == 0) return 1;
+    u64 avail = (bavail > (~0ULL) / bsz) ? (~0ULL) : (bavail * bsz);
+    if (avail < g_min_free_bytes){
+        fprintf(stderr, "[utxo_live] FATAL: insufficient disk space (%llu bytes free < %llu MiB safety floor) -- halting cleanly\n",
+                (unsigned long long)avail, (unsigned long long)(g_min_free_bytes >> 20));
+        g_halted = 1;
+        return 0;
+    }
+    return 1;
+}
 static int    g_fz_dir_unsynced = 0;   /* STO-D: a manifest was renamed, its directory fsync failed (see fz_retire_wal) */
 static unsigned long g_fz_count = 0, g_fz_waits = 0, g_fz_inline = 0, g_fz_bytes_retired = 0;
 #define FZ_FALLOC_KEEP_SIZE  0x01      /* linux/falloc.h: FALLOC_FL_KEEP_SIZE */
@@ -505,14 +528,14 @@ static void fz_retire_wal(void){
      * data). One fsync per adopted flush, of bytes written since the last
      * checkpoint. A failure keeps the old log_off: the generation replays
      * over its own run on the next boot (duplicates, not a loss). */
-    if (g_utxo_lst.log_fd >= 0 && fsync((int)g_utxo_lst.log_fd) != 0){
+    if (g_utxo_lst.log_fd >= 0 && bmc_fsync_durable((int)g_utxo_lst.log_fd) != 0){
         fprintf(stderr, "[utxo_live] WARNING: fsync of the WAL before retiring its generation failed (%s): utxo.idx keeps its log_off, the retired generation replays on the next boot (duplicates, not a loss)\n", strerror(errno));
         return;
     }
     unsigned char h[20]; u32 magic = 0x55545849u; u64 n = 0;      /* "UTXI", bitcoin_utxo_store.asm's MAGIC_IDX */
     memcpy(h, &magic, 4); memcpy(h + 4, &off, 8); memcpy(h + 12, &n, 8);
     int fd = open("utxo.idx.tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0 || write(fd, h, 20) != 20 || fsync(fd) != 0){
+    if (fd < 0 || write(fd, h, 20) != 20 || bmc_fsync_durable(fd) != 0){
         int e = errno; if (fd >= 0) close(fd); unlink("utxo.idx.tmp");
         fprintf(stderr, "[utxo_live] WARNING: could not write utxo.idx (%s): the retired generation replays on the next boot (duplicates, not a loss)\n", strerror(e));
         return;
@@ -566,11 +589,17 @@ static void fz_adopt(int how){
                 (unsigned long)g_utxo_lst.fz_run_no, secs);
         unlink_run(g_utxo_lst.fz_run_no);
         long r = utxo_lsm_build_run(&g_utxo_lst, g_utxo_lst.fz_u, g_utxo_lst.fz_tomb_buf, g_utxo_lst.fz_tomb_n, g_utxo_lst.fz_gen, g_utxo_lst.fz_run_no);
-        if (r < 0){ g_fz_fatal = 1; fprintf(stderr, "[utxo_live] FATAL: the inline build of run %lu failed too -- the frozen generation stays readable in memory and in the WAL; halting at the next put\n", (unsigned long)g_utxo_lst.fz_run_no); return; }
+        if (r < 0){ g_fz_fatal = 1; g_halted = 1; fprintf(stderr, "[utxo_live] FATAL: the inline build of run %lu failed too -- halting immediately\n", (unsigned long)g_utxo_lst.fz_run_no); return; }
         how = r == 1 ? 1 : 2;
     }
     if (how == 1){
         if (g_utxo_lst.manifest_n >= g_utxo_lst.manifest_cap){ g_fz_fatal = 1; fprintf(stderr, "[utxo_live] FATAL: manifest full at the adopt of run %lu\n", (unsigned long)g_utxo_lst.fz_run_no); return; }
+        if (lsm_run_seal_crc32c(g_utxo_lst.fz_run_no) != 0){
+            g_fz_fatal = 1; g_halted = 1;
+            fprintf(stderr, "[utxo_live] FATAL: could not seal CRC32C trailer for run %lu (%s) -- halting\n",
+                    (unsigned long)g_utxo_lst.fz_run_no, strerror(errno));
+            return;
+        }
         unsigned char* e = (unsigned char*)g_utxo_lst.manifest_buf + g_utxo_lst.manifest_n * 16;
         memcpy(e, &g_utxo_lst.fz_gen, 8); memcpy(e + 8, &g_utxo_lst.fz_run_no, 8);
         g_utxo_lst.manifest_n++;
@@ -578,8 +607,8 @@ static void fz_adopt(int how){
         u64 persist = (base != ~0ULL && g_fz_delta_known) ? base + g_fz_delta : ~0ULL;
         int pr = lsm_manifest_publish(&g_utxo_lst, persist);
         if (pr < 0){
-            g_utxo_lst.manifest_n--; g_fz_fatal = 1;
-            fprintf(stderr, "[utxo_live] FATAL: could not publish the manifest with run %lu (%s) -- the run is an orphan, the generation stays in the WAL; halting at the next put\n", (unsigned long)g_utxo_lst.fz_run_no, strerror(errno));
+            g_utxo_lst.manifest_n--; g_fz_fatal = 1; g_halted = 1;
+            fprintf(stderr, "[utxo_live] FATAL: could not publish the manifest with run %lu (%s) -- halting immediately\n", (unsigned long)g_utxo_lst.fz_run_no, strerror(errno));
             return;
         }
         /* STO-D (formal/storage, 2026-10-23): the manifest is renamed but its
@@ -656,6 +685,8 @@ static long fz_hook(void* lst, void* u){
     if (p == 0){
         /* the writer: no stdio, no hooks, the run from the copy, then gone */
         if (g_test_child_probe) g_test_child_probe(FORK_FOR_WRITER);
+        { extern int bmc_sandbox_apply_worker_ex(const char*, const char*, int, int) __attribute__((weak));
+          if (bmc_sandbox_apply_worker_ex) (void)bmc_sandbox_apply_worker_ex("utxo-flush", ".", 0, 2); }
         utxo_lsm_set_flush_hook(0); utxo_lsm_set_freeze_hook(0);
         utxo_store_set_predrain_hook(0); undo_set_discard_hook(0);
         long cr = utxo_lsm_build_run(lst, g_utxo_lst.fz_u, g_utxo_lst.fz_tomb_buf, g_utxo_lst.fz_tomb_n, g_utxo_lst.fz_gen, g_utxo_lst.fz_run_no);
@@ -672,6 +703,7 @@ static long fz_hook(void* lst, void* u){
 }
 /* a flush that is complete when it returns: the freeze + the writer awaited (the caught-up downshift, tests, ops) */
 long utxo_live_flush_now(void){
+    if (g_halted || g_fz_fatal || !utxo_live_disk_space_ok()) return -1;
     if (!g_fz_enabled) return utxo_lsm_flush(&g_utxo_lst, g_utxo_table);
     if (fz_hook(&g_utxo_lst, g_utxo_table) < 0) return -1;
     fz_wait();
@@ -810,13 +842,43 @@ static int av_hash_at(const char* file, long rec, long off, long h, const unsign
  * Core's -minimumchainwork condition holds for anything in headers.dat (the
  * header phase's low-work hold); its two-weeks-of-work-on-top condition is
  * not modelled (see the CON-7 commit). A dry run never comes here. */
+/* Core's two-weeks-of-work-on-top check for assumevalid:
+ * On headers.dat (112-byte records, 80-byte header at +0 with nTime at +68),
+ * verify best_header_time - block_time >= 14*86400 (1,209,600s).
+ * On index.dat fallback (48-byte records, no timestamps), require at least
+ * 2016 blocks built on top of h (approx. 2 weeks). */
+static int av_two_weeks_on_top(const char* file, long rec, long h){
+    int fd = open(file, O_RDONLY);
+    if (fd < 0) return 0;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < (off_t)rec){ close(fd); return 0; }
+    long nrec = (long)(st.st_size / rec);
+    if (nrec <= 0 || h < 0 || h >= nrec){ close(fd); return 0; }
+    if (rec == 112){
+        unsigned char b_t[4], tip_t[4];
+        long best_h = nrec - 1;
+        if (pread(fd, b_t, 4, (off_t)h * 112 + 68) != 4 ||
+            pread(fd, tip_t, 4, (off_t)best_h * 112 + 68) != 4){
+            close(fd);
+            return 0;
+        }
+        close(fd);
+        uint32_t blk_time  = (uint32_t)b_t[0] | ((uint32_t)b_t[1] << 8) | ((uint32_t)b_t[2] << 16) | ((uint32_t)b_t[3] << 24);
+        uint32_t best_time = (uint32_t)tip_t[0] | ((uint32_t)tip_t[1] << 8) | ((uint32_t)tip_t[2] << 16) | ((uint32_t)tip_t[3] << 24);
+        return ((int64_t)best_time - (int64_t)blk_time) >= (14LL * 86400LL);
+    }
+    close(fd);
+    return (nrec - 1 - h) >= 2016;
+}
+
 int utxo_live_assumevalid_skips(long h, const unsigned char hash[32]){
     if (g_assumevalid_height < 0 || h < 0 || h > g_assumevalid_height) return 0;
     const char* file = g_av_src == 1 ? "headers.dat" : g_av_src == 2 ? "index.dat" : 0;
     if (!file) return 0;
     long rec = g_av_src == 1 ? 112 : 48, off = g_av_src == 1 ? 80 : 0;
     return av_hash_at(file, rec, off, g_assumevalid_height, g_av_hash)
-        && av_hash_at(file, rec, off, h, hash);
+        && av_hash_at(file, rec, off, h, hash)
+        && av_two_weeks_on_top(file, rec, h);
 }
 
 

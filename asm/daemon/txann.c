@@ -191,7 +191,7 @@ long txann_wait(int fd, unsigned long long peer_feefilter, const void* st, long 
         if (now >= idle_deadline) return 0;
         /* CC-3: the accept path asked this connection to make room for a
          * newcomer (Core AttemptToEvictConnection). Leave cleanly. */
-        if (c_slot >= 0 && c_slot < RPC_MAX_PEERS && g_st->peers[c_slot].evict_requested) return 0;
+        if (c_slot >= 0 && c_slot < RPC_MAX_PEERS && __atomic_load_n(&g_st->peers[c_slot].evict_requested, __ATOMIC_ACQUIRE)) return 0;
         txann_tick(fd, now, peer_feefilter);
         /* a v2 message already decrypted from an earlier recv: poll cannot
          * see it (2026-10-03) -- let the read deliver it now */

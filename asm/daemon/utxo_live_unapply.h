@@ -250,7 +250,10 @@ static int rollback_unapplied_block(const u8* blockbuf, u64 blocklen, long h){
                 h, r, fatal, ok, dc.fatal);
         return 0;
     }
-    undo_discard(h);
+    if (undo_discard(h) < 0){
+        fprintf(stderr, "[utxo_live] ghost-rollback FAILED at height %ld: undo_discard failed -- refusing to proceed\n", h);
+        return 0;
+    }
     fprintf(stderr, "[utxo_live] rolled back ghost application of block %ld (%ld prevout(s) restored%s) -- re-applying fresh\n",
             h, r, torn ? ", torn trailing undo record ignored" : "");
     return 1;
@@ -278,7 +281,10 @@ static void rollback_partial_apply(const u8* blockbuf, u64 blocklen, u64 upto_t_
         fprintf(stderr, "[utxo_live] rollback h=%ld: created-output removal failed (ok=%d fatal=%d) -- state may be inconsistent\n",
                 height, ok, dc.fatal);
 
-    undo_discard(height);
+    if (undo_discard(height) < 0){
+        fprintf(stderr, "[utxo_live] FATAL: rollback partial apply at h=%ld failed undo_discard -- halting\n", height);
+        g_halted = 1;
+    }
     fprintf(stderr, "[utxo_live] rolled back partial apply at h=%ld (tx 0..%lu)\n", height, (unsigned long)upto_t_inclusive);
 }
 
@@ -377,6 +383,12 @@ long utxo_live_recover_partial_block(void* store_buf){
  * to do this on its first call, after the index had already looked; with
  * batched checkpoints (below) a ghost run after a crash is the common case,
  * not a rarity. Idempotent; catch-up keeps its own check as the fallback. */
+static long ks_store_reader_cb(void* ctx, long h, unsigned char* buf, size_t cap){
+    return store_read_at(ctx, (u64)h, buf, (u64)cap);
+}
+
+static int archive_hash_at(long h, unsigned char out[32]);
+
 long utxo_live_recover_at_boot(void* store_buf){
     if (g_recovery_checked) return g_recovery_result;
     g_recovery_checked = 1;
@@ -432,6 +444,24 @@ long utxo_live_recover_at_boot(void* store_buf){
     }
 
     g_recovery_result = utxo_live_recover_partial_block(store_buf);
+    if (g_recovery_result < 0) return g_recovery_result;
+
+    if (g_cfg.consensus_engine != 0 && g_applied_height >= 0){
+        extern int ks_verify_or_catchup(long, const unsigned char*,
+                                        long (*)(void*, long, unsigned char*, size_t),
+                                        void*) __attribute__((weak));
+        if (ks_verify_or_catchup){
+            unsigned char tip_hash[32];
+            const unsigned char* hp = archive_hash_at(g_applied_height, tip_hash) ? tip_hash : NULL;
+            if (!ks_verify_or_catchup(g_applied_height, hp, ks_store_reader_cb, store_buf)){
+                fprintf(stderr, "[utxo_live] FATAL: libbitcoinkernel chainstate catchup/tip verification failed at height %ld -- halting\n",
+                        g_applied_height);
+                g_halted = 1;
+                g_recovery_result = -1;
+                return -1;
+            }
+        }
+    }
     return g_recovery_result;
 }
 
@@ -469,15 +499,112 @@ int utxo_live_unapply_block(const void* blockbuf, u64 blocklen, long height){
     /* This height is no longer on our chain -- drop its undo file so a block
      * later reconnected at the same height starts clean (undo_append_record
      * opens O_APPEND). */
-    undo_discard(height);
+    if (undo_discard(height) < 0){
+        fprintf(stderr, "[utxo_live] unapply height %ld: undo_discard failed -- refusing to continue\n", height);
+        return 0;
+    }
     return 1;
 }
 
+/* Unified consensus-engine block application used by BOTH catch-up and reorg
+ * reconnect. Returns 1 if block is accepted and applied cleanly, 0 otherwise.
+ * Sets *out_ks_halted = 1 if libbitcoinkernel caused a fail-closed halt (caller
+ * must return -1 immediately without invoking g_reject_fn). */
+static int apply_block_with_kernel(const u8* blockbuf, u64 blocklen, long height, int* out_ks_halted){
+    if (out_ks_halted) *out_ks_halted = 0;
+    if (g_halted){
+        g_last_reject = "node halted";
+        g_last_fail_kind = UTXO_FAIL_OTHER;
+        g_last_fail_height = height;
+        if (out_ks_halted) *out_ks_halted = 1;
+        return 0;
+    }
+
+    if (g_cfg.consensus_engine == 0){
+        return apply_block_at(blockbuf, blocklen, height);
+    }
+
+    extern int ks_check_block(long, const unsigned char*, size_t, int) __attribute__((weak));
+    if (!ks_check_block){
+        fprintf(stderr, "[utxo_live] FATAL: consensus_engine=%d active but ks_check_block not linked -- halting\n",
+                g_cfg.consensus_engine);
+        g_halted = 1;
+        g_last_fail_kind = UTXO_FAIL_OTHER;
+        g_last_fail_height = height;
+        if (out_ks_halted) *out_ks_halted = 1;
+        return 0;
+    }
+
+    /* KS_MODE_KERNEL (2): libbitcoinkernel is authoritative. Validate BEFORE
+     * mutating UTXO state so rejected blocks never touch the UTXO set. */
+    if (g_cfg.consensus_engine == 2){
+        int ks_rc = ks_check_block(height, blockbuf, (size_t)blocklen, 1);
+        if (ks_rc < 0){
+            fprintf(stderr, "[utxo_live] FATAL: libbitcoinkernel internal error at height %ld (rc=%d) -- halting\n",
+                    height, ks_rc);
+            g_last_reject = "libbitcoinkernel internal error";
+            g_last_fail_kind = UTXO_FAIL_OTHER;
+            g_last_fail_height = height;
+            g_halted = 1;
+            if (out_ks_halted) *out_ks_halted = 1;
+            return 0;
+        }
+        if (ks_rc == 0){
+            fprintf(stderr, "[utxo_live] REJECT h=%ld: libbitcoinkernel rejected block (no UTXO mutation)\n", height);
+            g_last_reject = "libbitcoinkernel rejected block";
+            g_last_fail_kind = UTXO_FAIL_REJECT;
+            g_last_fail_height = height;
+            return 0;
+        }
+        /* Kernel accepted: apply UTXO transitions (native script checks deferred
+         * to libbitcoinkernel so a native script discrepancy cannot wrongly
+         * invalidate a kernel-accepted block). */
+        g_ks_verified_scripts = 1;
+        int ok_apply = apply_block_at(blockbuf, blocklen, height);
+        g_ks_verified_scripts = 0;
+        if (!ok_apply){
+            fprintf(stderr, "[utxo_live] FATAL: libbitcoinkernel accepted height %ld but native UTXO apply failed (%s) -- halting\n",
+                    height, g_last_reject[0] ? g_last_reject : "store error");
+            g_last_fail_kind = UTXO_FAIL_OTHER;
+            g_last_fail_height = height;
+            g_halted = 1;
+            if (out_ks_halted) *out_ks_halted = 1;
+            return 0;
+        }
+        return 1;
+    }
+
+    /* KS_MODE_DUAL (1): run native bmc AND libbitcoinkernel; on divergence or
+     * kernel error, roll back any mutated UTXO state immediately and halt
+     * (including when bmc false-rejects a kernel-accepted block!). */
+    int ok_bmc = apply_block_at(blockbuf, blocklen, height);
+    int ks_rc = ks_check_block(height, blockbuf, (size_t)blocklen, ok_bmc ? 1 : 0);
+    if (ks_rc <= 0){
+        if (ok_bmc){
+            if (!utxo_live_unapply_block(blockbuf, blocklen, height)){
+                fprintf(stderr, "[utxo_live] CRITICAL: rollback after libbitcoinkernel rejection/divergence failed at height %ld\n",
+                        height);
+            }
+        }
+        fprintf(stderr, "[utxo_live] FATAL: libbitcoinkernel %s at height %ld (bmc=%s rc=%d) -- halting\n",
+                ks_rc < 0 ? "internal error" : "rejected/diverged",
+                height, ok_bmc ? "ACCEPT" : "REJECT", ks_rc);
+        g_last_reject = "libbitcoinkernel divergence";
+        g_last_fail_kind = UTXO_FAIL_REJECT;
+        g_last_fail_height = height;
+        g_halted = 1;
+        if (out_ks_halted) *out_ks_halted = 1;
+        return 0;
+    }
+    return ok_bmc;
+}
+
 /* Public apply entry for the reorg RECONNECT path: identical to what
- * catch-up does per block, including undo capture, so a reconnected block is
- * itself disconnectable afterwards. */
+ * catch-up does per block, including undo capture and libbitcoinkernel
+ * validation, so a reconnected block is itself disconnectable afterwards. */
 int utxo_live_apply_block(const void* blockbuf, u64 blocklen, long height){
-    return apply_block_at((const u8*)blockbuf, blocklen, height);
+    int ks_halted = 0;
+    return apply_block_with_kernel((const u8*)blockbuf, blocklen, height, &ks_halted);
 }
 
 /* Rewind the persisted applied-height counter after a disconnect, so a

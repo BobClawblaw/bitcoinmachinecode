@@ -1085,8 +1085,10 @@ static void wop_mp_spent_cb(const unsigned char txid_wire[32],
         if (vo == c->vout && !memcmp(p, c->txid, 32)){ c->spent = 1; return; }
         p += 36;
         unsigned long sl = wop_mp_varint(p, end, &cc);
-        if (!cc || p + cc + sl + 4 > end) return;
-        p += cc + sl + 4;
+        if (!cc) return;
+        p += cc;
+        if (sl > (unsigned long)(end - p) || (unsigned long)(end - p) - sl < 4) return;
+        p += sl + 4;
     }
 }
 
@@ -1119,23 +1121,26 @@ static void wop_mp_pend_cb(const unsigned char txid_wire[32],
     if (!cc) return;
     p += cc;
     for (unsigned long i = 0; i < nin; i++){
-        if (p + 36 > end) return;
+        if ((size_t)(end - p) < 36) return;
         p += 36;
         unsigned long sl = wop_mp_varint(p, end, &cc);
-        if (!cc || p + cc + sl + 4 > end) return;
-        p += cc + sl + 4;
+        if (!cc) return;
+        p += cc;
+        if (sl > (unsigned long)(end - p) || (unsigned long)(end - p) - sl < 4) return;
+        p += sl + 4;
     }
     unsigned long nout = wop_mp_varint(p, end, &cc);
     if (!cc) return;
     p += cc;
     for (unsigned long i = 0; i < nout; i++){
-        if (p + 8 > end) return;
+        if ((size_t)(end - p) < 8) return;
         unsigned long long val = 0;
         for (int k = 0; k < 8; k++) val |= (unsigned long long)p[k] << (8*k);
         p += 8;
         unsigned long sl = wop_mp_varint(p, end, &cc);
-        if (!cc || p + cc + sl > end) return;
+        if (!cc) return;
         p += cc;
+        if (sl > (unsigned long)(end - p)) return;
         const unsigned char* h = NULL;
         if (wscan_spk_h160(p, sl, &h)){
             int lo = 0, hi = c->nk - 1;
@@ -2396,12 +2401,12 @@ static int cmd_fundrawtransaction(const rj_val* params, const rpc_wallet* w,
     if (n_out == 0 || n_out > 32) return wop_err(ec, em, -8, "expected 1..32 outputs");
     wf_out outs[32];
     for (unsigned long i = 0; i < n_out; i++){
-        if (p + 8 > len) return wop_err(ec, em, -22, "TX decode failed");
+        if (len - p < 9) return wop_err(ec, em, -22, "TX decode failed");
         outs[i].value = 0;
         for (int k=0;k<8;k++) outs[i].value |= (unsigned long long)tx[p+k] << (8*k);
         p += 8;
         unsigned long sl = tx[p]; p += 1;
-        if (sl > 64 || p + sl > len) return wop_err(ec, em, -22, "TX decode failed");
+        if (sl > 64 || sl > len - p) return wop_err(ec, em, -22, "TX decode failed");
         memcpy(outs[i].spk, tx + p, sl); outs[i].spklen = sl; p += sl;
     }
     int change_pos_opt = -1, conf_target = 6, replaceable_opt = -1;
@@ -2468,39 +2473,39 @@ static unsigned char* wop_find_parent_tx(const unsigned char txid_wire[32], unsi
     p += cc;
     for (unsigned long ti = 0; ti < ntx && p < (unsigned long)blen; ti++){
         unsigned long tstart = p;
-        if (p + 4 > (unsigned long)blen) break;
+        if ((unsigned long)blen - p < 4) break;
         p += 4;
         int is_sw = 0;
-        if (p + 2 <= (unsigned long)blen && g_wops_blockbuf[p] == 0x00 && g_wops_blockbuf[p+1] == 0x01){ is_sw = 1; p += 2; }
+        if ((unsigned long)blen - p >= 2 && g_wops_blockbuf[p] == 0x00 && g_wops_blockbuf[p+1] == 0x01){ is_sw = 1; p += 2; }
         unsigned long ni = 0;
         if (p >= (unsigned long)blen) break;
         if (g_wops_blockbuf[p] < 0xfd){ ni = g_wops_blockbuf[p++]; }
-        else if (g_wops_blockbuf[p] == 0xfd && p + 3 <= (unsigned long)blen){ ni = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
+        else if (g_wops_blockbuf[p] == 0xfd && (unsigned long)blen - p >= 3){ ni = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
         else break;
         int ok = 1;
         for (unsigned long i = 0; i < ni; i++){
-            if (p + 36 >= (unsigned long)blen){ ok = 0; break; }
+            if ((unsigned long)blen - p <= 36){ ok = 0; break; }
             p += 36;
             unsigned long sl = 0;
             if (g_wops_blockbuf[p] < 0xfd){ sl = g_wops_blockbuf[p++]; }
-            else if (g_wops_blockbuf[p] == 0xfd && p + 3 <= (unsigned long)blen){ sl = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
+            else if (g_wops_blockbuf[p] == 0xfd && (unsigned long)blen - p >= 3){ sl = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
             else { ok = 0; break; }
-            if (p + sl + 4 > (unsigned long)blen){ ok = 0; break; }
+            if (sl > (unsigned long)blen - p || (unsigned long)blen - p - sl < 4){ ok = 0; break; }
             p += sl + 4;
         }
         if (!ok || p >= (unsigned long)blen) break;
         unsigned long no = 0;
         if (g_wops_blockbuf[p] < 0xfd){ no = g_wops_blockbuf[p++]; }
-        else if (g_wops_blockbuf[p] == 0xfd && p + 3 <= (unsigned long)blen){ no = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
+        else if (g_wops_blockbuf[p] == 0xfd && (unsigned long)blen - p >= 3){ no = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
         else break;
         for (unsigned long i = 0; i < no; i++){
-            if (p + 9 > (unsigned long)blen){ ok = 0; break; }
+            if ((unsigned long)blen - p < 9){ ok = 0; break; }
             p += 8;
             unsigned long sl = 0;
             if (g_wops_blockbuf[p] < 0xfd){ sl = g_wops_blockbuf[p++]; }
-            else if (g_wops_blockbuf[p] == 0xfd && p + 3 <= (unsigned long)blen){ sl = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
+            else if (g_wops_blockbuf[p] == 0xfd && (unsigned long)blen - p >= 3){ sl = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
             else { ok = 0; break; }
-            if (p + sl > (unsigned long)blen){ ok = 0; break; }
+            if (sl > (unsigned long)blen - p){ ok = 0; break; }
             p += sl;
         }
         if (!ok) break;
@@ -2509,20 +2514,20 @@ static unsigned char* wop_find_parent_tx(const unsigned char txid_wire[32], unsi
                 unsigned long wc = 0;
                 if (p >= (unsigned long)blen){ ok = 0; break; }
                 if (g_wops_blockbuf[p] < 0xfd){ wc = g_wops_blockbuf[p++]; }
-                else if (g_wops_blockbuf[p] == 0xfd && p + 3 <= (unsigned long)blen){ wc = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
+                else if (g_wops_blockbuf[p] == 0xfd && (unsigned long)blen - p >= 3){ wc = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
                 else { ok = 0; break; }
                 for (unsigned long j = 0; j < wc; j++){
                     unsigned long wl = 0;
                     if (p >= (unsigned long)blen){ ok = 0; break; }
                     if (g_wops_blockbuf[p] < 0xfd){ wl = g_wops_blockbuf[p++]; }
-                    else if (g_wops_blockbuf[p] == 0xfd && p + 3 <= (unsigned long)blen){ wl = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
+                    else if (g_wops_blockbuf[p] == 0xfd && (unsigned long)blen - p >= 3){ wl = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
                     else { ok = 0; break; }
-                    if (p + wl > (unsigned long)blen){ ok = 0; break; }
+                    if (wl > (unsigned long)blen - p){ ok = 0; break; }
                     p += wl;
                 }
             }
         }
-        if (!ok || p + 4 > (unsigned long)blen) break;
+        if (!ok || (unsigned long)blen - p < 4) break;
         p += 4;
         unsigned long tlen = p - tstart;
         unsigned char* scr = malloc(tlen + 64);
@@ -3908,20 +3913,20 @@ int rpc_wops_tx_touches_wallet(const rpc_wallet* w, const unsigned char* tx, uns
     if (!(n = wn_varint(tx + p, len - p, &v))) { return 0; } p += n;
     unsigned long nin = v;
     for (unsigned long i = 0; i < nin; i++){
-        if (p + 36 > len) return 0;
+        if (len - p < 36) return 0;
         unsigned int vout = tx[p+32] | (tx[p+33]<<8) | ((unsigned)tx[p+34]<<16) | ((unsigned)tx[p+35]<<24);
         unsigned long long cv; unsigned char h[20];
         if (rpc_wops_own_coin(w->seed, tx + p, vout, &cv, h)) return 1;
         p += 36;
         if (!(n = wn_varint(tx + p, len - p, &v))) { return 0; } p += n;
-        if (p + v + 4 > len) { return 0; } p += v + 4;
+        if (v > len - p || len - p - v < 4) { return 0; } p += v + 4;
     }
     if (!(n = wn_varint(tx + p, len - p, &v))) { return 0; } p += n;
     unsigned long nout = v;
     for (unsigned long i = 0; i < nout; i++){
-        if (p + 8 > len) { return 0; } p += 8;
+        if (len - p < 8) { return 0; } p += 8;
         if (!(n = wn_varint(tx + p, len - p, &v))) { return 0; } p += n;
-        if (p + v > len) return 0;
+        if (v > len - p) return 0;
         if (wn_spk_is_ours(keys, nk, tx + p, v)) return 1;
         p += v;
     }

@@ -318,3 +318,51 @@ void __security_check_cookie(uintptr_t c)
 	if (c != __security_cookie)
 		ws_fatal("stack smashing detected (security cookie)");
 }
+
+/* ---- dynamic library loading for libbitcoinkernel.dll (Win64 ABI) ---- */
+WSAPI void *__bmc_win_dlopen(const char *path, char *errbuf, size_t errcap)
+{
+	if (!path || !path[0]) {
+		if (errbuf && errcap > 0) {
+			const char *m = "empty library path";
+			size_t n = ws_strlen(m);
+			if (n >= errcap) n = errcap - 1;
+			__ws_memcpy(errbuf, m, n);
+			errbuf[n] = 0;
+		}
+		return NULL;
+	}
+	wchar_t *wpath = ws_utf8_to_w(path);
+	if (!wpath) {
+		if (errbuf && errcap > 0) errbuf[0] = 0;
+		return NULL;
+	}
+	HMODULE mod = LoadLibraryW(wpath);
+	DWORD err = mod ? 0 : GetLastError();
+	ws_free(wpath);
+	if (!mod && errbuf && errcap > 0) {
+		const char *pfx = "LoadLibraryW failed (win32 err=";
+		char num[24];
+		ws_fmt_u64(num, (u64)err);
+		size_t p1 = ws_strlen(pfx), p2 = ws_strlen(num);
+		size_t pos = 0;
+		for (size_t i = 0; i < p1 && pos + 1 < errcap; i++) errbuf[pos++] = pfx[i];
+		for (size_t i = 0; i < p2 && pos + 1 < errcap; i++) errbuf[pos++] = num[i];
+		if (pos + 1 < errcap) errbuf[pos++] = ')';
+		errbuf[pos] = 0;
+	}
+	return (void *)mod;
+}
+
+WSAPI void *__bmc_win_dlsym(void *handle, const char *sym)
+{
+	if (!handle || !sym || !sym[0])
+		return NULL;
+	return (void *)GetProcAddress((HMODULE)handle, sym);
+}
+
+WSAPI void __bmc_win_dlclose(void *handle)
+{
+	if (handle)
+		FreeLibrary((HMODULE)handle);
+}

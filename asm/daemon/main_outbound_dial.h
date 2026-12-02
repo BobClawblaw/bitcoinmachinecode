@@ -140,6 +140,7 @@ static int dh_start_slot(const char* host, int out_port, int want_slot){
     if(pid == 0){
         close(sp[0]); g_in_dial_helper = 1;
         dh_drop_inherited_fds(slot);
+        bmc_child_sandbox("p2p-outbound", 0, BMC_SB_FS_NON_WALLET);
         long long t_dial0 = dh_now_ms();
         dh_result_t r; memset(&r, 0, sizeof r);
         snprintf(g_dial_fail, sizeof g_dial_fail, "refused before dialing");   /* not the parent's last reason (2026-09-10: "timed out (10s)" after 1.4 s) */
@@ -241,6 +242,7 @@ static int pbh_start(int tx_index, int peer_slot, const bmc_addr_t* a, const cha
     if(pid < 0){ close(sp[0]); close(sp[1]); return 0; }
     if(pid == 0){
         close(sp[0]); g_in_dial_helper = 1;
+        bmc_child_sandbox("p2p-privbcast", 0, BMC_SB_FS_NON_WALLET);
         pbh_result_t r; memset(&r, 0, sizeof r);
         const char* why = "";
         int fd = dialer_connect_private(a, 60000, &why);
@@ -488,11 +490,20 @@ static int mux_refuse_log_due(int i){
 static int mux_candidate_free(int i, const char* host){
     char me[128]; ctl_ip_only(host, me, sizeof me);
     if(leg_is_anon_net(leg_net_of(host))) return 0;
-    if(g_dialmem && !node_config_is_manual(me) && !dialmem_allowed(g_dialmem, host, dialmem_now())) return 0;
+    int is_manual = node_config_is_manual(me);
+    if(g_dialmem && !is_manual && !dialmem_allowed(g_dialmem, host, dialmem_now())) return 0;
+    unsigned my_grp = is_manual ? 0u : netgroup_of_hostport(host);
     for(int k = 0; k < mux_n_out; k++){
         if(k == i || mux_out_fd[k] < 0) continue;
         char other[128]; ctl_ip_only(mux_out_host[k], other, sizeof other);
         if(me[0] && !strcmp(me, other)) return 0;
+        /* Anti-eclipse: enforce netgroup / ASMap diversity across automatic
+         * outbound legs (Core never opens two automatic outbound connections
+         * to the same /16, IPv6 /32, or ASN). */
+        if(!is_manual && my_grp != 0u && !node_config_is_manual(other)){
+            unsigned ogrp = netgroup_of_hostport(mux_out_host[k]);
+            if(ogrp != 0u && ogrp == my_grp) return 0;
+        }
     }
     return 1;
 }

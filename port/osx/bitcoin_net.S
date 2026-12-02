@@ -36,7 +36,7 @@
  * the receive hook on 1 / -2. fcntl() is variadic: its third argument goes
  * on the stack (Darwin arm64).
  * ========================================================================== */
-#define V2_FD_MAX    4096
+#define V2_FD_MAX    65536
 #define P2P_MAX_MSG  4000000
 #define SOL_SOCKET   0xffff
 #define SO_SNDTIMEO  0x1005

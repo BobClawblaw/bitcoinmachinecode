@@ -312,11 +312,27 @@ extern unsigned net_netgroup_v4(unsigned ip);                          /* daemon
 static unsigned netgroup_of_hostport(const char* hostport){
     char ip[128]; ctl_ip_only(hostport, ip, sizeof ip);
     if(!ip[0]) return 0;
-    unsigned o0, o1, o2, o3;
-    if(sscanf(ip, "%u.%u.%u.%u", &o0, &o1, &o2, &o3) == 4 && o0 < 256 && o1 < 256 && o2 < 256 && o3 < 256){
-        unsigned v4 = o0 | (o1 << 8) | (o2 << 16) | (o3 << 24);
-        unsigned g = net_netgroup_v4(v4);
+    struct in_addr a4;
+    if(inet_pton(AF_INET, ip, &a4) == 1){
+        if(asmap_active()){
+            unsigned asn = asmap_lookup_net(1 /* BMC_NET_IPV4 */, (const unsigned char*)&a4, 4);
+            if(asn) return (asn & 0x3FFFFFFFu) | 0x40000000u;
+        }
+        unsigned g = net_netgroup_v4((unsigned)a4.s_addr);
         return g ? g : 1u;
+    }
+    struct in6_addr a6;
+    if(inet_pton(AF_INET6, ip, &a6) == 1){
+        if(asmap_active()){
+            unsigned asn = asmap_lookup_net(2 /* BMC_NET_IPV6 */, (const unsigned char*)&a6, 16);
+            if(asn) return (asn & 0x3FFFFFFFu) | 0x40000000u;
+        }
+        /* Core GetGroup() for IPv6 without ASMap: bucket by /32 prefix (first 4 bytes). */
+        unsigned pfx = 0;
+        memcpy(&pfx, &a6, 4);
+        unsigned h = 2166136261u;
+        for(int b = 0; b < 4; b++){ h ^= (unsigned char)(pfx >> (b * 8)); h *= 16777619u; }
+        return (h & 0x1FFFFFFFu) | 0x20000000u;
     }
     unsigned h = 2166136261u;
     for(const char* p = ip; *p; p++){ h ^= (unsigned char)*p; h *= 16777619u; }
@@ -325,17 +341,7 @@ static unsigned netgroup_of_hostport(const char* hostport){
 unsigned txr_source_group_fd(int fd){
     for(int k = 0; k < mux_n_out; k++){
         if(mux_out_fd[k] != fd) continue;
-        char ip[128]; ctl_ip_only(mux_out_host[k], ip, sizeof ip);
-        if(!ip[0]) return 0;
-        unsigned o0, o1, o2, o3;
-        if(sscanf(ip, "%u.%u.%u.%u", &o0, &o1, &o2, &o3) == 4 && o0 < 256 && o1 < 256 && o2 < 256 && o3 < 256){
-            unsigned v4 = o0 | (o1 << 8) | (o2 << 16) | (o3 << 24);   /* byte 0 = first octet */
-            unsigned g = net_netgroup_v4(v4);
-            return g ? g : 1u;                 /* never hand back 0 = "unknown" */
-        }
-        unsigned h = 2166136261u;
-        for(const char* p = ip; *p; p++){ h ^= (unsigned char)*p; h *= 16777619u; }
-        return h | 0x80000000u;
+        return netgroup_of_hostport(mux_out_host[k]);
     }
     return 0;
 }

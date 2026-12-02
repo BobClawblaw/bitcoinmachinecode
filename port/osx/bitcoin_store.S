@@ -749,7 +749,7 @@ _store_append:
     ldr   x9, [x9, Lsync@PAGEOFF]
     cbz   x9, 5f
     ldr   x0, [x19]
-    bl    _fdatasync
+    bl    Lfullfdatasync
     tbnz  w0, #31, Lap_no
 5:  ldr   x25, [x19, #16]
     mov   x9, #48
@@ -854,7 +854,7 @@ Lappend_shared:
     ldr   x9, [x9, Lsync@PAGEOFF]
     cbz   x9, 5f
     ldr   x0, [x19]
-    bl    _fdatasync
+    bl    Lfullfdatasync
     tbnz  w0, #31, Las_done
 5:  mov   x0, x19
     mov   x1, x20
@@ -1132,6 +1132,35 @@ _store_truncate_index_only:
     b     4f
 3:  mov   x0, #-1
 4:  ldp   x19, x20, [sp, #16]
+    ldp   x29, x30, [sp], #32
+    ret
+
+/* Lfullfdatasync(w0 = fd) -> w0 = 0 ok / -1 error: _fdatasync first, then
+ * Darwin F_FULLFSYNC (51) for NVMe/SSD power-loss barrier. */
+    .p2align 2
+Lfullfdatasync:
+    stp   x29, x30, [sp, #-32]!
+    str   x19, [sp, #16]
+    mov   x29, sp
+    mov   w19, w0
+    bl    _fdatasync
+    tbnz  w0, #31, 2f
+    mov   w0, w19
+    mov   w1, #51
+    bl    _fcntl
+    cbz   w0, 2f
+    bl    ___error
+    ldr   w9, [x0]
+    cmp   w9, #45
+    b.eq  1f
+    cmp   w9, #22
+    b.eq  1f
+    cmp   w9, #25
+    b.eq  1f
+    mov   w0, #-1
+    b     2f
+1:  mov   w0, #0
+2:  ldr   x19, [sp, #16]
     ldp   x29, x30, [sp], #32
     ret
 

@@ -850,16 +850,15 @@ uint64_t taproot_checksig_fn(void* cptr, const uint8_t* sig, size_t siglen,
     }
 
     if (publen != 32) {
-        /* UNKNOWN PUBLIC KEY TYPE, and this is the taproot upgrade path, not
-         * an error: BIP342 says verification SUCCEEDS if the signature is
-         * non-empty. Core only rejects it under
-         * SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE, which is a POLICY
-         * flag and is absent from block validation.
-         *
-         * Rejecting here was a FALSE REJECT that stalled a real signet sync
-         * at height 109788, on a `OP_1 OP_CHECKSIG` tapscript whose pubkey is
-         * the 1-byte value 0x01. Found by running the chain; no test here
-         * covered a non-32-byte tapscript pubkey. */
+        /* UNKNOWN PUBLIC KEY TYPE: consensus allows future softfork pubkey
+         * types (non-empty sig succeeds, empty sig pushes false), whereas
+         * mempool policy (SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE,
+         * bit 20) rejects them as hard script error regardless of siglen. */
+        if (c->flags & (1ULL << 20)) {
+            c->hard_fail = 1;
+            c->hard_err = SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PUBKEYTYPE;
+            return 1;
+        }
         return success ? 1 : 0;
     }
 
@@ -1027,8 +1026,11 @@ void tap_txctx_export(const uint8_t* tx, int64_t txlen, int64_t n_in,
  * below keeps the 12-argument ABI the asm callers (tapagg_verify_asm and the
  * differential) push onto the stack: a 13th argument added to THAT symbol
  * would be read from an unwritten stack slot. */
-#define TS_POLICY_FLAGS_MASK ((1ULL<<6) | (1ULL<<19))
-#define TS_FLAG_DISCOURAGE_OP_SUCCESS (1ULL<<19)
+#define TS_POLICY_FLAGS_MASK ((1ULL<<6) | (1ULL<<7) | (1ULL<<19))
+#define TS_FLAG_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION (1ULL<<18)
+#define TS_FLAG_DISCOURAGE_OP_SUCCESS                 (1ULL<<19)
+#define TS_FLAG_DISCOURAGE_UPGRADABLE_PUBKEYTYPE      (1ULL<<20)
+#define TS_FLAG_DISCOURAGE_TAPROOT_ANNEX              (1ULL<<21)
 
 int taproot_verify_input_flags(const uint8_t* spk,
                          const uint8_t* const* wit, const uint32_t* witlen, uint32_t nwit,
@@ -1047,6 +1049,11 @@ int taproot_verify_input_flags(const uint8_t* spk,
     const uint8_t* annex = NULL; uint64_t annexlen = 0;
     if (nwit >= 2 && witlen[nwit-1] >= 1 && wit[nwit-1][0] == TAPROOT_ANNEX_TAG) {
         annex_present = 1; annex = wit[nwit-1]; annexlen = witlen[nwit-1];
+        if (flags & TS_FLAG_DISCOURAGE_TAPROOT_ANNEX) {
+            g_tap_serr = SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH;
+            *reason = "p2tr taproot annex not standard";
+            return 0;
+        }
     }
     uint32_t eff = nwit - (annex_present ? 1u : 0u);
     if (eff == 0) { g_tap_serr = SCRIPT_ERR_WITNESS_PROGRAM_WITNESS_EMPTY; *reason = "p2tr empty witness after annex"; return 0; }
@@ -1122,11 +1129,17 @@ int taproot_verify_input_flags(const uint8_t* spk,
         g_tap_serr = SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH; *reason = "p2tr script-path commitment mismatch"; return 0;
     }
 
-    /* Unknown leaf version: per BIP341, the commitment check just above is
-     * ALL that's required -- validation succeeds unconditionally without
-     * executing anything, reserved for future softforks to redefine script
-     * semantics under an unrecognized version without a hard fork. */
-    if (leaf_version != TAPROOT_LEAF_TAPSCRIPT) return 1;
+    /* Unknown leaf version: consensus accepts after commitment check, while
+     * mempool policy (SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION)
+     * rejects unknown leaf versions. */
+    if (leaf_version != TAPROOT_LEAF_TAPSCRIPT) {
+        if (flags & TS_FLAG_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION) {
+            g_tap_serr = SCRIPT_ERR_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION;
+            *reason = "p2tr upgradable taproot leaf version discouraged";
+            return 0;
+        }
+        return 1;
+    }
 
     /* ---- Core ExecuteWitnessScript's tapscript prologue, IN ITS ORDER
      * (script/interpreter.cpp:1846-1871): OP_SUCCESSx scan, then the initial
@@ -1197,6 +1210,7 @@ int taproot_verify_input_flags(const uint8_t* spk,
     ctx.num_inputs = num_inputs; ctx.tapleaf = leaf_hash; ctx.codesep_pos = 0xffffffffu;
     ctx.annex = annex; ctx.annexlen = annexlen;
     ctx.weight_left = weight_left;
+    ctx.flags = flags;
 
     static __thread uint8_t *ts_main_e, *ts_alt_e, *ts_work;
     BMC_TLS_BUF(ts_main_e, TS_MAX_STACK*TS_ELEM_SIZE); BMC_TLS_BUF(ts_alt_e, TS_MAX_STACK*TS_ELEM_SIZE); BMC_TLS_BUF(ts_work, 1<<16);
@@ -1247,8 +1261,13 @@ int taproot_verify_input_flags(const uint8_t* spk,
 
     if (!script_eval(&st)) { g_tap_serr = err ? (int)err : SCRIPT_ERR_UNKNOWN_ERROR; *reason = "p2tr tapscript execution failed"; return 0; }
     /* A checksig that set hard_fail invalidates the script even if the stack
-     * happens to end truthy -- see taproot_checksig_ctx.hard_fail. */
-    if (ctx.hard_fail) { g_tap_serr = SCRIPT_ERR_SCHNORR_SIG; *reason = "p2tr tapscript checksig invalid"; return 0; }
+     * happens to end truthy -- preserve specific hard_err (e.g. EMPTY_PUBKEY,
+     * VALIDATION_WEIGHT, DISCOURAGE_UPGRADABLE_PUBKEYTYPE) if set. */
+    if (ctx.hard_fail) {
+        g_tap_serr = ctx.hard_err ? ctx.hard_err : SCRIPT_ERR_SCHNORR_SIG;
+        *reason = "p2tr tapscript checksig invalid";
+        return 0;
+    }
     /* script_eval returning 1 already means the interpreter's own
      * SIGVERSION_TAPSCRIPT-specific cleanstack/empty-result rule (exactly
      * one truthy element left) passed -- nothing further to check here. */

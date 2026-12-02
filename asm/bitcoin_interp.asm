@@ -184,8 +184,10 @@
 %define SCRIPT_VERIFY_LOW_S (1<<3)
 %define SCRIPT_VERIFY_NULLDUMMY (1<<4)
 %define SCRIPT_VERIFY_MINIMALDATA (1<<6)
+%define SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS (1<<7)
 %define SCRIPT_VERIFY_MINIMALIF (1<<13)
 %define SCRIPT_VERIFY_NULLFAIL (1<<14)       ; BIP146 policy: a failing non-empty signature is an error, not false
+%define SCRIPT_VERIFY_WITNESS_PUBKEYTYPE (1<<15) ; BIP141 policy: compressed pubkeys only in SIGVERSION_WITNESS_V0
 %define SCRIPT_VERIFY_CONST_SCRIPTCODE (1<<16) ; policy: a signature found in the scriptCode (legacy FindAndDelete) is an error
 ; SNUM_MAX n: rdx = maxsize for scriptnum_decode, plus bit 8 when MINIMALDATA
 ; is set (Core passes fRequireMinimal to every CScriptNum read). r12 = state.
@@ -772,22 +774,30 @@ script_eval:
     ; flag (like STRICTENC, removed above) that never appears in Core's
     ; consensus GetBlockScriptFlags, so it does not gate this here.
     cmp   rax, OP_NOP1
-    je    .next_op
+    je    .op_upgradable_nop
     cmp   rax, OP_NOP4
-    je    .next_op
+    je    .op_upgradable_nop
     cmp   rax, OP_NOP5
-    je    .next_op
+    je    .op_upgradable_nop
     cmp   rax, OP_NOP6
-    je    .next_op
+    je    .op_upgradable_nop
     cmp   rax, OP_NOP7
-    je    .next_op
+    je    .op_upgradable_nop
     cmp   rax, OP_NOP8
-    je    .next_op
+    je    .op_upgradable_nop
     cmp   rax, OP_NOP9
-    je    .next_op
+    je    .op_upgradable_nop
     cmp   rax, OP_NOP10
-    je    .next_op
+    je    .op_upgradable_nop
     jmp   .bad_opcode
+
+.op_upgradable_nop:
+    ; Consensus path (flag bit 7 == 0): pure no-op, preserving historical
+    ; mainnet OP_NOP1 spends. Mempool policy path (flag bit 7 == 1): reject.
+    test  qword [r12+56], SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS
+    jz    .next_op
+    mov   rax, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_NOPS
+    jmp   .err_ret0
 
 ; --- pushnum ---
 .pushnum:
@@ -2165,6 +2175,8 @@ script_eval:
     je    .err_hashtype
     cmp   rax, -5           ; the C checker: CONST_SCRIPTCODE found the sig in the scriptCode
     je    .err_findanddelete
+    cmp   rax, -6           ; WITNESS_PUBKEYTYPE: uncompressed pubkey in SIGVERSION_WITNESS_V0
+    je    .err_witpubkeytype
     mov   r13, rax          ; success
     ; BIP146 NULLFAIL (2026-09-02): a failing signature that is not empty is
     ; an error under the flag, not a pushed false (Core: "Signature must be
@@ -2238,6 +2250,9 @@ script_eval:
     jmp   .err_ret0
 .err_findanddelete:
     mov   rax, SCRIPT_ERR_SIG_FINDANDDELETE
+    jmp   .err_ret0
+.err_witpubkeytype:
+    mov   rax, SCRIPT_ERR_WITNESS_PUBKEYTYPE
     jmp   .err_ret0
 
 .op_checksigadd:
@@ -2915,29 +2930,43 @@ half_order_n: db 0x7F,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xF
 order_n: db 0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFE
          db 0xBA,0xAE,0xDC,0xE6,0xAF,0x48,0xA0,0x3B,0xBF,0xD2,0x5E,0x8C,0xD0,0x36,0x41,0x41
 
-; interp_pubkey_encoding_ok(rdi = publen, rsi = pubdata) -> rax = 1 ok / 0 = the
-; script must fail with SCRIPT_ERR_PUBKEYTYPE. r12 = script_state.
-; Core's CheckPubKeyEncoding: under STRICTENC the key must be 33 bytes starting
-; 02/03 or 65 bytes starting 04 (IsCompressedOrUncompressedPubKey). Runs
-; BEFORE the empty-signature shortcut, as in Core. (2026-09-02, Core
-; differential: STRICTENC scripts with a malformed key passed here.)
+; interp_pubkey_encoding_ok(rdi = publen, rsi = pubdata) ->
+;   rax =  1 ok
+;   rax =  0 -> SCRIPT_ERR_PUBKEYTYPE (STRICTENC)
+;   rax = -1 -> SCRIPT_ERR_WITNESS_PUBKEYTYPE (WITNESS_PUBKEYTYPE in WITNESS_V0)
+; r12 = script_state. Matches Bitcoin Core CheckPubKeyEncoding.
 interp_pubkey_encoding_ok:
     mov   rax, [r12+56]
     test  rax, SCRIPT_VERIFY_STRICTENC
-    jz    .pke_ok
+    jz    .pke_wit
     cmp   rdi, 33
     jne   .pke_65
-    movzx eax, byte [rsi]
-    cmp   al, 2
-    je    .pke_ok
-    cmp   al, 3
-    je    .pke_ok
+    movzx ecx, byte [rsi]
+    cmp   cl, 2
+    je    .pke_wit
+    cmp   cl, 3
+    je    .pke_wit
     jmp   .pke_bad
 .pke_65:
     cmp   rdi, 65
     jne   .pke_bad
     cmp   byte [rsi], 4
+    jne   .pke_bad
+.pke_wit:
+    test  rax, SCRIPT_VERIFY_WITNESS_PUBKEYTYPE
+    jz    .pke_ok
+    cmp   dword [r12+48], SIGVERSION_WITNESS_V0
+    jne   .pke_ok
+    cmp   rdi, 33
+    jne   .pke_witbad
+    movzx ecx, byte [rsi]
+    cmp   cl, 2
     je    .pke_ok
+    cmp   cl, 3
+    je    .pke_ok
+.pke_witbad:
+    mov   rax, -1
+    ret
 .pke_bad:
     xor   eax, eax
     ret
@@ -3006,9 +3035,14 @@ interp_checksig:
     mov   rdi, r14            ; publen
     mov   rsi, r15            ; pubdata
     call  interp_pubkey_encoding_ok
-    test  rax, rax
-    jnz   .pubenc_ok
+    cmp   rax, 1
+    je    .pubenc_ok
+    cmp   rax, -1
+    je    .enc_witpub
     mov   rax, -2             ; SCRIPT_ERR_PUBKEYTYPE (the caller maps it)
+    jmp   .end
+.enc_witpub:
+    mov   rax, -6             ; SCRIPT_ERR_WITNESS_PUBKEYTYPE (the caller maps it)
     jmp   .end
 .pubenc_ok:
     ; Empty signature -> false. EXCEPT under CONST_SCRIPTCODE (2026-09-02):
@@ -3487,8 +3521,12 @@ interp_checkmultisig:
     mov   edi, [r14]             ; publen
     lea   rsi, [r14+ELEM_DATA_OFF]
     call  interp_pubkey_encoding_ok
-    test  rax, rax
-    jz    .err_pubkeytype
+    cmp   rax, 1
+    je    .cms_pubenc_ok
+    cmp   rax, -1
+    je    .err_witpubkeytype
+    jmp   .err_pubkeytype
+.cms_pubenc_ok:
     ; scriptCode (interp_slice) was already built once, with ALL on-stack
     ; signatures stripped, in the .cms_strip_loop above -- do not rebuild it
     ; per iteration (see the comment there for why per-call stripping of
@@ -3644,6 +3682,10 @@ interp_checkmultisig:
 .err_findanddelete:
     mov   rax, [rbp-0x70]
     mov   qword [rax], SCRIPT_ERR_SIG_FINDANDDELETE
+    jmp   .err_exit
+.err_witpubkeytype:
+    mov   rax, [rbp-0x70]
+    mov   qword [rax], SCRIPT_ERR_WITNESS_PUBKEYTYPE
     jmp   .err_exit
 .err_exit:
     xor   eax, eax

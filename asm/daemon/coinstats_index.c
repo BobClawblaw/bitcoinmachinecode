@@ -63,6 +63,7 @@
 #include <sys/file.h>
 #include <sys/resource.h>
 #include "../rpc_node.h"   /* node_status_t: the shared fold ring (csi_ring) */
+#include "../bmc_fsync.h"
 
 typedef unsigned char u8;
 typedef unsigned int u32;
@@ -670,11 +671,12 @@ static void csi_persist(long height){
     sha256_full(buf + n, buf, (unsigned long)n);
     int fd = open(CSI_FILE ".tmp", O_WRONLY|O_CREAT|O_TRUNC, 0644);
     if (fd < 0){ csi_invalidate_local("persist open failed"); return; }
-    if (write(fd, buf, (size_t)(n + 32)) != n + 32 || fsync(fd) != 0){
+    if (write(fd, buf, (size_t)(n + 32)) != n + 32 || bmc_fsync_durable(fd) != 0){
         close(fd); csi_invalidate_local("persist write failed"); return;
     }
     close(fd);
     if (rename(CSI_FILE ".tmp", CSI_FILE) != 0) csi_invalidate_local("persist rename failed");
+    else (void)bmc_fsync_dir(".");
 }
 /* every applied block, after its coin events (utxo_live's apply_block_at):
  * close the block's accounting and write its row. Through the ring when the

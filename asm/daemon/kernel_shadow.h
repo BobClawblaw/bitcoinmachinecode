@@ -59,7 +59,24 @@ int  ks_check_block(long height, const unsigned char* blk, size_t blen, int bmc_
 /* Copy current telemetry counters into *out. */
 void ks_get_stats(ks_stats_t* out);
 
-/* Cleanly destroy kernel chainstate/context and dlclose(). */
+/* Query active tip height and 32-byte internal-order block hash from
+ * libbitcoinkernel if chain-query symbols are exported. Returns 1 on success,
+ * 0 if unavailable or not loaded. */
+int  ks_get_tip(long* height_out, unsigned char hash32_out[32]);
+
+/* Block reader callback for ks_verify_or_catchup: read raw serialized block
+ * at `height` into `buf[0..cap)`. Returns block length >= 80 on success, < 0 on error. */
+typedef long (*ks_block_reader_fn)(void* ctx, long height, unsigned char* buf, size_t cap);
+
+/* Reconcile libbitcoinkernel chainstate against an existing bmc datadir at boot:
+ * replays blocks from (kernel_tip + 1) up to `bmc_height` using `reader`, then
+ * verifies tip height and 32-byte block hash equality (when supported by the
+ * loaded library). Fails closed (returns 0) on replay failure or tip mismatch.
+ * Returns 1 on success (always 1 in KS_MODE_BMC or when bmc_height < 0). */
+int  ks_verify_or_catchup(long bmc_height, const unsigned char* bmc_tip_hash32,
+                          ks_block_reader_fn reader, void* reader_ctx);
+
+/* Cleanly destroy kernel chainstate/context and dlclose()/FreeLibrary(). */
 void ks_shutdown(void);
 
 #endif /* BMC_KERNEL_SHADOW_H */

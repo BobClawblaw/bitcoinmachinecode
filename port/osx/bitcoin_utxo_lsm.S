@@ -202,6 +202,35 @@ Lopen3:
     ldp   x29, x30, [sp], #16
     ret
 
+/* Lfullfsync(w0 = fd) -> w0 = 0 ok / -1 error: _fsync first (preserving
+ * fsync-interposing tests), then Darwin F_FULLFSYNC (51) for NVMe barrier. */
+    .p2align 2
+Lfullfsync:
+    stp   x29, x30, [sp, #-32]!
+    str   x19, [sp, #16]
+    mov   x29, sp
+    mov   w19, w0
+    bl    _fsync
+    tbnz  w0, #31, 2f
+    mov   w0, w19
+    mov   w1, #51
+    bl    _fcntl
+    cbz   w0, 2f
+    bl    ___error
+    ldr   w9, [x0]
+    cmp   w9, #45
+    b.eq  1f
+    cmp   w9, #22
+    b.eq  1f
+    cmp   w9, #25
+    b.eq  1f
+    mov   w0, #-1
+    b     2f
+1:  mov   w0, #0
+2:  ldr   x19, [sp, #16]
+    ldp   x29, x30, [sp], #32
+    ret
+
 /* Lfsync_dir -> x0 0 / -1: fsync(".") (the chain directory). STO-D/STO-W
  * (main 2026-10-23): a failed open used to skip the fsync silently, and the
  * fsync's own result was not looked at (ST2-1); both fail now. */
@@ -215,7 +244,7 @@ Lfsync_dir:
     bl    _open
     tbnz  w0, #31, 1f
     mov   w19, w0
-    bl    _fsync
+    bl    Lfullfsync
     mov   w20, w0
     mov   w0, w19
     bl    _close
@@ -1499,7 +1528,7 @@ Lbuild_run:
      * manifest was then published naming a run the kernel had just said it
      * could not make durable. */
     mov   w0, w25
-    bl    _fsync
+    bl    Lfullfsync
     mov   w24, w0
     mov   w0, w25
     bl    _close
@@ -1622,7 +1651,7 @@ Lflush:
     bl    _close
     b     Lfl_no
 18: mov   w0, w25                         /* ST2-1: a failed fsync of the tmp */
-    bl    _fsync                          /* manifest is a failed publish */
+    bl    Lfullfsync                          /* manifest is a failed publish */
     tbnz  w0, #31, 17b
     mov   w0, w25
     bl    _close
@@ -3324,7 +3353,7 @@ Lcf_merged:
      * compaction (a failure used to publish the merge and unlink its
      * inputs) */
     mov   w0, w26
-    bl    _fsync
+    bl    Lfullfsync
     mov   w28, w0                         /* (sparse_n is spent) */
     mov   w0, w26
     bl    _close
@@ -3440,7 +3469,7 @@ Lcf_merged:
     bl    _close
     b     Lcf_cleanup_ok_files
 18: mov   w0, w26                         /* ST2-1: checked, as the flush's */
-    bl    _fsync
+    bl    Lfullfsync
     tbnz  w0, #31, 17b
     mov   w0, w26
     bl    _close

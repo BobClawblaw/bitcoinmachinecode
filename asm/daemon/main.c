@@ -39,6 +39,7 @@
 #include <stdbool.h>
 #include <fcntl.h>
 #include <dirent.h>
+#include "../bmc_fsync.h"
 #ifdef __APPLE__
 #include <libproc.h>
 #include <sys/resource.h>
@@ -92,6 +93,13 @@ static void mempool_refresh_seqlocks(void* store_buf, long now_tip);
 #include "chainparams.h" /* runtime chain selection (main / regtest)   */
 #include "benchlog.h"    /* 2026-10-04: the [bench] index line and the [ready] finish line */
 #include "dlc_benchlog.h" /* 2026-10-04: the [bench] per-chunk download line (bmc.benchlog) */
+#include "bmc_sandbox.h"  /* v0.7.0: per-worker OS sandboxing (seccomp-bpf + Landlock) */
+static void bmc_child_sandbox(const char* role, int allow_exec, int fs_mode){
+    if (!g_cfg.sandbox) return;
+    extern int bmc_sandbox_apply_worker_ex(const char*, const char*, int, int) __attribute__((weak));
+    if (bmc_sandbox_apply_worker_ex)
+        (void)bmc_sandbox_apply_worker_ex(role, ".", allow_exec, fs_mode);
+}
 #include "sd_watchdog.h"  /* 2026-11-06: systemd's watchdog, fed while the worker progresses */
 
 /* The node log path, chain-tagged so an aggregated view can never confuse
@@ -311,6 +319,81 @@ static void dlc_scan_progress(long* out_tip, long* out_present){
 }
 
 #include "main_leg_sweep.h"
+
+/* Continuous -prune executor shared by boot, IBD, and steady-state tip loop.
+ * Never prunes at or above `applied_floor` (when >= 0) so unapplied blocks are
+ * never deleted out from under utxo_live. Also prunes rev*.dat in both
+ * ARCHIVE_PRUNE_OK and ARCHIVE_PRUNE_REFUSE_LAYOUT (file-granular) modes. */
+static void dl_maybe_prune(void* store_buf, long applied_floor, int quiet){
+    if (g_cfg.prune_mib <= 1) return;
+    static long last_prune_h = -1;
+    static time_t last_prune_t = 0;
+    time_t now = time(NULL);
+    if (quiet && applied_floor >= 0 && last_prune_h >= 0 &&
+        applied_floor - last_prune_h < 64 && now - last_prune_t < 60)
+        return;
+
+    long ph = 0, detail = -1;
+    archive_prune_verdict_t v =
+        archive_prune_decide((long long)g_cfg.prune_mib * 1048576LL, &ph, &detail);
+    if (applied_floor >= 0 && ph > applied_floor) ph = applied_floor;
+    if (ph <= 0 && (v == ARCHIVE_PRUNE_OK || v == ARCHIVE_PRUNE_REFUSE_LAYOUT)){
+        last_prune_t = now;
+        if (applied_floor >= 0) last_prune_h = applied_floor;
+        return;
+    }
+
+    switch(v){
+    case ARCHIVE_PRUNE_ERROR:
+        if (!quiet) fprintf(stderr,"[prune] could not compute a prune height -- pruning skipped\n");
+        break;
+    case ARCHIVE_PRUNE_NOTHING:
+        if (!quiet) fprintf(stderr,"[prune] budget %ld MiB covers the whole archive -- nothing to prune\n",
+                            g_cfg.prune_mib);
+        break;
+    case ARCHIVE_PRUNE_REFUSE_LAYOUT: {
+        long nfiles = archive_prune_file_granular(ph);
+        if (nfiles > 0){
+            fprintf(stderr,"[prune] archive not laid out monotonically (first break at %ld) -- "
+                           "used whole-file-granular pruning instead: %ld file(s) below height %ld removed\n",
+                    detail, nfiles, ph);
+            extern long undo_prune_below(long keep_from);
+            long uf = undo_prune_below(ph);
+            if (uf > 0) fprintf(stderr,"[prune] undo: %ld rev file(s) wholly below height %ld removed\n", uf, ph);
+        } else if (nfiles == 0 && !quiet){
+            fprintf(stderr,"[prune] archive not laid out monotonically (first break at %ld) -- "
+                           "whole-file-granular pruning found nothing safely prunable yet below height %ld\n",
+                    detail, ph);
+        } else if (nfiles < 0){
+            fprintf(stderr,"[prune] archive not laid out monotonically (first break at %ld) AND "
+                           "whole-file-granular pruning failed -- no data deleted\n", detail);
+        }
+        break;
+    }
+    case ARCHIVE_PRUNE_REFUSE_HOLE:
+        if (!quiet){
+            fprintf(stderr,"[prune] REFUSING to prune to height %ld: archive has a hole at height %ld "
+                           "(sync incomplete). Gate persisted, no data deleted.\n", ph, detail);
+            store_set_prune(store_buf, (int)ph);
+        }
+        break;
+    case ARCHIVE_PRUNE_OK:
+        fprintf(stderr,"[prune] budget %ld MiB -> retaining from height %ld; deleting below it\n",
+                g_cfg.prune_mib, ph);
+        if (store_prune(store_buf, (int)ph) == 1){
+            fprintf(stderr,"[prune] done: block data below height %ld removed\n", ph);
+            extern long undo_prune_below(long keep_from);
+            long uf = undo_prune_below(ph);
+            if (uf > 0) fprintf(stderr,"[prune] undo: %ld rev file(s) wholly below height %ld removed\n", uf, ph);
+        } else {
+            fprintf(stderr,"[prune] store_prune FAILED -- archive left as it was\n");
+        }
+        break;
+    }
+    last_prune_t = now;
+    if (applied_floor >= 0) last_prune_h = applied_floor;
+}
+
 static long dl_catchup_run(const char* dir, int min_workers);
 /* The download's scope for the wire accounting: the receive hook is this
  * scope's alone (a relay leg's receive side is counted where its command is
@@ -551,7 +634,7 @@ static long dl_catchup_run(const char* dir, int min_workers){
     next_claim[DLC_CTL_CURSOR_WANT]=-1; next_claim[DLC_CTL_N_CURSOR_HELP]=0;
     next_claim[DLC_CTL_APPLIED]=-1; next_claim[DLC_CTL_FREE_PEERS]=0; next_claim[DLC_CTL_N_STALL]=0;
     { long stale=dlc_stage_wipe(); if(stale) fprintf(stderr,"[dlc] stage: discarded %ld file(s) an earlier run left; their chunks are fetched again\n", stale); }
-    { pid_t cp=fork(); if(cp==0){ _exit(dlc_committer_main(next_claim, start_h, end_h, getppid())); } g_dlc_committer=cp; }
+    { pid_t cp=fork(); if(cp==0){ bmc_child_sandbox("dlc-committer", 0, BMC_SB_FS_DATADIR); _exit(dlc_committer_main(next_claim, start_h, end_h, getppid())); } g_dlc_committer=cp; }
     /* MAP_ANONYMOUS pages come zeroed, so every stats[w].peer/chunks/blocks/
      * guard and every claimed[i] starts at "" / 0 / 0 / 0 / 0 -- no explicit
      * init needed. */
@@ -560,7 +643,7 @@ static long dl_catchup_run(const char* dir, int min_workers){
     pid_t kids[64]; pid_t opid[64];
     for(int w=0;w<nw;w++){
         pid_t p=fork();
-        if(p==0){ _exit(dlc_worker(w, end_h, live, nlive, w, next_claim, done_count, &stats[w], claimed, banned, ema)); }
+        if(p==0){ bmc_child_sandbox("dlc-worker", 0, BMC_SB_FS_DATADIR); _exit(dlc_worker(w, end_h, live, nlive, w, next_claim, done_count, &stats[w], claimed, banned, ema)); }
         kids[w]=p; opid[w]=p;
     }
     /* live peer-stats table: poll every 10s instead of blocking silently on
@@ -635,7 +718,7 @@ static long dl_catchup_run(const char* dir, int min_workers){
              * helpers' appends; a second one here would be redundant.) */
             done = utxo_live_catchup_bounded(store_buf, g_dlc_connect_budget_ms, 1);
             dlc_publish_applied(next_claim);                          /* the window's anchor moves with the connected tip */
-            if(done > 0){ conn_total += done; dl_new_block_choke(); }
+            if(done > 0){ conn_total += done; dl_new_block_choke(); dl_maybe_prune(store_buf, utxo_live_applied_height(), 1); }
             if(utxo_live_call_rejected_height() >= 0){
                 fprintf(stderr,"[dlc] block at height %ld REJECTED (%s) and invalidated mid-download -- helpers stopped, connected %ld; "
                                "the rotation fetches the chain that avoids it\n",
@@ -714,7 +797,7 @@ static long dl_catchup_run(const char* dir, int min_workers){
         if(g_dlc_committer>0){                 /* the committer died under us: restart it (its state is the archive itself) */
             int cst; if(waitpid(g_dlc_committer,&cst,WNOHANG)>0){
                 fprintf(stderr,"[dlc] committer exited unexpectedly (status %d) -- restarting it\n", cst);
-                pid_t cp=fork(); if(cp==0){ _exit(dlc_committer_main(next_claim, start_h, end_h, getppid())); } g_dlc_committer=cp;
+                pid_t cp=fork(); if(cp==0){ bmc_child_sandbox("dlc-committer", 0, BMC_SB_FS_DATADIR); _exit(dlc_committer_main(next_claim, start_h, end_h, getppid())); } g_dlc_committer=cp;
             }
         }
         alive=0;
@@ -2797,6 +2880,7 @@ static void serve_download_worker(const char* dir, const char* peers[], int pool
                 fprintf(stderr,"[dl] utxo tracking healthy again after %ld failed attempt(s)\n", utxo_fail_streak);
                 utxo_fail_streak = 0;
             }
+            if(ar > 0 && utxo_live_ok) dl_maybe_prune(store_buf, utxo_live_applied_height(), 1);
             if(ar > 0){
                 fprintf(stderr,"[dl] updating utxo: applied %ld block(s), now at height %ld, live=%ld (%.2fs)\n",
                         ar, utxo_live_applied_height(), live_utxo_disp(), phase_elapsed(&utxo_ct_pt));
@@ -3577,9 +3661,13 @@ extern long mpool_policy_entry_info(void*, const unsigned char*, struct mp_entry
     if (g_cfg.startupnotify[0]) notify_run(g_cfg.startupnotify, "", "startupnotify");
     if (g_cfg.sandbox){
         extern int bmc_sandbox_apply_worker(const char*, const char*, int) __attribute__((weak));
+        extern int bmc_sandbox_is_active(void) __attribute__((weak));
         extern const char* bmc_sandbox_status_str(void) __attribute__((weak));
         if (bmc_sandbox_apply_worker && bmc_sandbox_apply_worker("daemon-main", ".", 1) == 0){
-            fprintf(stderr, "[sandbox] ACTIVE: %s\n", bmc_sandbox_status_str ? bmc_sandbox_status_str() : "enabled");
+            int active = bmc_sandbox_is_active ? bmc_sandbox_is_active() : 0;
+            fprintf(stderr, "[sandbox] %s: %s\n",
+                    active ? "ACTIVE" : "PARTIAL (core-dumps disabled)",
+                    bmc_sandbox_status_str ? bmc_sandbox_status_str() : "enabled");
         }
     }
     /* -persistmempool: reload the dump the previous run left behind. Same
@@ -4066,6 +4154,9 @@ static int serve_mux(int port, const char* peers[], int nwant, int pool_len, int
                 c = -1;
             }
             if(c>=0){
+                /* Initialize secret per-daemon eviction key in parent BEFORE
+                 * fork() so every inbound child shares the exact same key. */
+                (void)inbound_evict_keyed_group(0);
                 /* Refresh our in-memory store extent from the on-disk archive
                  * so this (and each forked child) serves blocks the download
                  * WORKER appended since boot -- serving reads block bytes fresh
@@ -4080,6 +4171,7 @@ static int serve_mux(int port, const char* peers[], int nwant, int pool_len, int
                 pid_t w=fork();
                 if(w==0){
                     close(l);
+                    bmc_child_sandbox("p2p-inbound", 0, BMC_SB_FS_DATADIR);
                     /* DMN-6 (audit 2026-09-03): drop the RPC listener too.
                      * A serve child inherited it across fork and kept the
                      * port bound after the parent exited, so the NEXT
@@ -4159,7 +4251,7 @@ static int serve_mux(int port, const char* peers[], int nwant, int pool_len, int
                     if(hok==1 && g_inbound_slot < 0 && g_node_status){
                         int v = inbound_select_victim(g_node_status, (long long)time(NULL), MUX_MAX_OUT, RPC_MAX_PEERS - 1);
                         if(v >= 0){
-                            g_node_status->peers[v].evict_requested = 1;
+                            __atomic_store_n(&g_node_status->peers[v].evict_requested, 1, __ATOMIC_RELEASE);
                             fprintf(stderr, "[serve] inbound slots full: evicting slot %d (%s) to admit %s\n", v, g_node_status->peers[v].addr, peerdesc);
                             for(int w = 0; w < 25 && g_inbound_slot < 0; w++){ usleep(100000); g_inbound_slot = inbound_slot_claim(peerdesc); }
                         }
@@ -5163,61 +5255,7 @@ int main(int argc, char** argv){
          * keeps too many blocks is merely over budget; one that deletes blocks
          * it still needed is unrecoverable. */
         if(g_cfg.prune_mib > 1){
-            long ph = 0, detail = -1;
-            archive_prune_verdict_t v =
-                archive_prune_decide((long long)g_cfg.prune_mib * 1048576LL, &ph, &detail);
-            switch(v){
-            case ARCHIVE_PRUNE_ERROR:
-                fprintf(stderr,"[prune] could not compute a prune height -- pruning skipped\n");
-                break;
-            case ARCHIVE_PRUNE_NOTHING:
-                fprintf(stderr,"[prune] budget %ld MiB covers the whole archive -- nothing to prune\n",
-                        g_cfg.prune_mib);
-                break;
-            case ARCHIVE_PRUNE_REFUSE_LAYOUT: {
-                /* store_prune's in-place compaction assumes a single
-                 * (file_no, data_pos) boundary, which a non-monotonic
-                 * archive breaks -- but whole-file-granularity pruning
-                 * (archive_prune_file_granular) doesn't need that
-                 * assumption, so try it before giving up. Deliberately does
-                 * NOT call store_set_prune: that gate is store_get_at's
-                 * single-threshold "everything below here is gone" check,
-                 * which would be WRONG here -- file-granular pruning can
-                 * leave still-live heights below `ph` (whichever file they
-                 * share with a not-yet-safe height stays whole), so those
-                 * heights must keep reading normally, not report -3. */
-                long nfiles = archive_prune_file_granular(ph);
-                if(nfiles > 0)
-                    fprintf(stderr,"[prune] archive not laid out monotonically (first break at %ld) -- "
-                                   "used whole-file-granular pruning instead: %ld file(s) below height %ld removed\n",
-                                   detail, nfiles, ph);
-                else if(nfiles == 0)
-                    fprintf(stderr,"[prune] archive not laid out monotonically (first break at %ld) -- "
-                                   "whole-file-granular pruning found nothing safely prunable yet below height %ld\n",
-                                   detail, ph);
-                else
-                    fprintf(stderr,"[prune] archive not laid out monotonically (first break at %ld) AND "
-                                   "whole-file-granular pruning failed -- no data deleted\n", detail);
-                break;
-            }
-            case ARCHIVE_PRUNE_REFUSE_HOLE:
-                fprintf(stderr,"[prune] REFUSING to prune to height %ld: archive has a hole at height %ld "
-                               "(sync incomplete). Gate persisted, no data deleted.\n", ph, detail);
-                store_set_prune(store_buf, (int)ph);
-                break;
-            case ARCHIVE_PRUNE_OK:
-                fprintf(stderr,"[prune] budget %ld MiB -> retaining from height %ld; deleting below it\n",
-                        g_cfg.prune_mib, ph);
-                if(store_prune(store_buf, (int)ph) == 1){
-                    fprintf(stderr,"[prune] done: block data below height %ld removed\n", ph);
-                    /* 2026-09-08: undo follows the block store (Core deletes the rev file with its blk file) */
-                    { extern long undo_prune_below(long keep_from); long uf = undo_prune_below(ph);
-                      if(uf) fprintf(stderr,"[prune] undo: %ld rev file(s) wholly below height %ld removed\n", uf, ph); }
-                }
-                else
-                    fprintf(stderr,"[prune] store_prune FAILED -- archive left as it was\n");
-                break;
-            }
+            dl_maybe_prune(store_buf, -1, 0);
         } else if(g_cfg.prune_mib == 1){
             fprintf(stderr,"[prune] prune=1 (manual-only) -- no automatic pruning\n");
         }

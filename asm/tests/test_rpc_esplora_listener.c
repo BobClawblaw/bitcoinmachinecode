@@ -103,7 +103,7 @@ static long read_to_eof(int fd, char* out, long cap, double wait_s){
 }
 static int get(const char* path, char* out, long cap){
     int fd = dial(0); if (fd < 0) return -1;
-    char req[512]; int l = snprintf(req, sizeof req, "GET %s HTTP/1.1\r\nHost: x\r\n\r\n", path);
+    char req[512]; int l = snprintf(req, sizeof req, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", path);
     if (write(fd, req, (size_t)l) != l){ close(fd); return -1; }
     long n = read_to_eof(fd, out, cap, 10); close(fd);
     return n < 0 ? -1 : 0;
@@ -165,7 +165,7 @@ int main(void){
       ok(strstr(buf, "HTTP/1.1 200") == buf && !strcasestr(buf, "Access-Control-Allow-Origin"), "no Access-Control-Allow-Origin on a facade response"); }
 
     /* ---- RPC-26 on the wire: a control byte in the target is a 400 ---- */
-    { int fd = dial(0); const char* r = "GET /blocks/tip/height\n HTTP/1.1\r\nHost: x\r\n\r\n";
+    { int fd = dial(0); const char* r = "GET /blocks/tip/height\n HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
       if (write(fd, r, strlen(r)) < 0){} long n = read_to_eof(fd, buf, 1 << 20, 5); close(fd);
       ok(n > 0 && strstr(buf, "HTTP/1.1 400") == buf, "a request target with a LF in it is answered 400"); }
 
@@ -190,7 +190,7 @@ int main(void){
     /* ---- RPC-22: a total write deadline ---- */
     { g_big_ids = 300000;                                      /* ~20 MB of JSON */
       int fd = dial(4096);
-      const char* r = "GET /mempool/txids HTTP/1.1\r\nHost: x\r\n\r\n"; if (write(fd, r, strlen(r)) < 0){}
+      const char* r = "GET /mempool/txids HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"; if (write(fd, r, strlen(r)) < 0){}
       struct timespec ts = { 7, 0 }; nanosleep(&ts, 0);          /* read nothing for 7 s: past the 3 s write deadline */
       long n = read_to_eof(fd, buf, 64u << 20, 20); close(fd);
       long want = 300000L * 67 + 1;                              /* the body alone: 300,000 quoted ids, commas, brackets */
@@ -206,7 +206,7 @@ int main(void){
      * scan's edge instead: a terminator split across two reads is found. */
     { if (rpc_esplora_set_deadlines_for_test) rpc_esplora_set_deadlines_for_test(30, 30);
       int fd = dial(0);
-      const char* h = "GET /blocks/tip/height HTTP/1.1\r\nHost: x\r\nX-Pad: "; if (write(fd, h, strlen(h)) < 0){}
+      const char* h = "GET /blocks/tip/height HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: "; if (write(fd, h, strlen(h)) < 0){}
       char chunk[1024]; memset(chunk, 'a', sizeof chunk);
       for (int i = 0; i < 4096; i++){                          /* 4 MB of header, 1 KB at a time */
           if (write(fd, chunk, sizeof chunk) != (ssize_t)sizeof chunk) break;
