@@ -205,14 +205,17 @@ jobs:
           sha256sum bmc-*.tar.gz bmc-*.zip "sbom-${TAG}.cdx.json" | tee SHA256SUMS.txt
 
       - name: Optional GPG signature (when RELEASE_GPG_PRIVATE_KEY secret is set)
-        if: ${{ secrets.RELEASE_GPG_PRIVATE_KEY != '' }}
         env:
           GPG_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
           GPG_PASS: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
         run: |
-          echo "$GPG_KEY" | gpg --batch --import
-          gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASS" \
-            --armor --detach-sign --output release-assets/SHA256SUMS.txt.asc release-assets/SHA256SUMS.txt
+          if [ -n "$GPG_KEY" ]; then
+            echo "$GPG_KEY" | gpg --batch --import
+            gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASS" \
+              --armor --detach-sign --output release-assets/SHA256SUMS.txt.asc release-assets/SHA256SUMS.txt
+          else
+            echo "RELEASE_GPG_PRIVATE_KEY not configured; skipping detached GPG signature"
+          fi
 
       - name: Attest SLSA Build Provenance
         uses: actions/attest-build-provenance@v2
