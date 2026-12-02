@@ -3573,6 +3573,13 @@ extern long mpool_policy_entry_info(void*, const unsigned char*, struct mp_entry
         else     fprintf(stderr,"[boot] could not write -pid=%s: %s\n", g_cfg.pidfile, strerror(errno));
     }
     if (g_cfg.startupnotify[0]) notify_run(g_cfg.startupnotify, "", "startupnotify");
+    if (g_cfg.sandbox){
+        extern int bmc_sandbox_apply_worker(const char*, const char*, int) __attribute__((weak));
+        extern const char* bmc_sandbox_status_str(void) __attribute__((weak));
+        if (bmc_sandbox_apply_worker && bmc_sandbox_apply_worker("daemon-main", ".", 1) == 0){
+            fprintf(stderr, "[sandbox] ACTIVE: %s\n", bmc_sandbox_status_str ? bmc_sandbox_status_str() : "enabled");
+        }
+    }
     /* -persistmempool: reload the dump the previous run left behind. Same
      * code the importmempool RPC uses, so the two cannot drift apart on the
      * format. A missing file is the ordinary case -- a fresh datadir, or a

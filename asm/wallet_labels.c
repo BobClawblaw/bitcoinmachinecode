@@ -181,3 +181,94 @@ int lbl_get_i(const char* path, int i, char* addr, int addrcap, char* label, int
     free(arr);
     return ok;
 }
+
+/* ---- BIP329 Wallet Labels JSONL Export / Import (v0.5.0) ------------------
+ * Standard BIP329 JSON Lines format for Sparrow / Specter / Core interop:
+ *   {"type":"addr","ref":"bc1q...","label":"cold storage"}
+ * Writes atomically with mode 0600 + O_NOFOLLOW + fsync + rename. */
+static int bip329_fputs_escaped(FILE* f, const char* s){
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++){
+        if (*p == '"' || *p == '\\'){ if (fputc('\\', f) == EOF || fputc(*p, f) == EOF) return -1; }
+        else if (*p < 0x20){ if (fprintf(f, "\\u%04x", (unsigned)*p) < 0) return -1; }
+        else { if (fputc(*p, f) == EOF) return -1; }
+    }
+    return 0;
+}
+
+/* Extract a JSON string value for key `"key":"..."` from a single BIP329 line. */
+static int bip329_json_str(const char* line, const char* key, char* out, size_t cap){
+    char pat[64];
+    snprintf(pat, sizeof pat, "\"%s\"", key);
+    const char* p = strstr(line, pat);
+    if (!p) return 0;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != ':') return 0;
+    p++;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '"') return 0;
+    p++;
+    size_t o = 0;
+    while (*p && *p != '"'){
+        unsigned char ch = (unsigned char)*p++;
+        if (ch == '\\'){
+            if (!*p) return 0;
+            char esc = *p++;
+            if (esc == '"' || esc == '\\' || esc == '/') ch = (unsigned char)esc;
+            else if (esc == 't') ch = '\t';
+            else if (esc == 'n' || esc == 'r') ch = ' ';
+            else ch = (unsigned char)esc;
+        }
+        if (o + 1 < cap) out[o++] = (char)ch;
+    }
+    if (*p != '"') return 0;
+    out[o] = 0;
+    return 1;
+}
+
+/* Export all wallet labels to a BIP329 JSONL file. Returns record count >= 0, or -1 on error. */
+int lbl_export_bip329(const char* labels_path, const char* out_jsonl_path){
+    if (!labels_path || !out_jsonl_path || !out_jsonl_path[0]) return -1;
+    lbl_e* arr = NULL;
+    int n = lbl_read_all(labels_path, &arr);
+    if (n < 0) return -1;
+    char tmp[512];
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", out_jsonl_path) >= (int)sizeof tmp){ free(arr); return -1; }
+    FILE* f = fopen_0600(tmp, 0);
+    if (!f){ free(arr); return -1; }
+    int bad = 0;
+    for (int i = 0; i < n && !bad; i++){
+        if (fputs("{\"type\":\"addr\",\"ref\":\"", f) == EOF ||
+            bip329_fputs_escaped(f, arr[i].addr) != 0 ||
+            fputs("\",\"label\":\"", f) == EOF ||
+            bip329_fputs_escaped(f, arr[i].label) != 0 ||
+            fputs("\"}\n", f) == EOF) bad = 1;
+    }
+    if (!bad && fflush(f) != 0) bad = 1;
+    if (!bad && fsync(fileno(f)) != 0) bad = 1;
+    if (fclose(f) != 0) bad = 1;
+    free(arr);
+    if (bad){ unlink(tmp); return -1; }
+    if (rename(tmp, out_jsonl_path) != 0){ unlink(tmp); return -1; }
+    return n;
+}
+
+/* Import BIP329 JSONL `"type":"addr"` records into labels_path.
+ * Returns number of imported address labels >= 0, or -1 on IO error. */
+int lbl_import_bip329(const char* labels_path, const char* in_jsonl_path){
+    if (!labels_path || !in_jsonl_path || !in_jsonl_path[0]) return -1;
+    FILE* f = fopen(in_jsonl_path, "r");
+    if (!f) return -1;
+    char line[2048];
+    int imported = 0;
+    while (fgets(line, sizeof line, f)){
+        char type[32] = "", ref[LBL_MAX_ADDR] = "", label[LBL_MAX_LABEL] = "";
+        if (!bip329_json_str(line, "type", type, sizeof type)) continue;
+        if (strcmp(type, "addr") != 0) continue;
+        if (!bip329_json_str(line, "ref", ref, sizeof ref) || !ref[0]) continue;
+        if (!bip329_json_str(line, "label", label, sizeof label)) continue;
+        if (lbl_set(labels_path, ref, label) == 0) imported++;
+    }
+    fclose(f);
+    return imported;
+}

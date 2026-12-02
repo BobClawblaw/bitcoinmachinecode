@@ -27,6 +27,7 @@ jobs:
           python3 scripts/makefile_runlist_audit.py
           python3 scripts/makefile_header_audit.py --asmdir asm --check
           python3 scripts/cursor_audit.py
+          python3 scripts/arch_parity_audit.py
           python3 scripts/log_literal_len_check.py
 
       - name: Verify deterministic reproducible build (Linux x86-64)

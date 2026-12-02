@@ -287,17 +287,17 @@
         </svg>
       </div>
 
-      <h2 id="platforms">Prebuilt <code>v0.4.0</code> Releases &amp; Multi-Platform Builds</h2>
+      <h2 id="platforms">Prebuilt <code>v0.5.0</code> Releases &amp; Multi-Platform Builds</h2>
       <p>
-        Official <a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.4.0" target="_blank" rel="noopener"><strong><code>v0.4.0</code> release archives</strong></a>
-        bundle <code>bmcbitcoind</code>, <strong><code>bmc-gui</code></strong>, <code>bmc_cli</code>, <code>bmc_wallet_cli</code>, and all 5 index helpers with <code>SHA256SUMS.txt</code>.
+        Official <a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.5.0" target="_blank" rel="noopener"><strong><code>v0.5.0</code> release archives</strong></a>
+        bundle <code>bmcbitcoind</code>, <strong><code>bmc-gui</code></strong>, <code>bmc_cli</code>, <code>bmc_wallet_cli</code>, and all 5 index helpers with <code>SHA256SUMS.txt</code>, CycloneDX SBOM, and SLSA build provenance.
       </p>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>Platform</th>
-              <th><code>v0.4.0</code> Release Download (Node + GUI)</th>
+              <th><code>v0.5.0</code> Release Download (Node + GUI)</th>
               <th>Assembly Backend</th>
               <th>Build &amp; Test From Source</th>
             </tr>
@@ -305,25 +305,25 @@
           <tbody>
             <tr>
               <td><strong>Linux x86-64</strong> (Primary)</td>
-              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.4.0/bmc-v0.4.0-linux-x86_64.tar.gz" target="_blank" rel="noopener"><code>bmc-v0.4.0-linux-x86_64.tar.gz</code></a></td>
-              <td>NASM ELF64 (<code>asm/*.asm</code>, SysV ABI, optional SHA-NI / AVX2 / CUDA)</td>
+              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.5.0/bmc-v0.5.0-linux-x86_64.tar.gz" target="_blank" rel="noopener"><code>bmc-v0.5.0-linux-x86_64.tar.gz</code></a></td>
+              <td>NASM ELF64 (<code>asm/*.asm</code>, SysV ABI, <code>seccomp-bpf</code>, CET)</td>
               <td><code>make -C asm runtime</code><br><code>cd gui &amp;&amp; cargo build --release</code></td>
             </tr>
             <tr>
               <td><strong>macOS Apple Silicon</strong> (Darwin ARM64)</td>
-              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.4.0/bmc-v0.4.0-macos-arm64.tar.gz" target="_blank" rel="noopener"><code>bmc-v0.4.0-macos-arm64.tar.gz</code></a></td>
-              <td>AArch64 Mach-O (<code>port/osx/*.S</code>, libc-linked, <code>F_FULLFSYNC</code>)</td>
+              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.5.0/bmc-v0.5.0-macos-arm64.tar.gz" target="_blank" rel="noopener"><code>bmc-v0.5.0-macos-arm64.tar.gz</code></a></td>
+              <td>AArch64 Mach-O (<code>port/osx/*.S</code>, PAC/BTI, <code>F_FULLFSYNC</code>)</td>
               <td><code>port/osx/build_daemon.sh</code><br><code>cd gui &amp;&amp; cargo build --release</code></td>
             </tr>
             <tr>
               <td><strong>Windows 10/11 x86-64</strong></td>
-              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.4.0/bmc-v0.4.0-windows-x86_64.zip" target="_blank" rel="noopener"><code>bmc-v0.4.0-windows-x86_64.zip</code></a></td>
+              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.5.0/bmc-v0.5.0-windows-x86_64.zip" target="_blank" rel="noopener"><code>bmc-v0.5.0-windows-x86_64.zip</code></a></td>
               <td>Same <code>asm/*.asm</code> (<code>-f win64</code>) + <code>port/win/winsys/</code> Linux syscall layer</td>
               <td><code>python port\win\build.py daemon:bmcbitcoind</code><br><code>cd gui &amp;&amp; cargo build --release</code></td>
             </tr>
             <tr>
-              <td><strong>Checksums</strong></td>
-              <td colspan="3"><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.4.0/SHA256SUMS.txt" target="_blank" rel="noopener"><code>SHA256SUMS.txt</code></a> (verify with <code>sha256sum -c SHA256SUMS.txt</code> or <code>shasum -a 256 -c SHA256SUMS.txt</code> on macOS)</td>
+              <td><strong>Checksums &amp; SBOM</strong></td>
+              <td colspan="3"><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.5.0/SHA256SUMS.txt" target="_blank" rel="noopener"><code>SHA256SUMS.txt</code></a> &middot; <a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.5.0/sbom-v0.5.0.cdx.json" target="_blank" rel="noopener"><code>sbom-v0.5.0.cdx.json</code></a> (CycloneDX 1.5, 0 runtime deps)</td>
             </tr>
           </tbody>
         </table>

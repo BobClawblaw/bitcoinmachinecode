@@ -22,7 +22,7 @@
 
 ; ---- application version (semantic) ----------------------------------------
 %define NODE_VERSION_MAJOR 0
-%define NODE_VERSION_MINOR 4
+%define NODE_VERSION_MINOR 5
 %define NODE_VERSION_PATCH 0
 
 ; ---- Bitcoin wire protocol version (do not bump casually: it is a wire

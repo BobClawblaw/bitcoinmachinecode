@@ -12,6 +12,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build-linux-x86_64:
@@ -194,10 +196,32 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate SHA256SUMS.txt
+      - name: Generate CycloneDX SBOM & SHA256SUMS.txt
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          python3 scripts/gen_sbom.py --version "${TAG#v}" --out "release-assets/sbom-${TAG}.cdx.json"
           cd release-assets
-          sha256sum bmc-*.tar.gz bmc-*.zip | tee SHA256SUMS.txt
+          sha256sum bmc-*.tar.gz bmc-*.zip "sbom-${TAG}.cdx.json" | tee SHA256SUMS.txt
+
+      - name: Optional GPG signature (when RELEASE_GPG_PRIVATE_KEY secret is set)
+        if: ${{ secrets.RELEASE_GPG_PRIVATE_KEY != '' }}
+        env:
+          GPG_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
+          GPG_PASS: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: |
+          echo "$GPG_KEY" | gpg --batch --import
+          gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASS" \
+            --armor --detach-sign --output release-assets/SHA256SUMS.txt.asc release-assets/SHA256SUMS.txt
+
+      - name: Attest SLSA Build Provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-assets/bmc-*.tar.gz
+            release-assets/bmc-*.zip
+            release-assets/sbom-*.cdx.json
+            release-assets/SHA256SUMS.txt
 
       - name: Create or update GitHub Release
         env:
@@ -212,11 +236,13 @@ jobs:
           case "$TAG" in
             *-alpha*|*-beta*|*-rc*) PRE_FLAG="--prerelease" ;;
           esac
+          ASSETS=(release-assets/bmc-*.tar.gz release-assets/bmc-*.zip "release-assets/sbom-${TAG}.cdx.json" release-assets/SHA256SUMS.txt)
+          [ -f release-assets/SHA256SUMS.txt.asc ] && ASSETS+=(release-assets/SHA256SUMS.txt.asc)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/bmc-*.tar.gz release-assets/bmc-*.zip release-assets/SHA256SUMS.txt --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
             gh release create "$TAG" \
-              release-assets/bmc-*.tar.gz release-assets/bmc-*.zip release-assets/SHA256SUMS.txt \
+              "${ASSETS[@]}" \
               --title "Bitcoin Machine Code ${TAG}" \
               $PRE_FLAG $NOTES_ARGS
           fi

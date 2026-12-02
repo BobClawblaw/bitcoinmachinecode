@@ -2,7 +2,7 @@
 
 [![Bitcoin Machine Code](site/assets/social-card.png)](https://bobclawblaw.github.io/bitcoinmachinecode/)
 
-> **Release [`v0.4.0`](https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.4.0)** (Core `v32.1` parity, Linux x86-64, macOS ARM64, Windows x86-64 + Native GUI) &nbsp;|&nbsp; **Docs:** https://bobclawblaw.github.io/bitcoinmachinecode/ &nbsp;|&nbsp; **Desktop GUI:** [screenshots & guide](https://bobclawblaw.github.io/bitcoinmachinecode/gui.html) &nbsp;|&nbsp; **Continuous Fuzzing (`1.61T+`):** [live ledger](https://bobclawblaw.github.io/bitcoinmachinecode/fuzzing.html) &nbsp;|&nbsp; **Assessment:** [web edition](https://bobclawblaw.github.io/bitcoinmachinecode/assessment.html) &nbsp;|&nbsp; **Security:** [`SECURITY.md`](SECURITY.md)
+> **Release [`v0.5.0`](https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.5.0)** (Core `v32.1` parity, Linux `seccomp-bpf` sandbox, `UNDO_TAG_V3` -59.5%, `BMCWENC3` Argon2id AEAD, SLSA + SBOM, Linux/macOS/Windows + Native GUI) &nbsp;|&nbsp; **Docs:** https://bobclawblaw.github.io/bitcoinmachinecode/ &nbsp;|&nbsp; **Desktop GUI:** [screenshots & guide](https://bobclawblaw.github.io/bitcoinmachinecode/gui.html) &nbsp;|&nbsp; **Continuous Fuzzing (`1.61T+`):** [live ledger](https://bobclawblaw.github.io/bitcoinmachinecode/fuzzing.html) &nbsp;|&nbsp; **Assessment:** [web edition](https://bobclawblaw.github.io/bitcoinmachinecode/assessment.html) &nbsp;|&nbsp; **Security:** [`SECURITY.md`](SECURITY.md)
 
 Bitcoin Machine Code (`bmc`) is an independent, from-scratch validating Bitcoin node written in hand-authored assembly (x86-64 NASM + Apple Silicon AArch64) with a shared C orchestration layer and a native Rust desktop GUI (`bmc-gui`, `egui`/`eframe`, zero Electron/WebView).
 
@@ -39,13 +39,13 @@ Measured head-to-head on identical hardware (Ryzen 9 9950X3D, 16 cores, 123 GiB 
 ### Consensus & Verification
 - **Full Bitcoin rules:** Legacy, P2SH, SegWit v0 (BIP141/143/144), Taproot/Tapscript (BIP340/341/342), BIP30, CSV/CLTV/NULLDUMMY, `MAX_MONEY`, and `nBits`/BIP94 rules. Script flags are auto-generated directly from Bitcoin Core (`validation/gen_script_flags.py`).
 - **MuHash3072 UTXO parity:** Matches Bitcoin Core `v32.1` entry-for-entry (`gettxoutsetinfo muhash` at height `978,196`). A full `assumevalid=0` sync from genesis completed in 8h 0m with identical per-height MuHash digests.
-- **Optional `libbitcoinkernel` mode:** `--consensus-engine=bmc|dual|kernel` dynamically loads Bitcoin Core `v32.1`'s `libbitcoinkernel.so` via `dlopen()`, shadow-validating blocks in `dual` mode and halting on any verdict mismatch (`bmc.kernelhalt=1`).
-- **Continuous fuzzing & formal proofs:** 24/7 dual-ISA fuzzing (18 Linux x86-64 + 6 macOS ARM64 targets, live ledger at [fuzzing.html](https://bobclawblaw.github.io/bitcoinmachinecode/fuzzing.html)), plus Z3 constant-time assembly proofs (80/80), CBMC parser/wallet proofs (19/19), arithmetic proofs (142/142), and TLC2 crash-consistency checks (30/30).
+- **Optional `libbitcoinkernel` mode:** `--consensus-engine=bmc|dual|kernel` dynamically loads Bitcoin Core `v32.1`'s `libbitcoinkernel.so` via `dlopen()` (verified across **200,000 real mainnet blocks**, 0 divergences, halting immediately on any mismatch).
+- **Sandboxing, CFI & continuous fuzzing:** Linux `seccomp-bpf` + `RLIMIT_CORE=0` process sandboxing (`bmc.sandbox=1`), hardware CFI (`-fcf-protection=full` / `-mbranch-protection=standard`), 21-parser cursor audit, 189/189 x86-64 vs ARM64 symbol parity gate, 24/7 dual-ISA fuzzing (**1.61T+** executions, 0 crashes), and 4-suite formal proofs (Z3 CT, CBMC, arithmetic, TLC2).
 
 ### Storage, IBD & Zero-Delay Indexes
 - **Parallel headers-first IBD:** Probes 4 peers for headers, then runs 10 chunk workers (16-block chunks inside Core's 1,024-block window) with Core's 2s-to-64s stall clock. A single committer writes `blk*.dat` strictly in height order (zero holes).
 - **Custom LSM UTXO store:** Bounded anonymous-memory memtable (`dbcache`), forked async flushes, Bloom-filtered sorted runs, leveled compaction, fail-closed WAL reload, and optional `pread`/PSS-capped read modes.
-- **Compact v2 undo & pruning:** Packed `rev*.dat` uses Core-compressed v2 records by default in `v0.4.0` (`bmc.compactundo=1`, 17.83% measured mainnet savings; reads legacy v1 transparently) for arbitrary-depth reorgs and whole-file pruning (`prune=<MiB>`).
+- **Txid-free compact v3 undo & auto-bounded PSS:** Packed `rev*.dat` uses `UNDO_TAG_V3` by default in `v0.5.0` (`bmc.compactundo=2`, **-59.52%** measured across 13.5M real mainnet inputs -> `~109.7 GB` parity with Core's `110 GB`; transparently reads v1/v2/v3), plus auto-bounded IBD PSS (`bmc.lsmmaxmapmb=auto`).
 - **All 5 indexes built during IBD:** `txindex`, `txospenderindex`, `coinstatsindex`, `blockfilterindex`, and native `addrindex` build asynchronously as sorted runs via `posix_spawn()`. When IBD hits tip, every index is already ready.
 
 ### Mempool, P2P & Privacy Networks
@@ -58,7 +58,7 @@ Measured head-to-head on identical hardware (Ryzen 9 9950X3D, 16 cores, 123 GiB 
 - **162 Core JSON-RPC methods + REST:** Embedded multi-lane HTTP/1.1 keep-alive RPC server (`FAST` / `NOLOCK` / `EXCL`), `.cookie` / `rpcauth` / `rpcwhitelist`, per-method `help <cmd>`, and Core's 14 `/rest/*` routes (`rest=1`).
 - **Native Esplora facade:** Enable `bmc.esploraport=3002` with `txindex`, `txospenderindex`, and `addrindex` to point an unpatched `mempool.space` backend directly at `bmcbitcoind` without `electrs` ([`docs/MEMPOOL_SPACE.md`](docs/MEMPOOL_SPACE.md)).
 - **Zero-dependency ZMQ:** Native ZMTP 3.1 PUB server (no `libzmq`) publishing `hashblock`, `hashtx`, `rawblock`, `rawtx` (including block-connected txs for LND/CLN), and `sequence`, plus `blocknotify`/`startupnotify` hooks.
-- **HD Wallet, Descriptors, Miniscript & MuSig2:** BIP32/BIP39 multi-wallet with `BMCWENC2` RFC 8439 ChaCha20-Poly1305 AEAD encryption, full descriptors + iterative Miniscript, BIP327 MuSig2, PSBT v0/v2, and external HWI signers (`signer=`).
+- **HD Wallet, Descriptors, Miniscript & MuSig2:** BIP32/BIP39 multi-wallet with `BMCWENC3` RFC 9106 **Argon2id (64 MiB)** + RFC 8439 ChaCha20-Poly1305 AEAD encryption, `mlock`/`MADV_DONTDUMP` secret memory locking, BIP329 JSONL labels (`exportlabels`/`importlabels`), full descriptors + iterative Miniscript, BIP327 MuSig2, PSBT v0/v2, and external HWI signers (`signer=`).
 - **Chains:** `main`, `testnet4`, `signet` (public or custom `signetchallenge`), and `regtest`. Legacy `testnet3` is explicitly refused.
 
 ---
@@ -217,12 +217,13 @@ For Tor onion service creation, grant read access to Tor's control cookie (e.g. 
 | `zmqpub*` / `*notify` | none | Native ZMTP 3.1 publishers (`tcp://*` refused) and sanitized shell hooks |
 | `signer` / `walletdir` / `disablewallet` | none / chain dir / `0` | External HWI signer command, wallet path, or wallet disable |
 | `bmc.consensusengine` / `bmc.kernellib` / `bmc.kernelhalt` | `bmc` / auto / `1` | `bmc`, `dual` (shadow Core `libbitcoinkernel`), or `kernel` primary mode |
-| `bmc.compactundo` | `1` (default in `v0.4.0`) | Core-compressed v2 undo records (`17.83%` smaller; set `0` for legacy v1) |
+| `bmc.compactundo` | `2` (default in `v0.5.0`) | Txid-free Core-compressed v3 undo (`-59.52%` on real mainnet; `1` = v2, `0` = legacy v1) |
+| `bmc.sandbox` | `1` (default in `v0.5.0`) | OS process sandboxing (Linux `seccomp-bpf` + `RLIMIT_CORE=0`; `0` disables for debugging) |
 | `bmc.asyncflush` / `bmc.memtableanon` | `1` / `1` | Forked async UTXO flush and anonymous huge-page memtable |
-| `bmc.lsmreads` / `bmc.lsmmaxmapmb` / `bmc.dropappends` | `mmap` / `0` / `0` | Low-PSS `pread` cache mode, soft mmap PSS cap, and page-cache drop |
+| `bmc.lsmreads` / `bmc.lsmmaxmapmb` / `bmc.dropappends` | `mmap` / `auto` / `0` | Low-PSS `pread` cache mode, auto-bounded mmap PSS cap (25% RAM, `0` = unbounded), and page-cache drop |
 | `bmc.benchlog` / `bmc.indexrunblocks` | `0` / `20000` | Per-stage timing logs and index sorted-run block interval |
 
-Wire identity: user agent `/BitcoinMachineCode:0.4.0/`, protocol version `70016` (`asm/version.inc`).
+Wire identity: user agent `/BitcoinMachineCode:0.5.0/`, protocol version `70016` (`asm/version.inc`).
 
 ---
 

@@ -25,6 +25,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include "secure_zero.h"   /* WAL-3: a memset the optimiser may not delete */
+#include "../bmc_secmem.h"    /* v0.5.0: mlock + MADV_DONTDUMP for secret keys */
+#include "../bmc_argon2id.h"  /* v0.5.0: RFC 9106 Argon2id KDF for BMCWENC3 */
 
 typedef unsigned char u8;
 typedef unsigned int u32;
@@ -36,6 +38,7 @@ extern long aes256_cbc_decrypt(const u8 key[32], const u8 iv[16], const u8* in, 
 
 #define WC_MAGIC   "BMCWENC1"
 #define WC_MAGIC2  "BMCWENC2"      /* v0.3.0: RFC 8439 ChaCha20-Poly1305 AEAD */
+#define WC_MAGIC3  "BMCWENC3"      /* v0.5.0: RFC 9106 Argon2id + ChaCha20-Poly1305 AEAD */
 #define WC_SALT    8
 #define WC_SALT2   16
 #define WC_NONCE2  12
@@ -43,6 +46,11 @@ extern long aes256_cbc_decrypt(const u8 key[32], const u8 iv[16], const u8* in, 
 #define WC_ITERS   100000          /* v1 fixed count (stored, so it can grow) */
 #define WC_ITERS2  200000          /* v2 AEAD default KDF rounds */
 #define WC_ITERS_MAX 10000000u     /* WAL-16: refuse a container demanding more */
+#define WC_A2_MEM_KIB  65536u      /* v3 Argon2id default: 64 MiB memory-hard */
+#define WC_A2_TIME     3u          /* v3 Argon2id default: 3 passes */
+#define WC_A2_LANES    1u          /* v3 Argon2id default: 1 lane */
+#define WC_A2_MEM_MAX  524288u     /* DoS guard: refuse > 512 MiB KDF header */
+#define WC_A2_TIME_MAX 64u         /* DoS guard: refuse > 64 passes */
 #define WC_MKLEN   32
 
 /* ---- v0.3.0: self-contained RFC 8439 ChaCha20-Poly1305 AEAD for BMCWENC2 ----
@@ -397,8 +405,75 @@ long wcrypt_seal_aead(const char* pass, long passlen, const u8* seed, long seedl
     return p - out;
 }
 
+/* ---- BMCWENC3 (v0.5.0 Argon2id + AEAD) container layout --------------------
+ *   "BMCWENC3" (8) | salt[16] | u32 mem_kib | u32 time_cost | u32 lanes
+ *   | mk_nonce[12] | wrapped_mk[32] | mk_tag[16] | seed_nonce[12]
+ *   | u32 seed_ct_len | seed_ct[sl] | seed_tag[16] | sha256(all preceding)[32]
+ */
+#define WC3_HDR_MK_AAD  (8 + WC_SALT2 + 12 + WC_NONCE2)              /* 48 */
+#define WC3_MIN_LEN     (WC3_HDR_MK_AAD + WC_MKLEN + WC_TAG2 + WC_NONCE2 + 4 + WC_TAG2 + 32) /* 160 */
+
+long wcrypt_seal_argon2id_params(const char* pass, long passlen, const u8* seed, long seedlen,
+                                 u32 mem_kib, u32 t_cost, u32 lanes,
+                                 u8* out, long cap){
+    if (!pass || !seed || seedlen < 0 || seedlen > 4096 || !out) return -1;
+    if (mem_kib < 8u * lanes || mem_kib > WC_A2_MEM_MAX || t_cost < 1u || t_cost > WC_A2_TIME_MAX || lanes < 1u || lanes > 16u)
+        return -1;
+    long need = WC3_MIN_LEN + seedlen;
+    if (cap < need) return -1;
+    u8 salt[WC_SALT2], mk[WC_MKLEN] = {0}, mk_nonce[WC_NONCE2], seed_nonce[WC_NONCE2], kek[32] = {0};
+    bmc_secmem_lock(mk, sizeof mk);
+    bmc_secmem_lock(kek, sizeof kek);
+    if (!wc_rand(salt, WC_SALT2) || !wc_rand(mk, WC_MKLEN) ||
+        !wc_rand(mk_nonce, WC_NONCE2) || !wc_rand(seed_nonce, WC_NONCE2)){
+        bmc_secmem_unlock_zero(mk, sizeof mk);
+        bmc_secmem_unlock_zero(kek, sizeof kek);
+        return -1;
+    }
+    if (bmc_argon2id(pass, passlen > 0 ? (size_t)passlen : 0u, salt, WC_SALT2,
+                     t_cost, mem_kib, lanes, kek, sizeof kek) != 0){
+        bmc_secmem_unlock_zero(mk, sizeof mk);
+        bmc_secmem_unlock_zero(kek, sizeof kek);
+        return -1;
+    }
+
+    u8* p = out;
+    memcpy(p, WC_MAGIC3, 8); p += 8;
+    memcpy(p, salt, WC_SALT2); p += WC_SALT2;
+    wc_wr32(p, mem_kib); p += 4;
+    wc_wr32(p, t_cost);  p += 4;
+    wc_wr32(p, lanes);   p += 4;
+    memcpy(p, mk_nonce, WC_NONCE2); p += WC_NONCE2;
+    u8* wmk = p; p += WC_MKLEN;
+    u8* mkt = p; p += WC_TAG2;
+    wc_aead_enc(wmk, mkt, mk, WC_MKLEN, out, WC3_HDR_MK_AAD, kek, mk_nonce);
+    bmc_secmem_unlock_zero(kek, sizeof kek);
+
+    memcpy(p, seed_nonce, WC_NONCE2); p += WC_NONCE2;
+    u32 sl32 = (u32)seedlen; memcpy(p, &sl32, 4); p += 4;
+    u8* sct = p; p += seedlen;
+    u8* stg = p; p += WC_TAG2;
+    u8 saad[8 + WC_NONCE2 + 4];
+    memcpy(saad, WC_MAGIC3, 8); memcpy(saad + 8, seed_nonce, WC_NONCE2); memcpy(saad + 20, &sl32, 4);
+    wc_aead_enc(sct, stg, seed, (unsigned long)seedlen, saad, sizeof saad, mk, seed_nonce);
+    bmc_secmem_unlock_zero(mk, sizeof mk);
+
+    sha256_full(p, out, (unsigned long)(p - out)); p += 32;
+    return p - out;
+}
+
+long wcrypt_seal_argon2id(const char* pass, long passlen, const u8* seed, long seedlen,
+                          u8* out, long cap){
+    return wcrypt_seal_argon2id_params(pass, passlen, seed, seedlen,
+                                       WC_A2_MEM_KIB, WC_A2_TIME, WC_A2_LANES, out, cap);
+}
+
 int wcrypt_format_version(const u8* blob, long len){
     if (!blob || len < 8) return 0;
+    if (memcmp(blob, WC_MAGIC3, 8) == 0 && len >= WC3_MIN_LEN){
+        u8 want[32]; sha256_full(want, blob, (unsigned long)(len - 32));
+        return memcmp(want, blob + len - 32, 32) == 0 ? 3 : 0;
+    }
     if (memcmp(blob, WC_MAGIC2, 8) == 0 && len >= WC2_MIN_LEN){
         u8 want[32]; sha256_full(want, blob, (unsigned long)(len - 32));
         return memcmp(want, blob + len - 32, 32) == 0 ? 2 : 0;
@@ -477,6 +552,42 @@ static int wc_parse(const u8* blob, long len, wc_container_t* c){
 long wcrypt_open(const char* pass, long passlen, const u8* blob, long len,
                  u8* seed_out, long cap){
     int ver = wcrypt_format_version(blob, len);
+    if (ver == 3){
+        const u8* salt = blob + 8;
+        u32 mem_kib = wc_rd32(blob + 24);
+        u32 t_cost  = wc_rd32(blob + 28);
+        u32 lanes   = wc_rd32(blob + 32);
+        if (lanes < 1u || lanes > 16u || mem_kib < 8u * lanes || mem_kib > WC_A2_MEM_MAX || t_cost < 1u || t_cost > WC_A2_TIME_MAX)
+            return -1;
+        const u8* mk_nonce = blob + 36;
+        const u8* wmk = blob + WC3_HDR_MK_AAD;
+        const u8* mkt = wmk + WC_MKLEN;
+        const u8* seed_nonce = mkt + WC_TAG2;
+        u32 sl = 0; memcpy(&sl, seed_nonce + WC_NONCE2, 4);
+        if ((long)sl + WC3_MIN_LEN != len || (long)sl > cap) return -1;
+        const u8* sct = seed_nonce + WC_NONCE2 + 4;
+        const u8* stg = sct + sl;
+
+        u8 kek[32] = {0}, mk[WC_MKLEN] = {0};
+        bmc_secmem_lock(kek, sizeof kek);
+        bmc_secmem_lock(mk, sizeof mk);
+        if (bmc_argon2id(pass, passlen > 0 ? (size_t)passlen : 0u, salt, WC_SALT2,
+                         t_cost, mem_kib, lanes, kek, sizeof kek) != 0){
+            bmc_secmem_unlock_zero(kek, sizeof kek);
+            bmc_secmem_unlock_zero(mk, sizeof mk);
+            return -1;
+        }
+        int ok1 = wc_aead_dec(mk, wmk, WC_MKLEN, mkt, blob, WC3_HDR_MK_AAD, kek, mk_nonce);
+        bmc_secmem_unlock_zero(kek, sizeof kek);
+        if (!ok1){ bmc_secmem_unlock_zero(mk, sizeof mk); return 0; }
+
+        u8 saad[8 + WC_NONCE2 + 4];
+        memcpy(saad, WC_MAGIC3, 8); memcpy(saad + 8, seed_nonce, WC_NONCE2); memcpy(saad + 20, &sl, 4);
+        int ok2 = wc_aead_dec(seed_out, sct, sl, stg, saad, sizeof saad, mk, seed_nonce);
+        bmc_secmem_unlock_zero(mk, sizeof mk);
+        if (!ok2){ secure_zero(seed_out, sl); return 0; }
+        return (long)sl;
+    }
     if (ver == 2){
         const u8* salt = blob + 8;
         u32 iters = 0; memcpy(&iters, blob + 8 + WC_SALT2, 4);
@@ -490,7 +601,7 @@ long wcrypt_open(const char* pass, long passlen, const u8* blob, long len,
         const u8* sct = seed_nonce + WC_NONCE2 + 4;
         const u8* stg = sct + sl;
 
-        u8 kek[32], mk[WC_MKLEN];
+        u8 kek[32] = {0}, mk[WC_MKLEN] = {0};
         wc_derive_v2(pass, passlen, salt, iters, kek);
         int ok1 = wc_aead_dec(mk, wmk, WC_MKLEN, mkt, blob, WC2_HDR_MK_AAD, kek, mk_nonce);
         secure_zero(kek, sizeof kek);
@@ -560,7 +671,7 @@ long wcrypt_rewrap(const char* oldp, long oldlen, const char* newp, long newlen,
         long seed_part_len = (len - 32) - (long)(seed_part - blob);
         if (seed_part_len < WC_NONCE2 + 4 + WC_TAG2) return -1;
 
-        u8 kek[32], mk[WC_MKLEN];
+        u8 kek[32] = {0}, mk[WC_MKLEN] = {0};
         wc_derive_v2(oldp, oldlen, salt, iters, kek);
         int ok = wc_aead_dec(mk, wmk, WC_MKLEN, mkt, blob, WC2_HDR_MK_AAD, kek, mk_nonce);
         secure_zero(kek, sizeof kek);
@@ -627,11 +738,25 @@ long wcrypt_rewrap_aead(const char* oldp, long oldlen, const char* newp, long ne
                         const u8* blob, long len, u8* out, long cap){
     int ver = wcrypt_format_version(blob, len);
     if (ver == 2) return wcrypt_rewrap(oldp, oldlen, newp, newlen, blob, len, out, cap);
-    if (ver != 1) return -1;
+    if (ver != 1 && ver != 3) return -1;
     u8 seed[4096];
     long sl = wcrypt_open(oldp, oldlen, blob, len, seed, sizeof seed);
     if (sl <= 0){ secure_zero(seed, sizeof seed); return sl; }
     long r = wcrypt_seal_aead(newp, newlen, seed, sl, out, cap);
     secure_zero(seed, sizeof seed);
+    return r;
+}
+
+/* Re-wrap OR upgrade any v1/v2/v3 container into a fresh BMCWENC3 Argon2id+AEAD container. */
+long wcrypt_rewrap_argon2id(const char* oldp, long oldlen, const char* newp, long newlen,
+                            const u8* blob, long len, u8* out, long cap){
+    int ver = wcrypt_format_version(blob, len);
+    if (ver != 1 && ver != 2 && ver != 3) return -1;
+    u8 seed[4096] = {0};
+    bmc_secmem_lock(seed, sizeof seed);
+    long sl = wcrypt_open(oldp, oldlen, blob, len, seed, sizeof seed);
+    if (sl <= 0){ bmc_secmem_unlock_zero(seed, sizeof seed); return sl; }
+    long r = wcrypt_seal_argon2id(newp, newlen, seed, sl, out, cap);
+    bmc_secmem_unlock_zero(seed, sizeof seed);
     return r;
 }

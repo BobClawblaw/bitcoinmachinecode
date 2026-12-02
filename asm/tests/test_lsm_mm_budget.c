@@ -119,6 +119,9 @@ int main(void){
     long r4 = lsm_run_lookup_mm(NULL, 3, 30, txid, 2, &val, &ht, &cb, &spk, &slen);
     CK("run 3 mmap lookup found", r4 == 1 && val == 100002ULL);
     CK("madvise(MADV_DONTNEED) fired under 1 MiB budget", lsm_mm_advise_drops() > drops0);
+    { extern unsigned long lsm_mm_default_max_mapped_mb(void);
+      unsigned long def_mb = lsm_mm_default_max_mapped_mb();
+      CK("auto-tuned default max_mapped_mb in [2048, 16384]", def_mb >= 2048UL && def_mb <= 16384UL); }
 
     /* Cleanup */
     lsm_mm_invalidate_all();

@@ -34,6 +34,18 @@ ENFORCED_PARSERS = [
     "asm/bitcoin_txval_modern.c",
     "asm/rpc_chain.c",
     "asm/rpc_commands.c",
+    "asm/rpc_server.c",
+    "asm/rpc_esplora.c",
+    "asm/rest.c",
+    "asm/rpc_json.c",
+    "asm/daemon/torcontrol.c",
+    "asm/daemon/i2psam.c",
+    "asm/daemon/socks5.c",
+    "asm/daemon/mempool_persist.c",
+    "asm/daemon/wallet_crypter.c",
+    "asm/daemon/addr_ingest.c",
+    "asm/daemon/undo_log.c",
+    "asm/daemon/undo_store.h",
 ]
 
 # Parsers required to directly #include bmc_cursor.h (no hand-rolled varint copies).

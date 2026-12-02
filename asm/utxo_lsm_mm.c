@@ -91,6 +91,9 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <pthread.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 
 typedef uint8_t  u8;
 typedef uint32_t u32;
@@ -222,6 +225,25 @@ unsigned long long lsm_mm_pread_cache_hits(void){ return g_stat_pcache_hit; }
 void lsm_mm_set_max_mapped_mb(unsigned long mb){ g_max_mapped_mb = mb; }
 unsigned long lsm_mm_max_mapped_mb(void){ return g_max_mapped_mb; }
 unsigned long long lsm_mm_advise_drops(void){ return g_stat_advise_drop; }
+
+/* Auto-tuned soft PSS cap (v0.5.0): 25% of host physical RAM, clamped to
+ * [2048, 16384] MiB so IBD stays fast while preventing 50+ GB unbounded PSS. */
+unsigned long lsm_mm_default_max_mapped_mb(void){
+    unsigned long long bytes = 0;
+#ifdef __APPLE__
+    size_t sz = sizeof bytes;
+    if (sysctlbyname("hw.memsize", &bytes, &sz, NULL, 0) != 0) bytes = 0;
+#elif defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
+    long pages = sysconf(_SC_PHYS_PAGES);
+    long psize = sysconf(_SC_PAGESIZE);
+    if (pages > 0 && psize > 0) bytes = (unsigned long long)pages * (unsigned long long)psize;
+#endif
+    if (bytes == 0) return 8192UL;
+    unsigned long mb = (unsigned long)(bytes / (4ULL * 1024ULL * 1024ULL));
+    if (mb < 2048UL) mb = 2048UL;
+    if (mb > 16384UL) mb = 16384UL;
+    return mb;
+}
 
 static void slot_release(lsm_run_t *s);
 

@@ -44,9 +44,9 @@ typedef unsigned long long u64;
 static int  g_undo_fd = -1;          /* the current rev file, O_APPEND */
 static long g_undo_fd_height = -1;   /* the height whose run is being written */
 static unsigned g_undo_file = 0;     /* its file number */
-static int  g_undo_compact = 0;      /* v0.3.0: compact v2 format (varint + Core CompressScript) */
+static int  g_undo_compact = 0;      /* 0=v1, 1=v2 self-contained, 2=v3 txid-free (v0.5.0) */
 static int  g_undo_cur_compact = 0;  /* format of the currently open height's run */
-void undo_set_compact(int on){ g_undo_compact = on ? 1 : 0; }
+void undo_set_compact(int mode){ g_undo_compact = (mode >= 2) ? 2 : (mode > 0 ? 1 : 0); }
 int  undo_is_compact(void){ return g_undo_compact; }
 /* ST2-4: the rev files written since the last undo_sync (lo > hi: none) */
 static unsigned g_undo_dirty_lo = 1, g_undo_dirty_hi = 0;
@@ -83,7 +83,9 @@ static int undo_fd_for(long height){
         if (sz >= UNDO_REV_MAX){ file++; if (us_set_cur_file(ifd, file) != 0){ close(ifd); return -1; } sz = 0; }
         off = sz;
         is_comp = g_undo_compact;
-        if (us_slot_put_tag(ifd, height, file, off, is_comp ? UNDO_TAG_V2 : UNDO_TAG) != 0){ close(ifd); return -1; }
+        if (is_comp == 2 && !us_has_block_at(height)) is_comp = 1; /* fallback to self-contained v2 if no blk store */
+        unsigned utag = (is_comp == 2) ? UNDO_TAG_V3 : (is_comp == 1 ? UNDO_TAG_V2 : UNDO_TAG);
+        if (us_slot_put_tag(ifd, height, file, off, utag) != 0){ close(ifd); return -1; }
     }
     close(ifd);
     char name[32]; us_rev_name(name, file);
@@ -250,7 +252,17 @@ long undo_append_record(long height, const u8 txid[32], u32 index, u64 value,
     int fd = undo_fd_for(height);
     if (fd < 0) return -1;
 
-    if (g_undo_cur_compact){
+    if (g_undo_cur_compact == 2){
+        u8 buf[32 + UNDO_MAX_SCRIPT];
+        size_t o = 0;
+        buf[o++] = 0x01;
+        o += us_put_uvarint(buf + o, us_compress_amount((unsigned long long)value));
+        o += us_put_uvarint(buf + o, (((unsigned long long)utxo_height) << 1) | (is_coinbase ? 1ULL : 0ULL));
+        o += us_compress_script(script, slen, buf + o);
+        if (write(fd, buf, o) != (ssize_t)o){ undo_close_current(); return -1; }
+        return 1;
+    }
+    if (g_undo_cur_compact == 1){
         u8 buf[64 + 16 + UNDO_MAX_SCRIPT];
         size_t o = 0;
         buf[o++] = 0x01;

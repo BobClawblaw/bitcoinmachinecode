@@ -10,7 +10,7 @@ OUT=../port/osx/daemon_out
 mkdir -p "$OUT"
 # -Wall -Werror (2026-11-05): the same bar as the x86 Makefile; a warning
 # fails the build instead of scrolling past in compile_errors.log
-CC="cc -O2 -Wall -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 -arch arm64 -I. -Idaemon -Itests -I../port/osx/compat -D_DARWIN_C_SOURCE -Dst_mtim=st_mtimespec -Dst_atim=st_atimespec -Dst_ctim=st_ctimespec"
+CC="cc -O2 -Wall -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 -mbranch-protection=standard -arch arm64 -I. -Idaemon -Itests -I../port/osx/compat -D_DARWIN_C_SOURCE -Dst_mtim=st_mtimespec -Dst_atim=st_atimespec -Dst_ctim=st_ctimespec"
 LINK_EXTRA=""
 if [ "${BMC_REPRO:-0}" = "1" ]; then
   PMAP="${BMC_PREFIX_MAP:-$(cd .. && pwd)}"
@@ -57,7 +57,7 @@ CSRC=(
   crypto_bip324.c crypto_bip324_fs.c crypto_chacha20.c crypto_poly1305.c crypto_ellswift_ecdh.c
   crypto_ellswift.c crypto_ellswift_enc.c crypto_fe_sqrt.c daemon/stale_tip.c daemon/peer_timeout.c daemon/sd_watchdog.c
   daemon/txann.c daemon/inbound_evict.c daemon/anchors.c daemon/archive_seed.c daemon/ibd_pipeline.c
-  daemon/hdr_lowwork.c daemon/invalid_set.c daemon/cmpct_recv.c daemon/banlist.c daemon/kernel_shadow.c
+  daemon/hdr_lowwork.c daemon/invalid_set.c daemon/cmpct_recv.c daemon/banlist.c daemon/kernel_shadow.c daemon/bmc_sandbox.c
   daemon/addrbook.c daemon/addr_hist.c daemon/netaddr.c
   daemon/index_runs.c daemon/index_trail.c daemon/mempool_journal.c
   daemon/tx_handoff.c mempool_cluster.c

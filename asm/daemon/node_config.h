@@ -163,11 +163,13 @@ typedef struct {
     int  async_flush;            /* bmc.asyncflush (plan B3, 2026-10-06): the UTXO memtable flush runs in a forked writer off the applier; 0 = inline, as before */
     int  drop_appends;           /* bmc.dropappends (plan B16, 2026-10-11): the blk/rev append streams are dropped from the page cache behind the applier (sync_file_range + POSIX_FADV_DONTNEED), so the UTXO run pages the pread lookups read are not evicted by them; 0 = leave the page cache to the kernel */
     int  lsm_reads_pread;        /* bmc.lsmreads=pread (2026-10-11): the UTXO run lookups read records with pread() instead of through the mapping, so the run files stay page cache and leave the PSS; mmap (0) = the mapped fast path */
-    unsigned long lsm_max_map_mb;/* bmc.lsmmaxmapmb (v0.3.0): soft PSS cap (MB) for mmap'd LSM run records; cold runs get madvise(MADV_DONTNEED) when total exceeds budget (0 = unbounded) */
-    int  compact_undo;           /* bmc.compactundo (v0.3.0, default 1 in v0.4.0): 1 = write Core-compressed v2 undo records (UNDO_TAG_V2, ~18% real-mainnet savings); 0 = legacy v1 */
+    unsigned long lsm_max_map_mb;/* bmc.lsmmaxmapmb (v0.5.0): soft PSS cap (MB) for mmap'd LSM run records; 0 = unbounded */
+    int  lsm_max_map_auto;       /* v0.5.0: 1 = auto-tune cap to 25% host RAM [2..16 GiB] unless bmc.lsmmaxmapmb explicitly set */
+    int  compact_undo;           /* bmc.compactundo (v0.5.0, default 2): 2 = txid-free v3 undo (UNDO_TAG_V3), 1 = self-contained v2 (UNDO_TAG_V2), 0 = legacy v1 */
     int  consensus_engine;       /* bmc.consensusengine / --consensus-engine (v0.3.0): 0=bmc (default), 1=dual (shadow libbitcoinkernel), 2=kernel (libbitcoinkernel primary) */
     char kernel_lib[512];        /* bmc.kernellib (v0.3.0): explicit path to libbitcoinkernel.so/.dylib (empty = system search path) */
     int  kernel_halt;            /* bmc.kernelhalt (v0.3.0): in dual mode, 1 = halt catch-up on any 1-bit verdict divergence (default 1) */
+    int  sandbox;                /* bmc.sandbox (v0.5.0): 1 = apply OS process sandbox (seccomp-bpf + RLIMIT_CORE=0) on daemon/workers (default 1; 0 = disable for debugging) */
     int  memtable_anon;          /* bmc.memtableanon (plan B11, 2026-10-07): the live memtable's table and blob in anonymous huge-page memory, the files kept at their sizes with the table's header page shared; 0 = MAP_SHARED file mappings, as before */
     int  esplora_port;            /* bmc.esploraport: the Esplora facade listener (0 = off) */
     char esplora_bind[64];        /* bmc.esplorabind: its address (default 127.0.0.1) */

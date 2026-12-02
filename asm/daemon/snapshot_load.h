@@ -90,10 +90,53 @@ static inline uint64_t sl_decompress_amount(uint64_t x){
     return n;
 }
 
-/* Stream and validate a Core H2TXOUT v2 snapshot file.
- * If expected_magic != 0, rejects snapshots built for another network.
+/* Decompress Core compressor.cpp CScript into raw scriptPubKey bytes.
+ * Handles P2PKH (0), P2SH (1), compressed P2PK (2/3), uncompressed P2PK header (4/5),
+ * and raw scripts (nsize >= 6). Returns script length (>0), or 0 on error. */
+static inline size_t sl_decompress_script(uint64_t nsize, const unsigned char* payload, size_t plen,
+                                          unsigned char* out, size_t outcap){
+    if (nsize == 0){ /* P2PKH */
+        if (plen != 20 || outcap < 25) return 0;
+        out[0] = 0x76; out[1] = 0xa9; out[2] = 0x14;
+        memcpy(out + 3, payload, 20);
+        out[23] = 0x88; out[24] = 0xac;
+        return 25;
+    }
+    if (nsize == 1){ /* P2SH */
+        if (plen != 20 || outcap < 23) return 0;
+        out[0] = 0xa9; out[1] = 0x14;
+        memcpy(out + 2, payload, 20);
+        out[22] = 0x87;
+        return 23;
+    }
+    if (nsize == 2 || nsize == 3){ /* compressed P2PK */
+        if (plen != 32 || outcap < 35) return 0;
+        out[0] = 0x21; out[1] = (unsigned char)nsize;
+        memcpy(out + 2, payload, 32);
+        out[34] = 0xac;
+        return 35;
+    }
+    if (nsize == 4 || nsize == 5){ /* uncompressed P2PK (raw 32-byte x-coord + parity) */
+        if (plen != 32 || outcap < 35) return 0;
+        out[0] = 0x21; out[1] = (unsigned char)(nsize - 2);
+        memcpy(out + 2, payload, 32);
+        out[34] = 0xac;
+        return 35;
+    }
+    if (plen > outcap) return 0;
+    if (plen) memcpy(out, payload, plen);
+    return plen;
+}
+
+typedef int (*sl_coin_cb)(void* ctx, const unsigned char txid[32], uint32_t vout,
+                          uint64_t amount_sat, uint32_t height, int is_coinbase,
+                          const unsigned char* spk, size_t spklen);
+
+/* Stream, validate, and optionally import every coin from a Core H2TXOUT v2 snapshot.
+ * If cb != NULL, invokes cb for every decompressed UTXO (returning 0 from cb aborts).
  * Returns 1 on valid snapshot, 0 on error (reason in out->err). */
-static inline int sl_verify_snapshot(const char* path, uint32_t expected_magic, sl_result_t* out){
+static inline int sl_import_snapshot(const char* path, uint32_t expected_magic,
+                                     sl_coin_cb cb, void* ctx, sl_result_t* out){
     memset(out, 0, sizeof *out);
     if (!path || !path[0]){ snprintf(out->err, sizeof out->err, "empty snapshot path"); return 0; }
     FILE* f = fopen(path, "rb");
@@ -124,7 +167,7 @@ static inline int sl_verify_snapshot(const char* path, uint32_t expected_magic, 
     for (int i = 0; i < 8; i++) declared |= ((uint64_t)hdr[43 + i]) << (8 * i);
     out->declared_coins = declared;
 
-    unsigned char skipbuf[10000];
+    unsigned char skipbuf[10000], spkbuf[10000];
     while (out->parsed_coins < declared){
         unsigned char txid[32];
         if (!sl_read_exact(f, txid, 32)){
@@ -169,6 +212,19 @@ static inline int sl_verify_snapshot(const char* path, uint32_t expected_magic, 
                          (unsigned long long)out->parsed_coins);
                 fclose(f); return 0;
             }
+            if (cb){
+                size_t spklen = sl_decompress_script(nsize, skipbuf, script_bytes, spkbuf, sizeof spkbuf);
+                if (spklen == 0 && script_bytes > 0){
+                    snprintf(out->err, sizeof out->err, "failed to decompress scriptPubKey at coin %llu",
+                             (unsigned long long)out->parsed_coins);
+                    fclose(f); return 0;
+                }
+                if (!cb(ctx, txid, (uint32_t)vout, amt, (uint32_t)(code >> 1), (int)(code & 1ULL), spkbuf, spklen)){
+                    snprintf(out->err, sizeof out->err, "snapshot import callback aborted at coin %llu",
+                             (unsigned long long)out->parsed_coins);
+                    fclose(f); return 0;
+                }
+            }
             out->parsed_coins++;
         }
     }
@@ -180,6 +236,10 @@ static inline int sl_verify_snapshot(const char* path, uint32_t expected_magic, 
         return 0;
     }
     return 1;
+}
+
+static inline int sl_verify_snapshot(const char* path, uint32_t expected_magic, sl_result_t* out){
+    return sl_import_snapshot(path, expected_magic, NULL, NULL, out);
 }
 
 #endif /* BMC_SNAPSHOT_LOAD_H */

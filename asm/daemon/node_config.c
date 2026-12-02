@@ -258,7 +258,7 @@ int nodecfg_known_key(const char* key){
         "maxconnections","dbcache","maxmempool","mempoolexpiry","minrelaytxfee",
         "bmc.mempooljournal","bmc.indexrunblocks","txospenderindex",
         "bmc.lsmmaxmapmb","bmc.compactundo","bmc.consensusengine","consensusengine",
-        "bmc.kernellib","bmc.kernelhalt",
+        "bmc.kernellib","bmc.kernelhalt","bmc.sandbox",
         "incrementalrelayfee","dustrelayfee","blockmintxfee","datacarrier",
         "datacarriersize","permitbaremultisig","acceptnonstdtxn","blocksonly",
         "whitelistrelay","whitelistforcerelay","listen","discover","dnsseed",
@@ -327,10 +327,12 @@ static void set_defaults(void){
     g_cfg.permitbaremultisig    = 1;
     g_cfg.v2transport           = 1;
     g_cfg.lsm_max_map_mb        = 0;
-    g_cfg.compact_undo          = 1;   /* v0.4.0: Core-compressed v2 undo default (transparently reads v1+v2) */
+    g_cfg.lsm_max_map_auto      = 1;   /* v0.5.0: auto-bound IBD PSS (25% RAM, 2-16 GiB) */
+    g_cfg.compact_undo          = 2;   /* v0.5.0: Core-style txid-free v3 undo default (transparently reads v1+v2+v3) */
     g_cfg.consensus_engine      = 0;
     g_cfg.kernel_lib[0]         = 0;
     g_cfg.kernel_halt           = 1;
+    g_cfg.sandbox               = 1;   /* v0.5.0: OS process sandboxing (seccomp-bpf + RLIMIT_CORE=0) */
     g_cfg.bytespersigop         = 20;    /* Core DEFAULT_BYTES_PER_SIGOP */
     g_cfg.disablewallet         = 0;
     g_cfg.reindex               = 0;
@@ -965,10 +967,11 @@ long node_config_load(const char* path){
             if(!strcmp(val,"pread"))     { g_cfg.lsm_reads_pread = 1; applied++; }
             else if(!strcmp(val,"mmap")) { g_cfg.lsm_reads_pread = 0; applied++; }
             else { fprintf(stderr,"[config] bmc.lsmreads=%s: expected mmap or pread -- ignoring\n", val); bad++; } }
-        else if(!strcmp(key,"bmc.lsmmaxmapmb")){ /* EXTENSION (v0.3.0): soft PSS cap (MB) for mmap'd LSM run records; 0 = unbounded */
-            t=clamp_int(IV,0,1048576,key,&bad); if(t>=0){ g_cfg.lsm_max_map_mb=(unsigned long)t; applied++; } }
-        else if(!strcmp(key,"bmc.compactundo")){ /* EXTENSION (v0.3.0): Core-compressed v2 undo records (UNDO_TAG_V2) */
-            g_cfg.compact_undo = IV?1:0; applied++; }
+        else if(!strcmp(key,"bmc.lsmmaxmapmb")){ /* EXTENSION (v0.5.0): soft PSS cap (MB) or "auto"; 0 = unbounded */
+            if(!strcmp(val,"auto")){ g_cfg.lsm_max_map_auto = 1; g_cfg.lsm_max_map_mb = 0; applied++; }
+            else { t=clamp_int(IV,0,1048576,key,&bad); if(t>=0){ g_cfg.lsm_max_map_auto = 0; g_cfg.lsm_max_map_mb=(unsigned long)t; applied++; } } }
+        else if(!strcmp(key,"bmc.compactundo")){ /* EXTENSION (v0.5.0): 2 = txid-free v3 (default), 1 = v2, 0 = legacy v1 */
+            t=clamp_int(IV,0,2,key,&bad); if(t>=0){ g_cfg.compact_undo = t; applied++; } }
         else if(!strcmp(key,"bmc.consensusengine") || !strcmp(key,"consensusengine")){ /* EXTENSION (v0.3.0): bmc|dual|kernel */
             if(!strcmp(val,"bmc"))         { g_cfg.consensus_engine = 0; applied++; }
             else if(!strcmp(val,"dual"))   { g_cfg.consensus_engine = 1; applied++; }
@@ -978,6 +981,8 @@ long node_config_load(const char* path){
             snprintf(g_cfg.kernel_lib, sizeof g_cfg.kernel_lib, "%s", val); applied++; }
         else if(!strcmp(key,"bmc.kernelhalt")){  /* EXTENSION (v0.3.0): halt on dual-mode divergence (default 1) */
             g_cfg.kernel_halt = IV?1:0; applied++; }
+        else if(!strcmp(key,"bmc.sandbox")){     /* EXTENSION (v0.5.0): OS process sandbox (default 1; 0 = disable) */
+            g_cfg.sandbox = IV?1:0; applied++; }
         else if(!strcmp(key,"bmc.dropappends")){   /* EXTENSION (2026-10-11, plan B16): drop the blk/rev append streams from the page cache behind the applier; 0 = leave them */
             g_cfg.drop_appends = IV?1:0; applied++; }
         else if(!strcmp(key,"bmc.esploraport")){   /* EXTENSION: the Esplora facade (rpc_esplora.c), 0 = off */

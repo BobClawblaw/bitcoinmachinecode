@@ -24,10 +24,10 @@
 
 typedef unsigned char u8;
 
-extern long wcrypt_seal_aead(const char* pass, long passlen, const u8* seed, long seedlen, u8* out, long cap);
+extern long wcrypt_seal_argon2id(const char* pass, long passlen, const u8* seed, long seedlen, u8* out, long cap);
 extern long wcrypt_open(const char* pass, long passlen, const u8* blob, long len, u8* seed_out, long cap);
-extern long wcrypt_rewrap_aead(const char* oldp, long oldlen, const char* newp, long newlen,
-                               const u8* blob, long len, u8* out, long cap);
+extern long wcrypt_rewrap_argon2id(const char* oldp, long oldlen, const char* newp, long newlen,
+                                   const u8* blob, long len, u8* out, long cap);
 extern int  wcrypt_is_encrypted(const u8* blob, long len);
 /* the wallet's BIP39 mnemonic -> 64-byte seed (bitcoin_bip39.asm via wallet) */
 extern long wallet_mnemonic_seed(u8 seed[64], const char* mn, const char* pass, long passlen);
@@ -139,7 +139,7 @@ int wenc_encrypt(const char* mn, const char* mn_pass, const char* wallet_pass, l
      * newline-joined pair) so unlock reconstructs the exact seed */
     static char payload[WENC_MNMAX*2];
     long pl = snprintf(payload, sizeof payload, "%s\n%s", mn, mn_pass ? mn_pass : "");
-    long n = wcrypt_seal_aead(wallet_pass, wplen, (const u8*)payload, pl, seal, sizeof seal);
+    long n = wcrypt_seal_argon2id(wallet_pass, wplen, (const u8*)payload, pl, seal, sizeof seal);
     /* kept only until the container has been verified below, then wiped */
     static char payload_check[WENC_MNMAX*2];
     memcpy(payload_check, payload, (size_t)(pl < (long)sizeof payload_check ? pl : (long)sizeof payload_check));
@@ -271,7 +271,7 @@ void wenc_lock(void){
 int wenc_change(const char* oldp, long ol, const char* newp, long nl){
     if (!g_encrypted) return -1;
     static u8 nb[8192];
-    long n = wcrypt_rewrap_aead(oldp, ol, newp, nl, g_blob, g_bloblen, nb, sizeof nb);
+    long n = wcrypt_rewrap_argon2id(oldp, ol, newp, nl, g_blob, g_bloblen, nb, sizeof nb);
     if (n <= 0) return 0;
     char p[600]; wenc_path(p, sizeof p);
     char tmp[640]; snprintf(tmp, sizeof tmp, "%s.tmp", p);

@@ -1,0 +1,11 @@
+homepage: "https://bobclawblaw.github.io/bitcoinmachinecode/"
+language: c
+primary_contact: "security@bitcoinmachinecode.org"
+main_repo: "https://github.com/BobClawblaw/bitcoinmachinecode.git"
+sanitizers:
+  - address
+  - undefined
+architectures:
+  - x86_64
+fuzzing_engines:
+  - libfuzzer
