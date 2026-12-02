@@ -2,7 +2,7 @@
 
 [![Bitcoin Machine Code](site/assets/social-card.png)](https://bobclawblaw.github.io/bitcoinmachinecode/)
 
-> **Release [`v0.4.0`](https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.4.0)** (Core `v32.1` parity, Linux x86-64, macOS ARM64, Windows x86-64 + Native GUI) &nbsp;|&nbsp; **Docs:** https://bobclawblaw.github.io/bitcoinmachinecode/ &nbsp;|&nbsp; **Desktop GUI:** [screenshots & guide](https://bobclawblaw.github.io/bitcoinmachinecode/gui.html) &nbsp;|&nbsp; **Continuous Fuzzing (`916.93B+`):** [live ledger](https://bobclawblaw.github.io/bitcoinmachinecode/fuzzing.html) &nbsp;|&nbsp; **Assessment:** [web edition](https://bobclawblaw.github.io/bitcoinmachinecode/assessment.html) &nbsp;|&nbsp; **Security:** [`SECURITY.md`](SECURITY.md)
+> **Release [`v0.4.0`](https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.4.0)** (Core `v32.1` parity, Linux x86-64, macOS ARM64, Windows x86-64 + Native GUI) &nbsp;|&nbsp; **Docs:** https://bobclawblaw.github.io/bitcoinmachinecode/ &nbsp;|&nbsp; **Desktop GUI:** [screenshots & guide](https://bobclawblaw.github.io/bitcoinmachinecode/gui.html) &nbsp;|&nbsp; **Continuous Fuzzing (`1.61T+`):** [live ledger](https://bobclawblaw.github.io/bitcoinmachinecode/fuzzing.html) &nbsp;|&nbsp; **Assessment:** [web edition](https://bobclawblaw.github.io/bitcoinmachinecode/assessment.html) &nbsp;|&nbsp; **Security:** [`SECURITY.md`](SECURITY.md)
 
 Bitcoin Machine Code (`bmc`) is an independent, from-scratch validating Bitcoin node written in hand-authored assembly (x86-64 NASM + Apple Silicon AArch64) with a shared C orchestration layer and a native Rust desktop GUI (`bmc-gui`, `egui`/`eframe`, zero Electron/WebView).
 
