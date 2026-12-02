@@ -46,6 +46,9 @@ ENFORCED_PARSERS = [
     "asm/daemon/addr_ingest.c",
     "asm/daemon/undo_log.c",
     "asm/daemon/undo_store.h",
+    "asm/rpc_cmd_psbt.h",
+    "asm/wallet_core.c",
+    "asm/rpc_wallet_ops.c",
 ]
 
 # Parsers required to directly #include bmc_cursor.h (no hand-rolled varint copies).

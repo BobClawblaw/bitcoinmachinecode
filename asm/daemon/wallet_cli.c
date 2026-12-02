@@ -14,6 +14,18 @@
 #include <stdint.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include "secure_zero.h"
+#include "../bmc_csprng.h"
+
+static int wcli_priv_valid(const unsigned char k[32]) {
+    static const unsigned char N_BE[32] = {
+        0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFE,
+        0xBA,0xAE,0xDC,0xE6,0xAF,0x48,0xA0,0x3B,0xBF,0xD2,0x5E,0x8C,0xD0,0x36,0x41,0x41
+    };
+    unsigned char nz = 0;
+    for (int i = 0; i < 32; i++) nz |= k[i];
+    return nz != 0 && memcmp(k, N_BE, 32) < 0;
+}
 
 /* core API from asm/wallet_core.c */
 extern void wallet_pubkey(unsigned char pub[33], const unsigned char priv_be[32]);
@@ -138,18 +150,26 @@ static void print_hex(const unsigned char* b, int n) {
 
 static int cmd_gen(void) {
     unsigned char priv[32];
-    FILE* f = fopen("/dev/urandom", "rb");
-    if (!f || fread(priv, 1, 32, f) != 32) {
-        if (f) fclose(f);
-        fprintf(stderr, "gen: cannot read /dev/urandom\n");
+    int ok = 0;
+    for (int tries = 0; tries < 64; tries++) {
+        if (!bmc_csprng_fill(priv, 32)) {
+            fprintf(stderr, "gen: OS CSPRNG failed\n");
+            secure_zero(priv, sizeof priv);
+            return 1;
+        }
+        if (wcli_priv_valid(priv)) { ok = 1; break; }
+    }
+    if (!ok) {
+        fprintf(stderr, "gen: failed to sample valid private key\n");
+        secure_zero(priv, sizeof priv);
         return 1;
     }
-    fclose(f);
     unsigned char pub[33]; wallet_pubkey(pub, priv);
     char addr[64]; wallet_address(addr, priv);
     printf("key:  "); print_hex(priv, 32); printf("\n");
     printf("pub:  "); print_hex(pub, 33); printf("\n");
     printf("addr: %s\n", addr);
+    secure_zero(priv, sizeof priv);
     return 0;
 }
 
@@ -209,11 +229,16 @@ static int cmd_sign(const char* txhex, const char* keyhex, const char* idxhex) {
     printf("z:    "); print_hex(z, 32); printf("\n");
 
     uint64_t r[4], s[4];
-    wallet_ecdsa_sign(r, s, z, priv);
+    if (wallet_ecdsa_sign(r, s, z, priv) != 1) {
+        fprintf(stderr, "sign: ecdsa signing failed\n");
+        secure_zero(priv, sizeof priv);
+        return 1;
+    }
 
     unsigned char signedtx[8192];
     long n = wallet_sign_tx(signedtx, (long)sizeof signedtx, tx, (unsigned long)txlen,
                             input_index, priv);
+    secure_zero(priv, sizeof priv);
     if (n < 0) { fprintf(stderr, "sign: failed to assemble signed tx\n"); return 1; }
     printf("signed-tx (%ld bytes):\n", n);
     print_hex(signedtx, (int)n);
@@ -689,19 +714,7 @@ static int passfile_read(const char* wallet_path, char* out, int cap) {
  * passphrase wherever it pointed. Now: O_NOFOLLOW (a symlink is refused),
  * created 0600, fchmod 0600 on the fd before the first byte (an existing
  * file), fsync, as wallet_store.c's store_write_atomic does (WAL-4). */
-static int passfile_write(const char* wallet_path, const char* sec) {
-    if (!sec || !sec[0]) return 1;
-    const char* pf = passfile_for(wallet_path);
-    int fd = open(pf, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd < 0) return 0;
-    int ok = fchmod(fd, 0600) == 0;
-    size_t n = strlen(sec), off = 0;
-    while (ok && off < n){ ssize_t w = write(fd, sec + off, n - off); if (w <= 0) ok = 0; else off += (size_t)w; }
-    if (ok) ok = write(fd, "\n", 1) == 1;
-    if (ok) ok = fsync(fd) == 0;
-    close(fd);
-    return ok;
-}
+/* v0.6.0: passfile_write removed -- never write plaintext .pass files next to wallets. */
 
 static int cmd_init(int argc, char** argv) {
     /* create a persistent wallet:
@@ -757,13 +770,14 @@ static int cmd_init(int argc, char** argv) {
      * in a .pass file (that is the point of typing it). Enter nothing to
      * create a plaintext wallet, as before. Non-interactive callers keep
      * the old behaviour exactly. */
-    char typed[256] = {0}, again[256] = {0}; int prompted = 0;
+    char typed[256] = {0}, again[256] = {0};
     if (!pass && isatty(0)) {
         if (secret_prompt("the new wallet (empty = plaintext)", typed, (int)sizeof typed)) {
             if (!secret_prompt("the new wallet, again", again, (int)sizeof again) || strcmp(typed, again)) {
+                secure_zero(typed, sizeof typed); secure_zero(again, sizeof again);
                 fprintf(stderr, "init: passphrases do not match -- nothing written\n"); return 1;
             }
-            pass = typed; prompted = 1;
+            pass = typed;
         }
     }
     char mn[256];
@@ -773,20 +787,18 @@ static int cmd_init(int argc, char** argv) {
     }
     if (wallet_store_create(path, mn, pass)) {
         fprintf(stderr, "init: cannot write %s\n", path);
+        secure_zero(mn, sizeof mn); secure_zero(typed, sizeof typed); secure_zero(again, sizeof again);
         return 1;
     }
-    /* persist the secret (dev convenience) in a separate 0600 .pass file */
-    if (pass && pass[0] && !prompted && !passfile_write(path, pass))
-        fprintf(stderr, "init: could not write %s.pass (a symlink there is refused) -- the wallet was\n"
-                        "      created; supply the passphrase with BMC_WALLET_PASS or at the prompt\n", path);
+    /* v0.6.0: never write plaintext <wallet>.pass next to the wallet file */
     char addr[64];
     seed_address(mn, pass, addr, (int)sizeof addr, NULL);
     printf("wallet:   %s\n", path);
     printf("mnemonic: %s\n", mn);
-    if (pass && prompted) printf("passphrase: (entered at the prompt; not stored anywhere -- remember it)\n");
-    else if (pass) printf("passphrase: %s\n", pass);
+    if (pass && pass[0]) printf("passphrase: (not stored on disk -- remember it or supply via walletpassfile=)\n");
     printf("m/44'/0'/0'/0/0: %s\n", addr);
     printf("(recoverable: wallet_cli load %s / getaddress <i> to re-derive)\n", path);
+    secure_zero(mn, sizeof mn); secure_zero(typed, sizeof typed); secure_zero(again, sizeof again);
     return 0;
 }
 
@@ -796,15 +808,16 @@ static int cmd_load(int argc, char** argv) {
     const char* path = (argc >= 3) ? argv[2] : default_wallet_path();
     const char* cli_pass = (argc >= 4) ? argv[3] : getenv("BMC_WALLET_PASS");
     char mn[768], pass[256];
-    /* pre-fill the secret as INPUT to load (v2 decrypt), from CLI arg, env,
-     * or the local dev <wallet>.pass file. */
     if (cli_pass && cli_pass[0]) snprintf(pass, sizeof pass, "%s", cli_pass);
     else if (!passfile_read(path, pass, (int)sizeof pass)) pass[0] = 0;
-    if (load_with_prompt("load", path, mn, (int)sizeof mn, pass, (int)sizeof pass)) return 1;
+    if (load_with_prompt("load", path, mn, (int)sizeof mn, pass, (int)sizeof pass)) {
+        secure_zero(mn, sizeof mn); secure_zero(pass, sizeof pass); return 1;
+    }
     unsigned char seed[64];
     char addr[64];
     if (!seed_address(mn, pass, addr, (int)sizeof addr, seed)) {
         fprintf(stderr, "load: stored mnemonic invalid\n");
+        secure_zero(mn, sizeof mn); secure_zero(pass, sizeof pass); secure_zero(seed, sizeof seed);
         return 1;
     }
     printf("wallet:  %s\n", path);
@@ -812,6 +825,7 @@ static int cmd_load(int argc, char** argv) {
     if (pass[0]) printf("passphrase: (secret, not in file)\n");
     printf("seed:   "); print_hex(seed, 64); printf("\n");
     printf("m/44'/0'/0'/0/0: %s\n", addr);
+    secure_zero(mn, sizeof mn); secure_zero(pass, sizeof pass); secure_zero(seed, sizeof seed);
     return 0;
 }
 
@@ -828,20 +842,30 @@ static int cmd_getaddress(int argc, char** argv) {
         if (sec && sec[0]) snprintf(pass, sizeof pass, "%s", sec);
         else if (!passfile_read(path, pass, (int)sizeof pass)) pass[0] = 0;
     }
-    if (load_with_prompt("getaddress", path, mn, (int)sizeof mn, pass, (int)sizeof pass)) return 1;
+    if (load_with_prompt("getaddress", path, mn, (int)sizeof mn, pass, (int)sizeof pass)) {
+        secure_zero(mn, sizeof mn); secure_zero(pass, sizeof pass); return 1;
+    }
     unsigned char seed[64];
     long pl = pass[0] ? (long)strlen(pass) : 0;
-    wallet_mnemonic_seed(seed, mn, pass[0] ? pass : NULL, pl);
+    int sok = wallet_mnemonic_seed(seed, mn, pass[0] ? pass : NULL, pl);
+    secure_zero(mn, sizeof mn); secure_zero(pass, sizeof pass);
+    if (sok <= 0) {
+        secure_zero(seed, sizeof seed);
+        fprintf(stderr, "getaddress: BIP39 seed derivation failed\n");
+        return 1;
+    }
     char addr[96];
     long n = wallet_derive_p2wpkh_address(addr, 96, seed, idx);
     if (n <= 0) n = wallet_seed_bip44_address(addr, seed), idx = 0;
+    secure_zero(seed, sizeof seed);
     printf("%s\n", addr);
     return 0;
 }
 
 static int cmd_getprivkey(int argc, char** argv) {
-    /* derive the PRIVATE KEY (hex) for address index i of the persistent wallet,
-     * for use with send/sendtoaddress/sign:   wallet_cli getprivkey [index] [path] */
+    /* derive the PRIVATE KEY (hex) for address index i of the persistent wallet
+     * matching getaddress's BIP84 path m/84'/0'/0'/0/idx:
+     *   wallet_cli getprivkey [index] [path] */
     unsigned idx = 0;
     const char* path = default_wallet_path();
     if (argc >= 3) idx = (unsigned)strtoul(argv[2], NULL, 10);
@@ -852,18 +876,30 @@ static int cmd_getprivkey(int argc, char** argv) {
         if (sec && sec[0]) snprintf(pass, sizeof pass, "%s", sec);
         else if (!passfile_read(path, pass, (int)sizeof pass)) pass[0] = 0;
     }
-    if (load_with_prompt("getprivkey", path, mn, (int)sizeof mn, pass, (int)sizeof pass)) return 1;
+    if (load_with_prompt("getprivkey", path, mn, (int)sizeof mn, pass, (int)sizeof pass)) {
+        secure_zero(mn, sizeof mn); secure_zero(pass, sizeof pass); return 1;
+    }
     unsigned char seed[64];
     long pl = pass[0] ? (long)strlen(pass) : 0;
-    wallet_mnemonic_seed(seed, mn, pass[0] ? pass : NULL, pl);
-    /* BIP44 account 0, external, index idx: m/44'/0'/0'/0/idx */
+    int sok = wallet_mnemonic_seed(seed, mn, pass[0] ? pass : NULL, pl);
+    secure_zero(mn, sizeof mn); secure_zero(pass, sizeof pass);
+    if (sok <= 0) {
+        secure_zero(seed, sizeof seed);
+        fprintf(stderr, "getprivkey: BIP39 seed derivation failed\n");
+        return 1;
+    }
+    /* v0.6.0: match cmd_getaddress BIP84 m/84'/0'/0'/0/idx */
     unsigned char k[32], c[32];
-    unsigned indexes[5] = { 44 | 0x80000000u, 0x80000000u, 0x80000000u, 0, idx };
-    if (bip32_derive_path(k, c, seed, 64, indexes, 5) != 1) {
+    unsigned indexes[5] = { 84u | 0x80000000u, 0x80000000u, 0x80000000u, 0, idx };
+    int dok = bip32_derive_path(k, c, seed, 64, indexes, 5);
+    secure_zero(seed, sizeof seed);
+    if (dok != 1) {
+        secure_zero(k, sizeof k); secure_zero(c, sizeof c);
         fprintf(stderr, "getprivkey: derivation failed\n");
         return 1;
     }
     print_hex(k, 32); printf("\n");
+    secure_zero(k, sizeof k); secure_zero(c, sizeof c);
     return 0;
 }
 
@@ -883,7 +919,11 @@ static int cmd_seed(int argc, char** argv) {
     const char* pass = (argc >= 4) ? argv[3] : NULL;
     long passlen = pass ? (long)strlen(pass) : 0;
     unsigned char seed[64];
-    wallet_mnemonic_seed(seed, mn, pass, passlen);
+    if (wallet_mnemonic_seed(seed, mn, pass, passlen) <= 0) {
+        secure_zero(seed, sizeof seed);
+        fprintf(stderr, "seed: BIP39 seed derivation failed (passphrase too long?)\n");
+        return 1;
+    }
     char xprv[128], addr[64];
     wallet_seed_master_xprv(xprv, seed);
     wallet_seed_bip44_address(addr, seed);
@@ -892,6 +932,7 @@ static int cmd_seed(int argc, char** argv) {
     printf("seed:     "); print_hex(seed, 64); printf("\n");
     printf("xprv:     %s\n", xprv);
     printf("m/44'/0'/0'/0/0: %s\n", addr);
+    secure_zero(seed, sizeof seed); secure_zero(xprv, sizeof xprv);
     return 0;
 }
 

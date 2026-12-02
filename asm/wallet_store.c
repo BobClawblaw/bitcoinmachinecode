@@ -63,6 +63,7 @@
 #include <stdint.h>
 #include <sys/stat.h>
 #include "daemon/secure_zero.h"
+#include "bmc_fsync.h"
 
 #define BMCWAL_MAGIC_V1 "BMCWAL v1"
 #define BMCWAL_MAGIC_V2 "BMCWAL v2"   /* LEGACY, read-only since 2026-09-02: 2048-iteration PBKDF2, custom CTR/tag */
@@ -110,7 +111,7 @@ static int store_write_atomic(const char* path, const char* body){
      * intact. */
     if (ok && fflush(f) == 0){
         int fd = fileno(f);
-        if (fd >= 0 && fsync(fd) != 0) ok = 0;
+        if (fd >= 0 && bmc_fsync_durable(fd) != 0) ok = 0;
     }
     fclose(f);
     if (!ok){ remove(tmp); return -1; }
@@ -120,8 +121,8 @@ static int store_write_atomic(const char* path, const char* body){
         snprintf(dir, sizeof dir, "%s", path);
         char* slash = strrchr(dir, '/');
         if (slash){ *slash = 0; } else { dir[0] = '.'; dir[1] = 0; }
-        int dfd = open(dir[0] ? dir : ".", O_RDONLY);
-        if (dfd >= 0){ fsync(dfd); close(dfd); }
+        int dfd = open(dir[0] ? dir : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (dfd >= 0){ bmc_fsync_durable(dfd); close(dfd); }
     }
     return 0;
 }
@@ -137,7 +138,7 @@ static int store_write_sealed(const char* path, const char* magic, const char* p
     for (long i = 0; i < n; i++){ body[o++] = H[blob[i] >> 4]; body[o++] = H[blob[i] & 15]; }
     body[o++] = '\n'; body[o] = 0;
     int rc = store_write_atomic(path, body);
-    memset(body, 0, (size_t)o); free(body);
+    secure_zero(body, (size_t)o); free(body);
     return rc;
 }
 /* plaintext length, 0 = wrong passphrase, -1 = malformed */

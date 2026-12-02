@@ -435,17 +435,62 @@ static i64 sys_mprotect(char *addr, u64 len, int prot)
 	return 0;
 }
 
+/* Try VirtualLock, expanding the process working-set quota once on
+ * ERROR_WORKING_SET_QUOTA (1453) so secret pages actually stay pinned. */
+static int ws_try_vlock(void *addr, SIZE_T len)
+{
+	if (!addr || !len)
+		return 1;
+	if (VirtualLock(addr, len))
+		return 1;
+	if (GetLastError() == 1453 /* ERROR_WORKING_SET_QUOTA */) {
+		SIZE_T wmin = 0, wmax = 0;
+		HANDLE hp = GetCurrentProcess();
+		if (GetProcessWorkingSetSize(hp, &wmin, &wmax)) {
+			SIZE_T bump = len + (1u << 20);
+			if (bump > (16u << 20))
+				bump = (16u << 20);
+			SIZE_T nmin = wmin + bump;
+			SIZE_T nmax = wmax < nmin + (4u << 20) ? nmin + (4u << 20) : wmax;
+			if (SetProcessWorkingSetSize(hp, nmin, nmax))
+				return VirtualLock(addr, len) ? 1 : 0;
+		}
+	}
+	return 0;
+}
+
 /* mark the regions overlapping [addr, addr+len) (len 0: all of them):
  * field 0 locked, 1 dontdump */
 static i64 mark_regions(char *addr, u64 len, int field, int val)
 {
 	int hit = 0;
+	int lock_ok = 1;
+	if (field == 0 && len) {
+		if (val) {
+			if (!ws_try_vlock(addr, (SIZE_T)len))
+				lock_ok = 0;
+		} else {
+			(void)VirtualUnlock(addr, (SIZE_T)len);
+		}
+	}
 	AcquireSRWLockExclusive(&reg_lock);
 	for (region *r = regions; r; r = r->next)
 		if (!len || (r->user < addr + len && r->user + r->len > addr)) {
-			if (field == 0)
-				r->locked = val;
-			else if (field == 1)
+			if (field == 0) {
+				if (!len) {
+					if (val) {
+						if (ws_try_vlock(r->user, (SIZE_T)r->len))
+							r->locked = 1;
+						else
+							lock_ok = 0;
+					} else {
+						(void)VirtualUnlock(r->user, (SIZE_T)r->len);
+						r->locked = 0;
+					}
+				} else if (!val || lock_ok) {
+					r->locked = val;
+				}
+			} else if (field == 1)
 				r->dontdump = val;
 			else {                     /* MADV_DONTFORK / MADV_DOFORK: the overlap */
 				char *lo = addr > r->user ? addr : r->user;
@@ -460,10 +505,8 @@ static i64 mark_regions(char *addr, u64 len, int field, int val)
 			hit = 1;
 		}
 	ReleaseSRWLockExclusive(&reg_lock);
-	if (field == 0 && len && val)
-		VirtualLock(addr, len);        /* best effort: the working-set quota may refuse */
-	else if (field == 0 && len)
-		VirtualUnlock(addr, len);
+	if (field == 0 && val && !lock_ok)
+		return -L_ENOMEM;
 	return hit || !len ? 0 : -L_ENOMEM;
 }
 

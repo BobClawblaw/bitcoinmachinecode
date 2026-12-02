@@ -121,24 +121,108 @@ static int walk_tx(const u8* tx, unsigned long len, tin_t* ins, int icap, int* n
     }
     *nin = (int)ni; *nout = (int)no; return 1;
 }
-/* the input's scriptPubKey: witness_utxo, else the non-witness parent's output */
+/* Verify a PSBT_IN_NON_WITNESS_UTXO transaction against the input outpoint:
+ * strictly parse (including witness framing if SegWit), compute canonical
+ * non-witness txid = sha256(sha256(ver||vin||vout||locktime)), verify
+ * txid == op[0..31] and vout < n_out, and extract output[vout]. */
+static int verify_nwu(const u8* tx, unsigned long len, const u8* op,
+                      const u8** spk, unsigned long* spklen, const u8** value){
+    if (!tx || len < 10) return 0;
+    unsigned long vout = (unsigned long)op[32] | ((unsigned long)op[33] << 8) |
+                         ((unsigned long)op[34] << 16) | ((unsigned long)op[35] << 24);
+    bmc_cur_t cur;
+    bmc_cur_init(&cur, tx, (size_t)len);
+    if (!bmc_cur_skip(&cur, 4)) return 0;
+    int is_sw = 0;
+    if (bmc_cur_rem(&cur) >= 2 && cur.p[0] == 0x00 && cur.p[1] == 0x01){
+        is_sw = 1;
+        bmc_cur_skip(&cur, 2);
+    }
+    size_t body_start = (size_t)(cur.p - tx);
+    uint64_t ni = 0;
+    if (!bmc_cur_cs_relaxed(&cur, &ni) || ni == 0 || ni > 100000) return 0;
+    for (uint64_t i = 0; i < ni; i++){
+        uint64_t sl = 0;
+        if (!bmc_cur_skip(&cur, 36) || !bmc_cur_cs_relaxed(&cur, &sl) ||
+            sl > bmc_cur_rem(&cur) || !bmc_cur_skip(&cur, (size_t)sl) ||
+            !bmc_cur_skip(&cur, 4)) return 0;
+    }
+    uint64_t no = 0;
+    if (!bmc_cur_cs_relaxed(&cur, &no) || vout >= no || no > 100000) return 0;
+    const u8* ov = NULL; const u8* os = NULL; unsigned long osl = 0;
+    for (uint64_t i = 0; i < no; i++){
+        if (bmc_cur_rem(&cur) < 9) return 0;
+        const u8* vp = cur.p;
+        bmc_cur_skip(&cur, 8);
+        uint64_t sl = 0;
+        if (!bmc_cur_cs_relaxed(&cur, &sl) || sl > bmc_cur_rem(&cur)) return 0;
+        if (i == vout){ ov = vp; os = cur.p; osl = (unsigned long)sl; }
+        bmc_cur_skip(&cur, (size_t)sl);
+    }
+    size_t body_end = (size_t)(cur.p - tx);
+    if (is_sw){
+        for (uint64_t i = 0; i < ni; i++){
+            uint64_t wc = 0;
+            if (!bmc_cur_cs_relaxed(&cur, &wc) || wc > 100000) return 0;
+            for (uint64_t j = 0; j < wc; j++){
+                uint64_t wl = 0;
+                if (!bmc_cur_cs_relaxed(&cur, &wl) || wl > bmc_cur_rem(&cur)) return 0;
+                bmc_cur_skip(&cur, (size_t)wl);
+            }
+        }
+    }
+    if (bmc_cur_rem(&cur) != 4) return 0;
+    /* Canonical non-witness serialization -> double-SHA256 = txid */
+    size_t body_len = body_end - body_start;
+    size_t ser_len = 4 + body_len + 4;
+    u8 sbuf[4096];
+    u8* ser = ser_len <= sizeof sbuf ? sbuf : (u8*)malloc(ser_len);
+    if (!ser) return 0;
+    memcpy(ser, tx, 4);
+    memcpy(ser + 4, tx + body_start, body_len);
+    memcpy(ser + 4 + body_len, cur.p, 4);
+    u8 h1[32], tid[32];
+    sha256_full(h1, ser, (unsigned long)ser_len);
+    sha256_full(tid, h1, 32);
+    if (ser != sbuf) free(ser);
+    if (memcmp(tid, op, 32) != 0) return 0;
+    *spk = os; *spklen = osl; *value = ov;
+    return 1;
+}
+
+/* the input's scriptPubKey: witness_utxo, else the non-witness parent's output.
+ * Per BIP174, if non_witness_utxo is present its txid MUST match op[0..31],
+ * and if both witness_utxo and non_witness_utxo are present they MUST match. */
 static int input_spk(const kv_t* kv, int n, const u8* op, const u8** spk, unsigned long* spklen, const u8** value){
     *value = NULL;
     const kv_t* wu = find_kv(kv, n, 0x01);
-    if (wu && wu->vl >= 9){
+    const kv_t* nw = find_kv(kv, n, 0x00);
+    const u8* w_spk = NULL; unsigned long w_sl = 0; const u8* w_val = NULL;
+    int have_wu = 0;
+    if (wu){
+        if (wu->vl < 9) return 0;
         bmc_cur_t cur;
         bmc_cur_init(&cur, wu->v, (size_t)wu->vl);
+        w_val = cur.p;
         uint64_t sl = 0;
-        if (bmc_cur_skip(&cur, 8) && bmc_cur_cs_relaxed(&cur, &sl) && sl <= bmc_cur_rem(&cur)){
-            *spk = cur.p; *spklen = (unsigned long)sl; return 1;
-        }
+        if (!bmc_cur_skip(&cur, 8) || !bmc_cur_cs_relaxed(&cur, &sl) || sl != bmc_cur_rem(&cur))
+            return 0;
+        w_spk = cur.p; w_sl = (unsigned long)sl;
+        have_wu = 1;
     }
-    const kv_t* nw = find_kv(kv, n, 0x00);
-    if (!nw) return 0;
-    unsigned long vout = (unsigned long)op[32] | ((unsigned long)op[33] << 8) | ((unsigned long)op[34] << 16) | ((unsigned long)op[35] << 24);
-    static tin_t ti[PU_MAXIO]; static tout_t to[PU_MAXIO]; int a, b;
-    if (!walk_tx(nw->v, nw->vl, ti, PU_MAXIO, &a, to, PU_MAXIO, &b) || vout >= (unsigned long)b) return 0;
-    *spk = to[vout].spk; *spklen = to[vout].len; *value = to[vout].value; return 1;
+    const u8* n_spk = NULL; unsigned long n_sl = 0; const u8* n_val = NULL;
+    int have_nw = 0;
+    if (nw){
+        if (!verify_nwu(nw->v, nw->vl, op, &n_spk, &n_sl, &n_val)) return 0;
+        have_nw = 1;
+    }
+    if (have_wu && have_nw){
+        if (memcmp(w_val, n_val, 8) != 0 || w_sl != n_sl || memcmp(w_spk, n_spk, w_sl) != 0)
+            return 0;
+    }
+    if (have_wu){ *spk = w_spk; *spklen = w_sl; *value = w_val; return 1; }
+    if (have_nw){ *spk = n_spk; *spklen = n_sl; *value = n_val; return 1; }
+    return 0;
 }
 /* key origin per Core's KeyOriginInfo: origin fingerprint+path, else the extended key's own
  * fingerprint, else hash160(pub)[0:4]; then the key's derivation path and the range index */

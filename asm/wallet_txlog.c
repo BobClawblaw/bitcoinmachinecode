@@ -45,6 +45,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <errno.h>
+#include "bmc_fsync.h"
 
 #define BMCTX_MAGIC "BMCTX v1"
 
@@ -89,8 +91,28 @@ static FILE* fopen_0600(const char* path, int append){
     return f;
 }
 
-/* Append bytes to a file as 0600, and fsync them to stable storage so a durable
- * write is reported before the caller advertises success (FINDING P2-1).
+static void txlog_fsync_dir(const char* path) {
+    char dir[1024];
+    const char* sl = strrchr(path, '/');
+    if (sl && sl > path) {
+        size_t dl = (size_t)(sl - path);
+        if (dl >= sizeof dir) dl = sizeof dir - 1;
+        memcpy(dir, path, dl);
+        dir[dl] = 0;
+    } else if (sl == path) {
+        strcpy(dir, "/");
+    } else {
+        strcpy(dir, ".");
+    }
+    int dfd = open(dir, O_RDONLY | O_CLOEXEC);
+    if (dfd >= 0) {
+        (void)bmc_fsync_durable(dfd);
+        close(dfd);
+    }
+}
+
+/* Append bytes to a file as 0600, and durably sync them to stable storage so a
+ * durable write is reported before the caller advertises success (FINDING P2-1).
  * Returns 0 on success, -1 on error. */
 static int append_sync0600(const char* path, const char* data, long len) {
     FILE* f = fopen_0600(path, 1);
@@ -98,36 +120,47 @@ static int append_sync0600(const char* path, const char* data, long len) {
     int ok = 1;
     if (fwrite(data, 1, (size_t)len, f) != (size_t)len) ok = 0;
     if (ok && fflush(f) != 0) ok = 0;
-    if (ok && fsync(fileno(f)) != 0) ok = 0;   /* durability gate */
+    if (ok && bmc_fsync_durable(fileno(f)) != 0) ok = 0;   /* durability gate */
     if (fclose(f) != 0) ok = 0;
     return ok ? 0 : -1;
 }
 
-/* Create (truncate) a file with 0600 perms and fsync it. Used only for the
- * journal header. Returns 0 on success, -1 on error. */
+/* Create (truncate) a file with 0600 perms and durably sync it + parent dir.
+ * Used ONLY when creating an absent or empty journal header. */
 static int create_sync0600(const char* path, const char* data, long len) {
     FILE* f = fopen_0600(path, 0);
     if (!f) return -1;
     int ok = 1;
     if (fwrite(data, 1, (size_t)len, f) != (size_t)len) ok = 0;
     if (ok && fflush(f) != 0) ok = 0;
-    if (ok && fsync(fileno(f)) != 0) ok = 0;
+    if (ok && bmc_fsync_durable(fileno(f)) != 0) ok = 0;
     if (fclose(f) != 0) ok = 0;
+    if (ok) txlog_fsync_dir(path);
     return ok ? 0 : -1;
 }
 
-/* Ensure the journal exists with the magic header (no-op if already present). */
+/* Ensure the journal exists with the magic header (no-op if already present).
+ * NEVER truncate an existing non-empty file on transient read errors (EACCES,
+ * EIO, EINTR) or unexpected header bytes; only create when ENOENT or 0 bytes. */
 static int txlog_ensure_header(const char* path) {
-    FILE* f = fopen(path, "r");
-    if (f) {
-        char buf[64];
-        size_t n = fread(buf, 1, sizeof buf - 1, f);
-        fclose(f);
-        buf[n] = 0;
-        if (strstr(buf, BMCTX_MAGIC)) return 0; /* already initialized */
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        if (errno != ENOENT) return -1;
+        return create_sync0600(path, BMCTX_MAGIC "\n", (long)(strlen(BMCTX_MAGIC) + 1));
     }
-    /* create with header (0600, fsynced) */
-    return create_sync0600(path, BMCTX_MAGIC "\n", (long)(strlen(BMCTX_MAGIC) + 1));
+    if (st.st_size == 0) {
+        return create_sync0600(path, BMCTX_MAGIC "\n", (long)(strlen(BMCTX_MAGIC) + 1));
+    }
+    FILE* f = fopen(path, "r");
+    if (!f) return -1;
+    char buf[64];
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    int rerr = ferror(f);
+    fclose(f);
+    if (rerr || n == 0) return -1;
+    buf[n] = 0;
+    if (strstr(buf, BMCTX_MAGIC)) return 0; /* already initialized */
+    return -1; /* refuse to clobber non-empty file lacking BMCTX header */
 }
 
 /* ---- public API ------------------------------------------------------- */

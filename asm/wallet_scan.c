@@ -58,10 +58,14 @@
  */
 
 #include "wallet_scan.h"
+#include "bmc_fsync.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <errno.h>
 
 /* Format 3 adds is_coinbase. An older BMCWSCN2 file is still READ (a forced
  * rescan of every existing wallet would be a worse trade than a balance that
@@ -149,6 +153,145 @@ static int wscan_set_add(wscan_set* s, const unsigned char txid[32], unsigned in
     return 0;
 }
 
+static int wscan_set_add_grow(wscan_set* s, const unsigned char txid[32], unsigned int vout,
+                              unsigned long long value, unsigned int keyidx, unsigned char branch,
+                              unsigned char hdkey){
+    if (s->n * 4 >= (s->mask + 1) * 3){
+        unsigned long old_n = s->mask + 1;
+        if (old_n > (1UL << 26)) return 0;
+        wscan_set ns;
+        if (!wscan_set_init(&ns, old_n * 2)) return 0;
+        for (unsigned long k = 0; k < old_n; k++){
+            if (s->e[k].used){
+                (void)wscan_set_add(&ns, s->e[k].txid, s->e[k].vout, s->e[k].value,
+                                    s->e[k].keyidx, s->e[k].branch, s->e[k].hdkey);
+            }
+        }
+        free(s->e);
+        *s = ns;
+    }
+    return wscan_set_add(s, txid, vout, value, keyidx, branch, hdkey);
+}
+
+static FILE* wscan_fopen_0600(const char* path){
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return NULL;
+    if (fchmod(fd, 0600) != 0){ close(fd); return NULL; }
+    FILE* f = fdopen(fd, "wb");
+    if (!f) close(fd);
+    return f;
+}
+
+static void wscan_fsync_dir(const char* path){
+    char dir[1024];
+    const char* sl = strrchr(path, '/');
+    if (sl && sl > path){
+        size_t dl = (size_t)(sl - path);
+        if (dl >= sizeof dir) dl = sizeof dir - 1;
+        memcpy(dir, path, dl);
+        dir[dl] = 0;
+    } else if (sl == path){
+        strcpy(dir, "/");
+    } else {
+        strcpy(dir, ".");
+    }
+    int dfd = open(dir, O_RDONLY | O_CLOEXEC);
+    if (dfd >= 0){
+        (void)bmc_fsync_durable(dfd);
+        close(dfd);
+    }
+}
+
+/* Exponential-stride block hash checkpoints (<path>.chk) so reorg catch-up can
+ * locate a cryptographically proven common ancestor at ANY depth (>100 blocks
+ * or outpacing forks) without scanning from genesis on shallow reorgs. */
+#define WSCAN_CHK_MAGIC "BMCWCHK1"
+#define WSCAN_CHK_MAX   128
+
+static void wscan_save_checkpoints(const char* path, long tip,
+                                   long (*read_block)(long h, unsigned char* buf, long cap),
+                                   unsigned char* blockbuf, long bufcap){
+    if (!path || tip < 0 || !read_block || !blockbuf || bufcap < 81) return;
+    long heights[WSCAN_CHK_MAX];
+    int nh = 0;
+    long h = tip;
+    long step = 1;
+    int dense = 0;
+    while (h >= 0 && nh < WSCAN_CHK_MAX){
+        heights[nh++] = h;
+        if (h == 0) break;
+        if (dense < 16){
+            h--; dense++;
+        } else {
+            if (h <= step) h = 0;
+            else h -= step;
+            if (step < (1L << 20)) step <<= 1;
+        }
+    }
+    unsigned char buf[12 + WSCAN_CHK_MAX * 36];
+    memcpy(buf, WSCAN_CHK_MAGIC, 8);
+    int written = 0;
+    unsigned long off = 12;
+    for (int i = 0; i < nh; i++){
+        long blen = read_block(heights[i], blockbuf, bufcap);
+        if (blen < 81) continue;
+        unsigned int h32 = (unsigned int)heights[i];
+        for (int k = 0; k < 4; k++) buf[off + (unsigned long)k] = (unsigned char)(h32 >> (8 * k));
+        wscan_sha256d(buf + off + 4, blockbuf, 80);
+        off += 36;
+        written++;
+    }
+    for (int k = 0; k < 4; k++) buf[8 + k] = (unsigned char)((unsigned int)written >> (8 * k));
+    char cpath[1088], ctmp[1100];
+    if (snprintf(cpath, sizeof cpath, "%s.chk", path) >= (int)sizeof cpath) return;
+    if (snprintf(ctmp, sizeof ctmp, "%s.tmp", cpath) >= (int)sizeof ctmp) return;
+    FILE* f = wscan_fopen_0600(ctmp);
+    if (!f) return;
+    int ok = (fwrite(buf, 1, off, f) == off && fflush(f) == 0 && bmc_fsync_durable(fileno(f)) == 0);
+    if (fclose(f) != 0) ok = 0;
+    if (!ok){ unlink(ctmp); return; }
+    if (rename(ctmp, cpath) != 0){ unlink(ctmp); return; }
+    wscan_fsync_dir(cpath);
+}
+
+/* Return highest checkpoint height <= max_h whose header hash still matches the
+ * active chain, or -1 if no checkpoint matches (caller falls back to height 0). */
+static long wscan_find_common_ancestor(const char* path, long max_h,
+                                       long (*read_block)(long h, unsigned char* buf, long cap),
+                                       unsigned char* blockbuf, long bufcap){
+    if (!path || max_h < 0 || !read_block || !blockbuf || bufcap < 81) return -1;
+    char cpath[1088];
+    if (snprintf(cpath, sizeof cpath, "%s.chk", path) >= (int)sizeof cpath) return -1;
+    FILE* f = fopen(cpath, "rb");
+    if (!f) return -1;
+    unsigned char hdr[12];
+    if (fread(hdr, 1, 12, f) != 12 || memcmp(hdr, WSCAN_CHK_MAGIC, 8) != 0){
+        fclose(f); return -1;
+    }
+    unsigned int n = (unsigned int)hdr[8] | ((unsigned int)hdr[9] << 8) |
+                     ((unsigned int)hdr[10] << 16) | ((unsigned int)hdr[11] << 24);
+    if (n > WSCAN_CHK_MAX) n = WSCAN_CHK_MAX;
+    long best = -1;
+    for (unsigned int i = 0; i < n; i++){
+        unsigned char ent[36];
+        if (fread(ent, 1, 36, f) != 36) break;
+        unsigned int h32 = (unsigned int)ent[0] | ((unsigned int)ent[1] << 8) |
+                           ((unsigned int)ent[2] << 16) | ((unsigned int)ent[3] << 24);
+        long ch = (long)h32;
+        if (ch > max_h || ch <= best) continue;
+        long blen = read_block(ch, blockbuf, bufcap);
+        if (blen < 81) continue;
+        unsigned char cur[32];
+        wscan_sha256d(cur, blockbuf, 80);
+        if (memcmp(cur, ent + 4, 32) == 0){
+            best = ch;
+            break; /* checkpoints are stored descending by height */
+        }
+    }
+    fclose(f);
+    return best;
+}
+
 /* ---- key set ------------------------------------------------------------ */
 static int wscan_key_find(const wscan_key* keys, int nkeys, const unsigned char h[20],
                           unsigned int* keyidx, unsigned char* branch,
@@ -214,51 +357,106 @@ int wscan_spk_h160(const unsigned char* spk, unsigned long len, const unsigned c
     return 0;
 }
 
-long wscan_run(long from, long to,
-               const wscan_key* keys, int nkeys,
-               long (*read_block)(long h, unsigned char* buf, long cap),
-               unsigned char* blockbuf, long bufcap,
-               const char* out_path,
-               unsigned long own_slots,
-               void (*progress)(long h, long to, void* ctx), void* ctx,
-               char* err, unsigned long errcap){
+long wscan_run_ex(long from, long to,
+                  const wscan_key* keys, int nkeys,
+                  long (*read_block)(long h, unsigned char* buf, long cap),
+                  unsigned char* blockbuf, long bufcap,
+                  const char* out_path,
+                  unsigned long own_slots,
+                  void (*progress)(long h, long to, void* ctx), void* ctx,
+                  const volatile int* abort_flag,
+                  int preserve_below_from,
+                  char* err, unsigned long errcap){
     if (err && errcap) err[0] = 0;
     if (from < 0) from = 0;
     if (to < from){ if (err && errcap) snprintf(err, errcap, "empty height range"); return -1; }
 
+    wscan_rec* prev_recs = NULL;
+    long prev_nrec = 0, prev_tip = -1;
+    if (preserve_below_from && from > 0 && out_path){
+        prev_nrec = wscan_read_alloc(out_path, &prev_recs, &prev_tip, NULL, NULL);
+        if (prev_nrec < 0 || prev_tip < from - 1){
+            free(prev_recs); prev_recs = NULL; prev_nrec = 0; prev_tip = -1;
+        }
+    }
+
+    unsigned long init_slots = own_slots ? own_slots : (1u << 16);
+    if (!own_slots && prev_nrec > 0){
+        unsigned long need = (unsigned long)prev_nrec * 2 + 1024;
+        if (need > init_slots) init_slots = need;
+    }
     wscan_set own;
-    if (!wscan_set_init(&own, own_slots ? own_slots : (1u << 16))){
+    if (!wscan_set_init(&own, init_slots)){
+        free(prev_recs);
         if (err && errcap) snprintf(err, errcap, "out of memory sizing the owned-outpoint set");
         return -1;
     }
 
     char tmp[1024];
     if (snprintf(tmp, sizeof tmp, "%s.tmp", out_path) >= (int)sizeof tmp){
-        wscan_set_free(&own);
+        free(prev_recs); wscan_set_free(&own);
         if (err && errcap) snprintf(err, errcap, "output path too long");
         return -1;
     }
-    FILE* f = fopen(tmp, "wb");
+    FILE* f = wscan_fopen_0600(tmp);
     if (!f){
-        wscan_set_free(&own);
+        free(prev_recs); wscan_set_free(&own);
         if (err && errcap) snprintf(err, errcap, "cannot open %s for writing", tmp);
         return -1;
     }
     /* placeholder v5 header; the real one (including tip_hash) is written last */
     { unsigned char hdr[WSCAN_HDR_V5]; memset(hdr, 0, sizeof hdr);
       if (fwrite(hdr, 1, sizeof hdr, f) != sizeof hdr){
-          fclose(f); unlink(tmp); wscan_set_free(&own);
+          fclose(f); unlink(tmp); free(prev_recs); wscan_set_free(&own);
           if (err && errcap) snprintf(err, errcap, "short write on the header");
           return -1;
       } }
 
     long nrec = 0;
+    if (prev_recs && prev_nrec > 0){
+        for (long i = 0; i < prev_nrec; i++){
+            if ((long)prev_recs[i].height >= from) continue;
+            const wscan_rec* r = &prev_recs[i];
+            unsigned char rec[WSCAN_REC]; unsigned long w = 0;
+            for (int k=0;k<4;k++) rec[w++] = (unsigned char)(r->height >> (8*k));
+            memcpy(rec + w, r->txid, 32); w += 32;
+            for (int k=0;k<4;k++) rec[w++] = (unsigned char)(r->vout >> (8*k));
+            for (int k=0;k<8;k++) rec[w++] = (unsigned char)(r->value >> (8*k));
+            rec[w++] = r->kind;
+            for (int k=0;k<4;k++) rec[w++] = (unsigned char)(r->keyidx >> (8*k));
+            rec[w++] = r->branch;
+            memcpy(rec + w, r->prev_txid, 32); w += 32;
+            rec[w++] = r->is_coinbase;
+            rec[w++] = r->hdkey;
+            if (fwrite(rec, 1, WSCAN_REC, f) != WSCAN_REC){
+                free(prev_recs); goto shortwrite;
+            }
+            nrec++;
+            if (r->kind == 0){
+                int added = own_slots
+                    ? wscan_set_add(&own, r->txid, r->vout, r->value, r->keyidx, r->branch, r->hdkey)
+                    : wscan_set_add_grow(&own, r->txid, r->vout, r->value, r->keyidx, r->branch, r->hdkey);
+                if (!added){
+                    free(prev_recs); fclose(f); unlink(tmp); wscan_set_free(&own);
+                    if (err && errcap) snprintf(err, errcap, "owned-outpoint set filled seeding partial rescan");
+                    return -1;
+                }
+            }
+        }
+        free(prev_recs); prev_recs = NULL;
+    }
+
     unsigned char txidbuf[32];
     unsigned char tip_hash[32];
     memset(tip_hash, 0, sizeof tip_hash);
 
     for (long h = from; h <= to; h++){
-        if (progress && (h % 5000 == 0)) progress(h, to, ctx);
+        if (abort_flag && *abort_flag){
+            fclose(f); unlink(tmp); wscan_set_free(&own);
+            if (err && errcap) snprintf(err, errcap, "rescan aborted");
+            return -2;
+        }
+        if (progress && (h == from || h == to || (h & 63) == 0)) progress(h, to, ctx);
         long blen = read_block(h, blockbuf, bufcap);
         if (blen < 81){
             /* A height we cannot read is not "no wallet activity there" -- it
@@ -404,7 +602,10 @@ long wscan_run(long from, long to,
                       rec[w++] = hdk;                                 /* which HD key owns it */
                       if (fwrite(rec, 1, WSCAN_REC, f) != WSCAN_REC) goto shortwrite;
                       nrec++;
-                      if (!wscan_set_add(&own, txidbuf, (unsigned int)i, val, kidx, br, hdk)){
+                      int own_ok = own_slots
+                          ? wscan_set_add(&own, txidbuf, (unsigned int)i, val, kidx, br, hdk)
+                          : wscan_set_add_grow(&own, txidbuf, (unsigned int)i, val, kidx, br, hdk);
+                      if (!own_ok){
                           fclose(f); unlink(tmp); wscan_set_free(&own);
                           if (err && errcap)
                               snprintf(err, errcap,
@@ -424,17 +625,18 @@ long wscan_run(long from, long to,
         }
     }
 
-    /* header last: fflush + fsync, seek back, write v5 header + tip_hash, fsync again, rename */
+    /* header last: fflush + durable fsync, seek back, write v5 header + tip_hash,
+     * durable fsync again, rename, sync parent dir, persist checkpoints */
     { unsigned char hdr[WSCAN_HDR_V5];
       memcpy(hdr, WSCAN_MAGIC5, 8);
       unsigned int tip = (unsigned int)to, n32 = (unsigned int)nrec;
       for (int k=0;k<4;k++) hdr[8+k]  = (unsigned char)(tip >> (8*k));
       for (int k=0;k<4;k++) hdr[12+k] = (unsigned char)(n32 >> (8*k));
       memcpy(hdr + 16, tip_hash, 32);
-      if (fflush(f) != 0 || fsync(fileno(f)) != 0) goto shortwrite;
+      if (fflush(f) != 0 || bmc_fsync_durable(fileno(f)) != 0) goto shortwrite;
       if (fseek(f, 0, SEEK_SET) != 0) goto shortwrite;
       if (fwrite(hdr, 1, sizeof hdr, f) != sizeof hdr) goto shortwrite;
-      if (fflush(f) != 0 || fsync(fileno(f)) != 0) goto shortwrite;
+      if (fflush(f) != 0 || bmc_fsync_durable(fileno(f)) != 0) goto shortwrite;
     }
     if (fclose(f) != 0){ unlink(tmp); wscan_set_free(&own);
         if (err && errcap) snprintf(err, errcap, "close failed on %s", tmp);
@@ -443,12 +645,26 @@ long wscan_run(long from, long to,
     if (rename(tmp, out_path) != 0){ unlink(tmp);
         if (err && errcap) snprintf(err, errcap, "rename %s -> %s failed", tmp, out_path);
         return -1; }
+    wscan_fsync_dir(out_path);
+    wscan_save_checkpoints(out_path, to, read_block, blockbuf, bufcap);
     return nrec;
 
 shortwrite:
     fclose(f); unlink(tmp); wscan_set_free(&own);
     if (err && errcap) snprintf(err, errcap, "short write while scanning");
     return -1;
+}
+
+long wscan_run(long from, long to,
+               const wscan_key* keys, int nkeys,
+               long (*read_block)(long h, unsigned char* buf, long cap),
+               unsigned char* blockbuf, long bufcap,
+               const char* out_path,
+               unsigned long own_slots,
+               void (*progress)(long h, long to, void* ctx), void* ctx,
+               char* err, unsigned long errcap){
+    return wscan_run_ex(from, to, keys, nkeys, read_block, blockbuf, bufcap,
+                        out_path, own_slots, progress, ctx, NULL, 0, err, errcap);
 }
 
 /* ---- reader ------------------------------------------------------------- */
@@ -509,6 +725,61 @@ long wscan_read(const char* path, wscan_rec* out, long cap, long* tip_out){
     return wscan_read_ex(path, out, cap, tip_out, NULL, NULL);
 }
 
+long wscan_read_alloc(const char* path, wscan_rec** out_ptr, long* tip_out,
+                      unsigned char tip_hash_out[32], int* have_hash_out){
+    if (out_ptr) *out_ptr = NULL;
+    if (tip_out) *tip_out = -1;
+    if (have_hash_out) *have_hash_out = 0;
+    if (tip_hash_out) memset(tip_hash_out, 0, 32);
+    FILE* f = fopen(path, "rb");
+    if (!f) return 0;
+    unsigned char hdr[WSCAN_HDR];
+    int ver = 0;
+    if (fread(hdr, 1, sizeof hdr, f) != sizeof hdr){ fclose(f); return 0; }
+    if      (!memcmp(hdr, WSCAN_MAGIC5, 8)) ver = 5;
+    else if (!memcmp(hdr, WSCAN_MAGIC,  8)) ver = 4;
+    else if (!memcmp(hdr, WSCAN_MAGIC3, 8)) ver = 3;
+    else if (!memcmp(hdr, WSCAN_MAGIC2, 8)) ver = 2;
+    else { fclose(f); return 0; }
+    if (ver >= 5){
+        unsigned char th[32];
+        if (fread(th, 1, 32, f) != 32){ fclose(f); return 0; }
+        if (tip_hash_out) memcpy(tip_hash_out, th, 32);
+        if (have_hash_out) *have_hash_out = 1;
+    }
+    g_wscan_flags_known = (ver >= 3);
+    const unsigned long recsz = ver >= 4 ? WSCAN_REC
+                              : ver == 3 ? WSCAN_REC_V3 : WSCAN_REC_V2;
+    unsigned int tip = 0, n = 0;
+    for (int k=0;k<4;k++) tip |= (unsigned int)hdr[8+k]  << (8*k);
+    for (int k=0;k<4;k++) n   |= (unsigned int)hdr[12+k] << (8*k);
+    if (tip_out) *tip_out = (long)tip;
+    size_t alloc_n = n > 0 ? (size_t)n : 1;
+    if (alloc_n > (size_t)50000000ULL){ fclose(f); return -1; }
+    wscan_rec* arr = (wscan_rec*)malloc(alloc_n * sizeof *arr);
+    if (!arr){ fclose(f); return -1; }
+    long got = 0;
+    unsigned char rec[WSCAN_REC];
+    while (got < (long)n && fread(rec, 1, recsz, f) == recsz){
+        unsigned long w = 0;
+        wscan_rec* r = &arr[got];
+        r->height = 0; for (int k=0;k<4;k++) r->height |= (unsigned int)rec[w++] << (8*k);
+        memcpy(r->txid, rec + w, 32); w += 32;
+        r->vout = 0;   for (int k=0;k<4;k++) r->vout   |= (unsigned int)rec[w++] << (8*k);
+        r->value = 0;  for (int k=0;k<8;k++) r->value  |= (unsigned long long)rec[w++] << (8*k);
+        r->kind = rec[w++];
+        r->keyidx = 0; for (int k=0;k<4;k++) r->keyidx |= (unsigned int)rec[w++] << (8*k);
+        r->branch = rec[w++];
+        memcpy(r->prev_txid, rec + w, 32); w += 32;
+        r->is_coinbase = ver >= 3 ? rec[w++] : 0;
+        r->hdkey = ver >= 4 ? rec[w++] : 0;
+        got++;
+    }
+    fclose(f);
+    if (out_ptr) *out_ptr = arr; else free(arr);
+    return got;
+}
+
 int wscan_write_ex(const char* path, const wscan_rec* recs, long n, long tip,
                    const unsigned char tip_hash[32],
                    char* err, unsigned long errcap){
@@ -517,7 +788,7 @@ int wscan_write_ex(const char* path, const wscan_rec* recs, long n, long tip,
         return -1; }
     char tmp[1024];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE* f = fopen(tmp, "wb");
+    FILE* f = wscan_fopen_0600(tmp);
     if (!f){ if (err && errcap) snprintf(err, errcap, "cannot create %s", tmp); return -1; }
     unsigned char hdr[WSCAN_HDR_V5];
     memset(hdr, 0, sizeof hdr);
@@ -544,16 +815,17 @@ int wscan_write_ex(const char* path, const wscan_rec* recs, long n, long tip,
       for (int k=0;k<4;k++) hdr[12+k] = (unsigned char)(n32 >> (8*k));
       if (tip_hash) memcpy(hdr + 16, tip_hash, 32);
       else          memset(hdr + 16, 0, 32);
-      if (fflush(f) != 0 || fsync(fileno(f)) != 0) goto fail;
+      if (fflush(f) != 0 || bmc_fsync_durable(fileno(f)) != 0) goto fail;
       if (fseek(f, 0, SEEK_SET) != 0) goto fail;
       if (fwrite(hdr, 1, sizeof hdr, f) != sizeof hdr) goto fail;
-      if (fflush(f) != 0 || fsync(fileno(f)) != 0) goto fail; }
+      if (fflush(f) != 0 || bmc_fsync_durable(fileno(f)) != 0) goto fail; }
     if (fclose(f) != 0){ unlink(tmp);
         if (err && errcap) snprintf(err, errcap, "close failed on %s", tmp);
         return -1; }
     if (rename(tmp, path) != 0){ unlink(tmp);
         if (err && errcap) snprintf(err, errcap, "rename %s -> %s failed", tmp, path);
         return -1; }
+    wscan_fsync_dir(path);
     return 0;
 fail:
     fclose(f); unlink(tmp);
@@ -564,6 +836,20 @@ fail:
 int wscan_write(const char* path, const wscan_rec* recs, long n, long tip,
                 char* err, unsigned long errcap){
     return wscan_write_ex(path, recs, n, tip, NULL, err, errcap);
+}
+
+static int wscan_recs_reserve(wscan_rec** recs, long* cap, long need){
+    if (need <= *cap) return 1;
+    long ncap = *cap > 0 ? *cap : 4096;
+    while (ncap < need){
+        if (ncap > 25000000L) return 0;
+        ncap *= 2;
+    }
+    wscan_rec* nr = (wscan_rec*)realloc(*recs, (size_t)ncap * sizeof *nr);
+    if (!nr) return 0;
+    *recs = nr;
+    *cap = ncap;
+    return 1;
 }
 
 /* Incremental tip-following & reorg-safe wallet catch-up. */
@@ -578,22 +864,25 @@ long wscan_catchup(const char* path, long target_tip,
         if (err && errcap) snprintf(err, errcap, "invalid catchup arguments");
         return -1;
     }
-    long cap = 200000;
-    wscan_rec* recs = (wscan_rec*)malloc((size_t)cap * sizeof *recs);
-    if (!recs){
-        if (err && errcap) snprintf(err, errcap, "out of memory");
-        return -1;
-    }
     long prev_tip = -1;
     unsigned char prev_hash[32]; int have_hash = 0;
-    long nrec = wscan_read_ex(path, recs, cap, &prev_tip, prev_hash, &have_hash);
+    wscan_rec* recs = NULL;
+    long nrec = wscan_read_alloc(path, &recs, &prev_tip, prev_hash, &have_hash);
+    if (nrec < 0){
+        if (err && errcap) snprintf(err, errcap, "out of memory reading scan");
+        return -1;
+    }
     if (prev_tip < 0){
         free(recs);
         if (err && errcap) snprintf(err, errcap, "no existing scan to catch up");
         return -1;
     }
+    long cap = nrec > 0 ? nrec : 1;
 
-    /* Check whether the block at prev_tip still has the same header hash. */
+    /* Check whether the block at prev_tip still has the same header hash.
+     * Because block header hashes commit inductively to every ancestor back
+     * to genesis, this catches both shallow/deep reorgs AND outpacing forks
+     * where target_tip > prev_tip. */
     int reorg = 0;
     if (target_tip < prev_tip){
         reorg = 1;
@@ -612,10 +901,12 @@ long wscan_catchup(const char* path, long target_tip,
 
     long scan_from = prev_tip + 1;
     if (reorg){
-        /* Rewind across up to 100 blocks (safe window for any realistic reorg)
-         * and drop records at or above rewind_h before replaying forward. */
-        long base_h = target_tip < prev_tip ? target_tip : prev_tip;
-        long rewind_h = base_h > 100 ? base_h - 100 : 0;
+        /* Locate a cryptographically verified common ancestor via checkpoints
+         * (handles arbitrary reorg depths >100 blocks as well as 1-block
+         * reorgs); if no checkpoint matches, safely rewind to height 0. */
+        long max_anc = target_tip < prev_tip ? target_tip : (prev_tip - 1);
+        long anc = wscan_find_common_ancestor(path, max_anc, read_block, blockbuf, bufcap);
+        long rewind_h = anc >= 0 ? (anc + 1) : 0;
         long kept = 0;
         for (long i = 0; i < nrec; i++){
             if ((long)recs[i].height < rewind_h) recs[kept++] = recs[i];
@@ -628,8 +919,10 @@ long wscan_catchup(const char* path, long target_tip,
         if (blen >= 81){
             unsigned char th[32];
             wscan_sha256d(th, blockbuf, 80);
-            if (wscan_write_ex(path, recs, nrec, target_tip, th, err, errcap) == 0 && changed_out)
-                *changed_out = 1;
+            if (wscan_write_ex(path, recs, nrec, target_tip, th, err, errcap) == 0){
+                wscan_save_checkpoints(path, target_tip, read_block, blockbuf, bufcap);
+                if (changed_out) *changed_out = 1;
+            }
         }
         free(recs);
         return nrec;
@@ -646,8 +939,8 @@ long wscan_catchup(const char* path, long target_tip,
     }
     for (long i = 0; i < nrec; i++){
         if (recs[i].kind == 0){
-            if (!wscan_set_add(&own, recs[i].txid, recs[i].vout, recs[i].value,
-                               recs[i].keyidx, recs[i].branch, recs[i].hdkey)){
+            if (!wscan_set_add_grow(&own, recs[i].txid, recs[i].vout, recs[i].value,
+                                    recs[i].keyidx, recs[i].branch, recs[i].hdkey)){
                 wscan_set_free(&own); free(recs);
                 if (err && errcap) snprintf(err, errcap, "owned set overflow during catchup");
                 return -1;
@@ -657,6 +950,15 @@ long wscan_catchup(const char* path, long target_tip,
 
     unsigned char txidbuf[32], tip_hash[32];
     memset(tip_hash, 0, sizeof tip_hash);
+    if (scan_from > target_tip){
+        long blen = read_block(target_tip, blockbuf, bufcap);
+        if (blen < 81){
+            wscan_set_free(&own); free(recs);
+            if (err && errcap) snprintf(err, errcap, "block %ld unreadable during catchup", target_tip);
+            return -1;
+        }
+        wscan_sha256d(tip_hash, blockbuf, 80);
+    }
     for (long h = scan_from; h <= target_tip; h++){
         long blen = read_block(h, blockbuf, bufcap);
         if (blen < 81){
@@ -738,7 +1040,12 @@ long wscan_catchup(const char* path, long target_tip,
                   unsigned int vo = (unsigned int)q[32] | ((unsigned int)q[33]<<8) |
                                     ((unsigned int)q[34]<<16) | ((unsigned int)q[35]<<24);
                   wscan_own* o = wscan_set_find(&own, q, vo);
-                  if (o && nrec < cap){
+                  if (o){
+                      if (!wscan_recs_reserve(&recs, &cap, nrec + 1)){
+                          wscan_set_free(&own); free(recs);
+                          if (err && errcap) snprintf(err, errcap, "out of memory growing catchup records");
+                          return -1;
+                      }
                       wscan_rec* r = &recs[nrec++];
                       memset(r, 0, sizeof *r);
                       r->height = (unsigned int)h;
@@ -768,20 +1075,27 @@ long wscan_catchup(const char* path, long target_tip,
                   unsigned int kidx; unsigned char br, hdk;
                   if (wscan_spk_h160(q, sl, &hh160) &&
                       wscan_key_find(keys, nkeys, hh160, &kidx, &br, &hdk)){
-                      if (nrec < cap){
-                          wscan_rec* r = &recs[nrec++];
-                          memset(r, 0, sizeof *r);
-                          r->height = (unsigned int)h;
-                          memcpy(r->txid, txidbuf, 32);
-                          r->vout = (unsigned int)i;
-                          r->value = val;
-                          r->kind = 0;
-                          r->keyidx = kidx;
-                          r->branch = br;
-                          r->is_coinbase = (t == 0) ? 1 : 0;
-                          r->hdkey = hdk;
+                      if (!wscan_recs_reserve(&recs, &cap, nrec + 1)){
+                          wscan_set_free(&own); free(recs);
+                          if (err && errcap) snprintf(err, errcap, "out of memory growing catchup records");
+                          return -1;
                       }
-                      wscan_set_add(&own, txidbuf, (unsigned int)i, val, kidx, br, hdk);
+                      wscan_rec* r = &recs[nrec++];
+                      memset(r, 0, sizeof *r);
+                      r->height = (unsigned int)h;
+                      memcpy(r->txid, txidbuf, 32);
+                      r->vout = (unsigned int)i;
+                      r->value = val;
+                      r->kind = 0;
+                      r->keyidx = kidx;
+                      r->branch = br;
+                      r->is_coinbase = (t == 0) ? 1 : 0;
+                      r->hdkey = hdk;
+                      if (!wscan_set_add_grow(&own, txidbuf, (unsigned int)i, val, kidx, br, hdk)){
+                          wscan_set_free(&own); free(recs);
+                          if (err && errcap) snprintf(err, errcap, "owned set overflow during catchup");
+                          return -1;
+                      }
                   }
                   q += sl;
               } }
@@ -797,6 +1111,7 @@ long wscan_catchup(const char* path, long target_tip,
         free(recs); return -1;
     }
     free(recs);
+    wscan_save_checkpoints(path, target_tip, read_block, blockbuf, bufcap);
     if (changed_out) *changed_out = 1;
     return nrec;
 }

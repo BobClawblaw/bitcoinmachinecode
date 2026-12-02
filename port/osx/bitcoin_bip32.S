@@ -80,6 +80,11 @@ _bip32_master:
     // also rejects k >= n, and ckd_priv already used scalar_small_nonzero)
     mov     x0, x19
     bl      _scalar_small_nonzero
+    // Wipe 64-byte HMAC-SHA512 digest [sp+0..63] before returning.
+    stp     xzr, xzr, [sp, #0]
+    stp     xzr, xzr, [sp, #16]
+    stp     xzr, xzr, [sp, #32]
+    stp     xzr, xzr, [sp, #48]
     add     sp, sp, #64
     ldp     x21, x22, [sp, #32]
     ldp     x19, x20, [sp, #16]
@@ -196,57 +201,38 @@ _bip32_ckd_priv:
     add     x12, sp, #0x90
     strb    w13, [x12, x11]
     cbnz    x11, .ck_add
-    // carry set -> sum >= 2^256 > n -> subtract; else compare against n
-    cbz     x9, .ck_cmpn
-    b       .ck_subn
-.ck_cmpn:
+    // ---- constant-time conditional reduction mod n: diff = sum - n, csel ----
+    // Reuse pub slot [sp+0x0b0..0x0cf] for diff; select diff iff carry || (borrow == 0).
     adrp    x10, .bc_nbytes@PAGE
     add     x10, x10, .bc_nbytes@PAGEOFF
-    add     x12, sp, #0x90
-    mov     x11, #0
-.ck_cmp:
-    cmp     x11, #32
-    b.hs    .ck_subn                    // all equal (sum == n) -> subtract
-    ldrb    w13, [x12, x11]
-    ldrb    w14, [x10, x11]
-    cmp     w13, w14
-    b.lo    .ck_store                   // sum < n -> keep
-    b.hi    .ck_subn                    // sum > n -> subtract
-    add     x11, x11, #1
-    b       .ck_cmp
-.ck_subn:
-    // ---- sum -= n: byte-wise borrow chain from the LSB (x11 = 31..0, same
-    //      countdown shape as the add).  For the 257-bit carry case the low
-    //      32 bytes of (sum - n) are (w - n) mod 2^256, which is exactly
-    //      what this chain computes. ----
-    adrp    x10, .bc_nbytes@PAGE
-    add     x10, x10, .bc_nbytes@PAGEOFF
-    mov     w9, #0                      // borrow
+    add     x12, sp, #0x90              // sum
+    add     x16, sp, #0xb0              // diff
+    mov     w15, #0                     // borrow
     mov     x11, #32
 .ck_sub:
     sub     x11, x11, #1
-    add     x12, sp, #0x90
     ldrb    w13, [x12, x11]
     ldrb    w14, [x10, x11]
     sub     w13, w13, w14
-    sub     w13, w13, w9
-    cmp     w13, #0
-    cset    w9, lt                      // borrow out
+    sub     w13, w13, w15
+    lsr     w15, w13, #31               // borrow out (1 if negative, else 0)
     and     w13, w13, #0xff
-    strb    w13, [x12, x11]
+    strb    w13, [x16, x11]
     cbnz    x11, .ck_sub
-.ck_store:
-    // ---- copy sum -> k_out, then validate 0 < k_i < n ----
+    // take_diff = (add_carry != 0) | (sub_borrow == 0)
+    eor     w15, w15, #1
+    orr     w14, w9, w15
+    // ---- constant-time select into k_out, then validate 0 < k_i < n ----
     mov     x9, #0
 .ck_oc:
-    cmp     x9, #32
-    b.hs    .ck_oc_done
-    add     x12, sp, #0x90
-    ldrb    w10, [x12, x9]
+    ldrb    w10, [x12, x9]              // sum[i]
+    ldrb    w11, [x16, x9]              // diff[i]
+    cmp     w14, #0
+    csel    w10, w11, w10, ne
     strb    w10, [x19, x9]
     add     x9, x9, #1
-    b       .ck_oc
-.ck_oc_done:
+    cmp     x9, #32
+    b.lt    .ck_oc
     mov     x0, x19
     bl      _scalar_small_nonzero
     cbz     w0, .ck_invalid
@@ -255,6 +241,10 @@ _bip32_ckd_priv:
 .ck_invalid:
     mov     w0, #0
 .ck_done:
+    // Wipe all 224 bytes of secret stack locals [sp+0..0xdf] before returning.
+    .irp off, 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208
+    stp     xzr, xzr, [sp, #\off]
+    .endr
     add     sp, sp, #0xe0
     ldp     x23, x24, [sp, #48]
     ldp     x21, x22, [sp, #32]

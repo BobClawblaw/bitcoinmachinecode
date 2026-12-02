@@ -95,6 +95,17 @@ bip32_master:
     call scalar_small_nonzero
     movzx eax, al
 
+    ; Wipe 64-byte HMAC-SHA512 digest [rbp-0x80..-0x41] before returning.
+    xor  edx, edx
+    mov  [rbp-0x80], rdx
+    mov  [rbp-0x78], rdx
+    mov  [rbp-0x70], rdx
+    mov  [rbp-0x68], rdx
+    mov  [rbp-0x60], rdx
+    mov  [rbp-0x58], rdx
+    mov  [rbp-0x50], rdx
+    mov  [rbp-0x48], rdx
+
     add  rsp, 0x80
     pop  r15
     pop  r14
@@ -244,53 +255,38 @@ bip32_ckd_priv:
     ; capture carry (true if IL+par >= 2^256)
     setc  byte [rbp-0x118]
 
-    ; ---- if sum >= n, subtract n. Compare the (up to 33-bit) sum against n ----
+    ; ---- constant-time conditional reduction mod n: diff = sum - n, select ----
+    ; Always compute diff = sum - n into [rbp-0xf8..-0xd9]; take diff iff
+    ; (add_carry != 0) || (sub_borrow == 0), with zero secret-dependent branches.
     lea  rsi, [NBYTES]               ; n as 32 BE bytes
-    ; if carry byte set, sum >= 2^256 > n -> must subtract
-    cmp  byte [rbp-0x118], 0
-    jne  .subn                       ; carries -> definitely >= n
-    ; no carry: compare 32-byte sum vs n (BE)
-    xor  rdx, rdx
-.cmpn:
-    cmp  rdx, 32
-    jae  .subn
-    mov  al, byte [rdi+rdx]
-    mov  r10b, byte [rsi+rdx]
-    cmp  al, r10b
-    jb   .store                       ; sum < n -> keep
-    ja   .subn                        ; sum > n
-    inc  rdx
-    jmp  .cmpn
-    ; (jae .subn also reached means sum == n -> subtract -> 0, then invalid)
-
-.subn:
-    ; sum >= n (or 257-bit carry): the low 32 bytes of (sum - n) are correct
-    ; in both cases: with C=1, sum-n = (2^256+w)-n, whose low 32 bytes are
-    ; (w-n) mod 2^256 (the 2^256 term wraps away; true result < n < 2^256).
-    ; Loop uses LOOP+DEC-r8 (both preserve CF) so sbb borrows chain correctly.
+    lea  r9, [rbp-0xf8]              ; diff buffer (32B)
     clc
     mov  rcx, 32
 .sub:
     mov  r8, rcx
     dec  r8
     mov  al, byte [rdi+r8]
-    mov  dl, byte [rsi+r8]
-    sbb  al, dl
-    mov  byte [rdi+r8], al
+    sbb  al, byte [rsi+r8]
+    mov  byte [r9+r8], al
     loop .sub
-.store:
-    ; copy [rbp-0x138..-0x119] (32B) to k_out (rbx)
-    mov  rdi, rbx
-    lea  rsi, [rbp-0x138]
+    setnc dl                         ; 1 iff sum >= n (no borrow)
+    or   dl, byte [rbp-0x118]        ; 1 iff carry || sum >= n
+    neg  dl                          ; 0xFF if take diff, 0x00 if keep sum
+    mov  r10b, dl
+    not  r10b                        ; 0x00 if take diff, 0xFF if keep sum
+
+    ; Constant-time select into k_out (rbx)
     xor  rcx, rcx
 .ocp:
-    cmp  rcx, 32
-    jae  .ocp_done
-    mov  al, byte [rsi+rcx]
-    mov  byte [rdi+rcx], al
+    mov  al, byte [r9+rcx]
+    and  al, dl
+    mov  r8b, byte [rdi+rcx]
+    and  r8b, r10b
+    or   al, r8b
+    mov  byte [rbx+rcx], al
     inc  rcx
-    jmp  .ocp
-.ocp_done:
+    cmp  rcx, 32
+    jb   .ocp
     ; validate child key: 0 < k_i < n
     mov  rdi, rbx
     call scalar_small_nonzero
@@ -302,6 +298,15 @@ bip32_ckd_priv:
 .invalid:
     xor  eax, eax
 .done:
+    ; Wipe all secret stack locals [rbp-0x138..rbp-0x31] (sum, carry, diff, kpar, I, inp).
+    xor  edx, edx
+    lea  rdi, [rbp-0x138]
+    mov  rcx, 33
+.wipe:
+    mov  [rdi], rdx
+    add  rdi, 8
+    dec  rcx
+    jnz  .wipe
     add  rsp, 0x150
     pop  r15
     pop  r14

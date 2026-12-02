@@ -36,6 +36,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include "bmc_fsync.h"
 
 #define BMCLBL_MAGIC "BMCLBL v1"
 #define LBL_MAX_ADDR 128
@@ -114,10 +115,15 @@ static int lbl_write_all(const char* path, const lbl_e* arr, int n){
     /* fflush+fsync before rename: the rename is only meaningful once the
      * bytes are durable, otherwise a crash can publish an empty file. */
     if (!bad && fflush(f) != 0) bad = 1;
-    if (!bad && fsync(fileno(f)) != 0) bad = 1;
+    if (!bad && bmc_fsync_durable(fileno(f)) != 0) bad = 1;
     if (fclose(f) != 0) bad = 1;
     if (bad){ unlink(tmp); return -1; }
     if (rename(tmp, path) != 0){ unlink(tmp); return -1; }
+    { char dir[512]; snprintf(dir, sizeof dir, "%s", path);
+      char* sl = strrchr(dir, '/');
+      if (sl){ if (sl == dir) sl[1] = 0; else *sl = 0; } else { dir[0] = '.'; dir[1] = 0; }
+      int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+      if (dfd >= 0){ bmc_fsync_durable(dfd); close(dfd); } }
     return 0;
 }
 

@@ -25,6 +25,9 @@
  */
 
 #include "daemon/wallet_pass.h"   /* wallet passphrase source (audit finding 2) */
+#include "daemon/secure_zero.h"
+#include "bmc_csprng.h"
+#include "bmc_fsync.h"
 #include "rpc_wallet_ops.h"
 #include "rpc_chain.h"
 /* rpc_node_mempool_rawtx (bumpfee reads the original out of the pool).
@@ -280,16 +283,20 @@ static int wop_hdk_parse(const char* xprv, unsigned char k[32], unsigned char c[
      * typing it. scalar_small_nonzero (bitcoin_keys.asm) is the tree's
      * existing 0 < k < n predicate, already used by bip32_ckd_priv. */
     { extern int scalar_small_nonzero(const unsigned char k[32]);
-      if (!scalar_small_nonzero(dec + 46)) return 0; }
+      if (!scalar_small_nonzero(dec + 46)){ secure_zero(dec, sizeof dec); return 0; } }
     memcpy(c, dec + 13, 32);
     memcpy(k, dec + 46, 32);
+    secure_zero(dec, sizeof dec);
     return 1;
 }
 
 /* the xpub string for an added key, as gethdkeys reports it */
 static int wop_hdk_xpub(const char* xprv, char out[128]){
     unsigned char dec[128]; long dl = 0;
-    if (!wallet_base58check_decode(dec, (long)sizeof dec, &dl, xprv) || dl != 78) return 0;
+    if (!wallet_base58check_decode(dec, (long)sizeof dec, &dl, xprv) || dl != 78){
+        secure_zero(dec, sizeof dec);
+        return 0;
+    }
     unsigned char pub[33];
     scalar_to_pubkey(pub, dec + 46);
     unsigned char ser[78];
@@ -298,6 +305,7 @@ static int wop_hdk_xpub(const char* xprv, char out[128]){
     bip32_extkey_serialize(ser, 0, dec[4], dec + 5,
                            (unsigned)((dec[9]<<24)|(dec[10]<<16)|(dec[11]<<8)|dec[12]),
                            dec + 13, pub, 33);
+    secure_zero(dec, sizeof dec);
     wop_stamp_extkey_version(ser, 0);
     base58check_encode(out, ser, 78);
     return out[0] != 0;
@@ -307,11 +315,15 @@ static int wop_hdk_xpub(const char* xprv, char out[128]){
 static int wop_hdk_derive(int hdk, unsigned idx, int branch, unsigned char out[32]){
     if (hdk < 1 || hdk > g_hdk_n) return 0;
     unsigned char k[32], c[32], k1[32], c1[32], c2[32];
-    if (!wop_hdk_parse(g_hdk[hdk], k, c)) return 0;
-    if (bip32_ckd_priv(k1, c1, k, c, (unsigned)branch) != 1) return 0;
-    /* c2, not c1, for the second step's OUTPUT chaincode: avoid aliasing. */
-    if (bip32_ckd_priv(out, c2, k1, c1, idx) != 1) return 0;
-    return 1;
+    int ok = 0;
+    if (wop_hdk_parse(g_hdk[hdk], k, c) &&
+        bip32_ckd_priv(k1, c1, k, c, (unsigned)branch) == 1 &&
+        bip32_ckd_priv(out, c2, k1, c1, idx) == 1)
+        ok = 1;
+    secure_zero(k, sizeof k); secure_zero(c, sizeof c);
+    secure_zero(k1, sizeof k1); secure_zero(c1, sizeof c1);
+    secure_zero(c2, sizeof c2);
+    return ok;
 }
 
 int rpc_wops_hdkey_count(void){ return wop_hdkeys_load(); }
@@ -351,12 +363,45 @@ static int wop_avoid_reuse_load(void){
 }
 int rpc_wops_avoid_reuse(void){ return wop_avoid_reuse_load(); }
 
+static void wop_fsync_dir(const char* path){
+    char dir[1024]; snprintf(dir, sizeof dir, "%s", path);
+    char* sl = strrchr(dir, '/');
+    if (sl){ if (sl == dir) sl[1] = 0; else *sl = 0; }
+    else { dir[0] = '.'; dir[1] = 0; }
+    int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dfd >= 0){ (void)bmc_fsync_durable(dfd); close(dfd); }
+}
+
+/* Atomic, owner-only (0600), symlink-safe (O_NOFOLLOW), F_FULLFSYNC-durable
+ * file write with parent directory sync. Returns 1 on success, 0 on error. */
+static int wop_write_file_durable(const char* path, const void* data, size_t len){
+    char tmp[1088];
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp) return 0;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return 0;
+    if (fchmod(fd, 0600) != 0){ close(fd); unlink(tmp); return 0; }
+    const unsigned char* p = (const unsigned char*)data;
+    size_t off = 0;
+    while (off < len){
+        ssize_t w = write(fd, p + off, len - off);
+        if (w < 0){ if (errno == EINTR) continue; close(fd); unlink(tmp); return 0; }
+        off += (size_t)w;
+    }
+    if (bmc_fsync_durable(fd) != 0){ close(fd); unlink(tmp); return 0; }
+    if (close(fd) != 0){ unlink(tmp); return 0; }
+    if (rename(tmp, path) != 0){ unlink(tmp); return 0; }
+    wop_fsync_dir(path);
+    return 1;
+}
+
+static void wop_session_reset(void);
+
 static int wop_avoid_reuse_save(int on){
-    char pb[512]; FILE* f = fopen(wop_path(WOP_FLAGS_REL, pb, sizeof pb), "w");
-    if (!f) return 0;
-    fprintf(f, "avoid_reuse=%d\n", on ? 1 : 0);
-    if (fflush(f) != 0 || fsync(fileno(f)) != 0){ fclose(f); return 0; }
-    fclose(f);
+    char pb[512], body[64];
+    int n = snprintf(body, sizeof body, "avoid_reuse=%d\n", on ? 1 : 0);
+    if (n <= 0 || (size_t)n >= sizeof body) return 0;
+    if (!wop_write_file_durable(wop_path(WOP_FLAGS_REL, pb, sizeof pb), body, (size_t)n))
+        return 0;
     g_wop_avoid_reuse = on ? 1 : 0;
     return 1;
 }
@@ -433,6 +478,7 @@ extern void rpc_amounts(long long sats, char* out, size_t outcap);
  * inversion; see its header for why the pre-existing wallet_book.c could
  * not be reused. */
 
+static unsigned wop_target_window(int t, int ch);
 #include "rpc_wallet_mgmt.h"
 
 /* ==== the wallet rescan ==================================================
@@ -458,46 +504,64 @@ void rpc_wops_set_scanner(long (*read_block)(long, unsigned char*, long),
 }
 
 #define WOP_SCAN_REL   "walletscan.dat"
-/* The derivation window the scan covers. getnewaddress hands out index 0
- * today, and the CLI can be asked for an explicit index; 1000 across both
- * branches is generous. It is a REAL bound, not a formality: an output paid
- * to a key beyond it is not found, which is why the number is stated here
- * and in the docs rather than buried. */
+/* Initial derivation window per (type, branch). Dynamic gap-limit expansion
+ * grows the window in chunks of WOP_GAP_LIMIT whenever addresses are issued
+ * or observed approaching the frontier, so the wallet never stalls or reuses
+ * index 999. */
 #define WOP_SCAN_KEYS  1000
+#define WOP_GAP_LIMIT  100
+#define WOP_MAX_DESC_RANGE 100000
 /* An ADDED hd key is new, so its address history is short; a smaller window
- * per added key keeps the matcher (searched once per output of every
- * transaction in the chain) from growing by an order of magnitude. */
+ * per added key keeps the matcher from growing by an order of magnitude. */
 #define WOP_HDK_WINDOW 100
-#define WOP_KEYSET_CAP (WOP_SCAN_KEYS*2*4 + WOP_MAX_HDKEYS*WOP_HDK_WINDOW*2)   /* x4: one window per output type */
+
+static void wop_idx_load(void);
+static int wop_bsearch_h160(const wscan_key* keys, int nk, const unsigned char h160[20]);
+static unsigned g_wop_next_idx[4][2];
+static int g_wop_idx_loaded;
+static wscan_rec* g_wop_recs;
+static long g_wop_nrec;
+
+static unsigned wop_target_window(int t, int ch){
+    wop_idx_load();
+    unsigned want = WOP_SCAN_KEYS;
+    if (t >= 0 && t < 4 && ch >= 0 && ch < 2){
+        unsigned issued = g_wop_next_idx[t][ch];
+        if (issued < 0x7fffffffU - WOP_GAP_LIMIT && issued + WOP_GAP_LIMIT > want)
+            want = issued + WOP_GAP_LIMIT;
+        if (g_wop_recs && g_wop_nrec > 0){
+            unsigned char want_br = WOT_BRANCH(t, ch);
+            for (long i = 0; i < g_wop_nrec; i++){
+                if (g_wop_recs[i].hdkey == 0 && g_wop_recs[i].branch == want_br){
+                    unsigned hi = g_wop_recs[i].keyidx + 1;
+                    if (hi < 0x7fffffffU - WOP_GAP_LIMIT && hi + WOP_GAP_LIMIT > want)
+                        want = hi + WOP_GAP_LIMIT;
+                }
+            }
+        }
+    }
+    /* Round up to chunk multiple of WOP_GAP_LIMIT to amortize cache rebuilds. */
+    unsigned rem = want % WOP_GAP_LIMIT;
+    if (rem) want += (WOP_GAP_LIMIT - rem);
+    return want;
+}
 
 extern int  bip32_derive_path(unsigned char k[32], unsigned char c[32],
                               const unsigned char* seed, long seedlen,
                               const unsigned* indexes, long n);
 
-/* Build the sorted key window. Returns the count, or 0 with no wallet.
- *
- * CACHED, because it is 2000 BIP32 derivations and 2000 point multiplies:
- * without the cache every getreceivedbyaddress would repeat all of it, and
- * listreceivedbyaddress would do so once per candidate. The cache is keyed
- * on the seed bytes, so a different wallet rebuilds rather than silently
- * answering from the previous one's keys. */
 static unsigned char g_ks_seed[64];
 static int g_ks_valid;
-/* the derived key window is a cache of the seed AND every added hd key, so
- * adding a key must drop it -- otherwise the new key's addresses stay
- * invisible until the process restarts */
+static unsigned g_ks_win[4][2];
 static void wop_keyset_invalidate(void){ g_ks_valid = 0; }
 static wscan_key* g_ks;
+static int g_ks_cap;
 static int g_ks_n;
 
 /* ---- watch-only descriptor keyset ---------------------------------------
  * A watch-only wallet has no seed; its scan window comes from the imported
- * descriptors instead: for slot s and index i the entry is
- *   { h160 = the 20 bytes rpc_desc_expand computes, keyidx = i, branch = s }
- * so every journal record maps back to (descriptor, index) for address
- * rendering, exactly as an HD record maps to (branch, index). Slot count is
- * bounded by the branch byte (255) and total entries by the same window the
- * HD wallet uses. */
+ * descriptors instead. Each wscan_key carries desc_idx inline so qsort never
+ * desyncs descriptor metadata from the sorted key table. */
 long rpc_desc_expand(const char* in, long start, long count,
                      unsigned char (*h160s)[20], long cap, int* script_type,
                      char* err, unsigned long errcap);
@@ -509,29 +573,43 @@ int  rpc_desc_address_at(const char* in, long idx, char* out, long cap,
 static int wop_watch_keyset(const wscan_key** out){
     if (g_wk_n >= 0){ *out = g_wk; return g_wk_n; }
     int nd = wop_descs_load();
-    if (!g_wk) g_wk = malloc((size_t)(WOP_SCAN_KEYS*2) * sizeof *g_wk);
-    if (!g_wk_desc) g_wk_desc = malloc((size_t)(WOP_SCAN_KEYS*2));   /* WAL-6 */
-    if (!g_wk){ *out = NULL; return 0; }
-    g_wk_n = 0;
-    static unsigned char h[WOP_SCAN_KEYS*2][20];
+    long total = 0;
     for (int sdx = 0; sdx < nd && sdx < 255; sdx++){
-        long cap = WOP_SCAN_KEYS*2 - g_wk_n;
-        long want = g_wd[sdx].range < cap ? g_wd[sdx].range : cap;
+        long r = g_wd[sdx].range;
+        if (r < 1) r = 1;
+        if (r > WOP_MAX_DESC_RANGE) r = WOP_MAX_DESC_RANGE;
+        total += r;
+    }
+    if (total <= 0){ g_wk_n = 0; *out = g_wk; return 0; }
+    if (total > g_wk_cap){
+        wscan_key* nw = realloc(g_wk, (size_t)total * sizeof *nw);
+        if (!nw){ *out = NULL; return 0; }
+        g_wk = nw;
+        g_wk_cap = (int)total;
+    }
+    g_wk_n = 0;
+    for (int sdx = 0; sdx < nd && sdx < 255; sdx++){
+        long want = g_wd[sdx].range;
+        if (want < 1) want = 1;
+        if (want > WOP_MAX_DESC_RANGE) want = WOP_MAX_DESC_RANGE;
+        if (g_wk_n + want > g_wk_cap) want = g_wk_cap - g_wk_n;
+        if (want <= 0) break;
+        unsigned char (*h)[20] = malloc((size_t)want * sizeof *h);
+        if (!h) continue;
         char err[128]; int sc;
         long n = rpc_desc_expand(g_wd[sdx].desc, 0, want, h, want, &sc, err, sizeof err);
-        if (n < 0) continue;
-        g_wd[sdx].script = sc;
-        for (long i = 0; i < n; i++){
-            memcpy(g_wk[g_wk_n].h160, h[i], 20);
-            g_wk[g_wk_n].keyidx = (unsigned)i;
-            /* WAL-6: branch keeps its documented meaning. An imported
-             * descriptor carries no receive/change distinction of its own --
-             * `internal` is not honoured (WAL-15) -- so 0 is the honest
-             * answer, not the slot index. */
-            g_wk[g_wk_n].branch = 0;
-            if (g_wk_desc) g_wk_desc[g_wk_n] = (unsigned char)sdx;
-            g_wk_n++;
+        if (n >= 0){
+            g_wd[sdx].script = sc;
+            for (long i = 0; i < n; i++){
+                memcpy(g_wk[g_wk_n].h160, h[i], 20);
+                g_wk[g_wk_n].keyidx = (unsigned)i;
+                g_wk[g_wk_n].branch = 0;
+                g_wk[g_wk_n].hdkey = 0;
+                g_wk[g_wk_n].desc_idx = (unsigned char)sdx;
+                g_wk_n++;
+            }
         }
+        free(h);
     }
     qsort(g_wk, (size_t)g_wk_n, sizeof g_wk[0], wscan_key_cmp);
     *out = g_wk;
@@ -541,12 +619,34 @@ static int wop_watch_keyset(const wscan_key** out){
 static int wop_keyset_cached(const rpc_wallet* w, const wscan_key** out){
     if ((!w || !w->seed) && g_aw_watchonly) return wop_watch_keyset(out);
     if (!w || !w->seed){ *out = NULL; return 0; }
-    if (g_ks_valid && !memcmp(g_ks_seed, w->seed, 64)){ *out = g_ks; return g_ks_n; }
-    if (!g_ks) g_ks = malloc((size_t)WOP_KEYSET_CAP * sizeof *g_ks);
-    if (!g_ks){ *out = NULL; return 0; }
+    int mask = rpc_wops_active_types();
+    unsigned want_win[4][2];
+    long need = 0;
+    int need_rebuild = !g_ks_valid || memcmp(g_ks_seed, w->seed, 64) != 0;
+    for (int t = 0; t < 4; t++){
+        for (int b = 0; b <= 1; b++){
+            if (mask & (1 << t)){
+                want_win[t][b] = wop_target_window(t, b);
+                need += (long)want_win[t][b];
+                if (g_ks_win[t][b] < want_win[t][b]) need_rebuild = 1;
+            } else {
+                want_win[t][b] = 0;
+            }
+        }
+    }
+    int nh = wop_hdkeys_load();
+    need += (long)nh * WOP_HDK_WINDOW * 2;
+    if (!need_rebuild){ *out = g_ks; return g_ks_n; }
+    if (need > g_ks_cap){
+        wscan_key* nks = realloc(g_ks, (size_t)need * sizeof *nks);
+        if (!nks){ *out = NULL; return 0; }
+        g_ks = nks;
+        g_ks_cap = (int)need;
+    }
     extern int wop_keyset(const rpc_wallet*, wscan_key*, int);
-    g_ks_n = wop_keyset(w, g_ks, WOP_KEYSET_CAP);
+    g_ks_n = wop_keyset(w, g_ks, g_ks_cap);
     memcpy(g_ks_seed, w->seed, 64);
+    memcpy(g_ks_win, want_win, sizeof g_ks_win);
     g_ks_valid = 1;
     *out = g_ks;
     return g_ks_n;
@@ -555,21 +655,28 @@ static int wop_keyset_cached(const rpc_wallet* w, const wscan_key** out){
 int wop_keyset(const rpc_wallet* w, wscan_key* keys, int cap){
     if (!w || !w->seed) return 0;
     int n = 0;
-    /* every ACTIVE output type gets its own window over its own purpose path;
+    /* every ACTIVE output type gets its own dynamic window over its own purpose path;
      * the 20 bytes stored are what the chain scan matches: the key hash for
      * pkh/wpkh, the script hash for sh(wpkh), the first 20 of Q for tr */
     int mask = rpc_wops_active_types();
     for (int t = 0; t < 4; t++){
         if (!(mask & (1 << t))) continue;
-        for (unsigned i = 0; i < WOP_SCAN_KEYS && n + 2 <= cap; i++){
-            for (int b = 0; b <= 1; b++){
+        for (int b = 0; b <= 1; b++){
+            unsigned lim = wop_target_window(t, b);
+            for (unsigned i = 0; i < lim && n < cap; i++){
                 unsigned path[5]; rpc_wops_type_path(t, i, b, path);
                 unsigned char k[32], c[32], pub[33], spk[34]; unsigned long sl;
-                if (bip32_derive_path(k, c, w->seed, 64, path, 5) != 1) continue;
-                scalar_to_pubkey(pub, k);
-                if (!rpc_wops_type_spk(t, pub, spk, &sl, keys[n].h160)) continue;
+                int ok = (bip32_derive_path(k, c, w->seed, 64, path, 5) == 1);
+                if (ok){
+                    scalar_to_pubkey(pub, k);
+                    ok = rpc_wops_type_spk(t, pub, spk, &sl, keys[n].h160);
+                }
+                secure_zero(k, sizeof k);
+                secure_zero(c, sizeof c);
+                if (!ok) continue;
                 keys[n].keyidx = i; keys[n].branch = WOT_BRANCH(t, b);
                 keys[n].hdkey = 0;                     /* 0 = the wallet's own seed */
+                keys[n].desc_idx = 0;
                 n++;
             }
         }
@@ -582,11 +689,14 @@ int wop_keyset(const rpc_wallet* w, wscan_key* keys, int cap){
           for (unsigned i = 0; i < WOP_HDK_WINDOW && n + 2 <= cap; i++)
               for (int b = 0; b <= 1; b++){
                   unsigned char k[32], pub[33];
-                  if (!wop_hdk_derive(h, i, b, k)) continue;
-                  scalar_to_pubkey(pub, k);
+                  int ok = wop_hdk_derive(h, i, b, k);
+                  if (ok) scalar_to_pubkey(pub, k);
+                  secure_zero(k, sizeof k);
+                  if (!ok) continue;
                   hash160(keys[n].h160, pub, 33);
                   keys[n].keyidx = i; keys[n].branch = (unsigned char)b;
                   keys[n].hdkey = (unsigned char)h;
+                  keys[n].desc_idx = 0;
                   n++;
               } }
     qsort(keys, (size_t)n, sizeof keys[0], wscan_key_cmp);
@@ -658,7 +768,7 @@ static int cmd_importdescriptors(const rj_val* params, const rpc_wallet* w,
                      rg->items[1]->typ == RJ_NUM)
                 range = strtol(rg->items[1]->str, NULL, 10) + 1;
             if (range < 1) range = 1;
-            if (range > WOP_SCAN_KEYS) range = WOP_SCAN_KEYS;
+            if (range > WOP_MAX_DESC_RANGE) range = WOP_MAX_DESC_RANGE;
         }
         int dup = 0;
         for (int k = 0; k < g_wd_n; k++) if (!strcmp(g_wd[k].desc, norm)){ dup = 1; break; }
@@ -698,14 +808,26 @@ int rpc_wops_watch_newaddress(char* out, long cap, long* ec, const char** em){
     if (wop_descs_load() < 1)
         return wop_err(ec, em, -4, "watch-only wallet has no descriptors: importdescriptors first");
     wop_desc_t* d = &g_wd[0];
-    if (d->next >= d->range)
-        return wop_err(ec, em, -4, "descriptor range exhausted");
+    if (d->next >= d->range){
+        if (strstr(d->desc, "/*") && d->range < WOP_MAX_DESC_RANGE){
+            d->range += WOP_SCAN_KEYS;
+            if (d->range > WOP_MAX_DESC_RANGE) d->range = WOP_MAX_DESC_RANGE;
+            g_wk_n = -1;
+        } else {
+            return wop_err(ec, em, -4, "descriptor range exhausted");
+        }
+    }
     char err[128];
     if (!rpc_desc_address_at(d->desc, d->next, out, cap, err, sizeof err)){
         snprintf(perr, sizeof perr, "%s", err);
         return wop_err(ec, em, -4, perr);
     }
     d->next++;
+    if (d->next + 20 >= d->range && strstr(d->desc, "/*") && d->range < WOP_MAX_DESC_RANGE){
+        d->range += WOP_SCAN_KEYS;
+        if (d->range > WOP_MAX_DESC_RANGE) d->range = WOP_MAX_DESC_RANGE;
+        g_wk_n = -1;
+    }
     wop_descs_save();
     return 1;
 }
@@ -723,14 +845,26 @@ int rpc_wops_watch_changeaddress(char* out, long cap, long* ec, const char** em)
             break;
         }
     }
-    if (d->next >= d->range)
-        return wop_err(ec, em, -4, "descriptor range exhausted");
+    if (d->next >= d->range){
+        if (strstr(d->desc, "/*") && d->range < WOP_MAX_DESC_RANGE){
+            d->range += WOP_SCAN_KEYS;
+            if (d->range > WOP_MAX_DESC_RANGE) d->range = WOP_MAX_DESC_RANGE;
+            g_wk_n = -1;
+        } else {
+            return wop_err(ec, em, -4, "descriptor range exhausted");
+        }
+    }
     char err[128];
     if (!rpc_desc_address_at(d->desc, d->next, out, cap, err, sizeof err)){
         snprintf(perr, sizeof perr, "%s", err);
         return wop_err(ec, em, -4, perr);
     }
     d->next++;
+    if (d->next + 20 >= d->range && strstr(d->desc, "/*") && d->range < WOP_MAX_DESC_RANGE){
+        d->range += WOP_SCAN_KEYS;
+        if (d->range > WOP_MAX_DESC_RANGE) d->range = WOP_MAX_DESC_RANGE;
+        g_wk_n = -1;
+    }
     wop_descs_save();
     return 1;
 }
@@ -852,27 +986,30 @@ int rpc_wops_address_ownership(const rpc_wallet* w, const unsigned char* spk, un
     return 1;
 }
 
-#define WOP_MAXREC 200000
-static wscan_rec* g_wop_recs;
+static wscan_rec* g_wop_recs = NULL;
 static long g_wop_nrec = -1;
 static long g_wop_tipscanned = -1;
 static unsigned char g_wop_tiphash[32];
 static int g_wop_have_tiphash = 0;
 
-/* Load the record file once per process; re-loaded after a rescan or catch-up. */
+/* Load the record file dynamically (no fixed 200k ceiling); reloaded after a
+ * rescan, catch-up, or wallet switch. */
 static long wop_records(wscan_rec** out){
     if (g_wop_nrec < 0){
-        if (!g_wop_recs) g_wop_recs = malloc((size_t)WOP_MAXREC * sizeof *g_wop_recs);
-        if (!g_wop_recs){ *out = NULL; return 0; }
+        free(g_wop_recs);
+        g_wop_recs = NULL;
         char pb[512];
-        g_wop_nrec = wscan_read_ex(wop_path(WOP_SCAN_REL, pb, sizeof pb),
-                                   g_wop_recs, WOP_MAXREC, &g_wop_tipscanned,
-                                   g_wop_tiphash, &g_wop_have_tiphash);
+        long got = wscan_read_alloc(wop_path(WOP_SCAN_REL, pb, sizeof pb),
+                                    &g_wop_recs, &g_wop_tipscanned,
+                                    g_wop_tiphash, &g_wop_have_tiphash);
+        g_wop_nrec = got >= 0 ? got : 0;
     }
     *out = g_wop_recs;
     return g_wop_nrec;
 }
 static void wop_records_invalidate(void){
+    free(g_wop_recs);
+    g_wop_recs = NULL;
     g_wop_nrec = -1; g_wop_tipscanned = -1;
     memset(g_wop_tiphash, 0, sizeof g_wop_tiphash);
     g_wop_have_tiphash = 0;
@@ -1062,6 +1199,7 @@ static int wop_confs(unsigned int height){
     if (tip < 0 || (long)height > tip) return 0;
     return (int)(tip - (long)height + 1);
 }
+long rpc_wops_tip_height(void){ return g_wops_tip ? g_wops_tip() : -1; }
 
 /* Look one of the wallet's own outputs up by outpoint, for the signer:
  * signrawtransactionwithwallet must know each input's value and
@@ -1129,6 +1267,8 @@ static void wop_coin_scripts(const void* wseed, const wscan_rec* r,
             scalar_to_pubkey(pub, kk);
             rpc_wops_type_spk(t, pub, spk, spklen, h20);
         }
+        secure_zero(kk, sizeof kk);
+        secure_zero(cc, sizeof cc);
     } else if (t == WOT_LEGACY){
         spk[0]=0x76; spk[1]=0xa9; spk[2]=0x14; memcpy(spk+3, h160, 20);
         spk[23]=0x88; spk[24]=0xac; *spklen = 25;
@@ -1141,6 +1281,8 @@ static void wop_coin_scripts(const void* wseed, const wscan_rec* r,
             scalar_to_pubkey(pub, kk); hash160(kh, pub, 33);
             redeem[0]=0x00; redeem[1]=0x14; memcpy(redeem+2, kh, 20); *redeemlen = 22;
         }
+        secure_zero(kk, sizeof kk);
+        secure_zero(cc, sizeof cc);
     } else {
         spk[0]=0x00; spk[1]=0x14; memcpy(spk+2, h160, 20); *spklen = 22;
     }
@@ -1241,6 +1383,8 @@ static int wf_coins(const rpc_wallet* w, wf_coin* out, int cap, int minconf){
     for (long i = 0; i < n && m < cap; i++){
         if (recs[i].kind != 0) continue;
         if (wop_confs(recs[i].height) < minconf) continue;
+        /* Coinbase outputs require 100 confirmations before they are spendable. */
+        if (recs[i].is_coinbase && wop_confs(recs[i].height) < 100) continue;
         /* -spendzeroconfchange=0: our own unconfirmed change stays put */
         if (!g_wdef.spendzeroconfchange && WOT_CHAIN(recs[i].branch) == 1 && wop_confs(recs[i].height) < 1) continue;
         int spent = 0;
@@ -1250,6 +1394,13 @@ static int wf_coins(const rpc_wallet* w, wf_coin* out, int cap, int minconf){
         if (spent) continue;
         if (wop_mempool_outpoint_spent(recs[i].txid, recs[i].vout)) continue;
         if (rpc_wops_is_locked(recs[i].txid, recs[i].vout)) continue;
+        { char txh[65]; static const char* H = "0123456789abcdef";
+          for (int k = 0; k < 32; k++){
+              unsigned char b = recs[i].txid[31 - k];
+              txh[k*2] = H[b >> 4]; txh[k*2+1] = H[b & 15];
+          }
+          txh[64] = 0;
+          if (rpc_wops_is_abandoned(txh)) continue; }
         /* avoid_reuse: skip a coin paying a destination this wallet has
          * already spent from. Storing the flag and then selecting the coin
          * anyway would tell the caller the wallet avoids reuse when it does
@@ -1317,10 +1468,45 @@ int rpc_wops_test_coin_script(const void* wseed, int type, int chain, unsigned k
 
 /* ---- fee rate -----------------------------------------------------------
  * Ask the node's own estimator (rpc_node's estimatesmartfee, an EMA over
- * accepted transactions). When it has no estimate -- a fresh node, an empty
- * mempool -- fall back to the minimum relay rate rather than inventing a
- * confident number. Returned in satoshis per 1000 vbytes, Core's unit. */
-#define WF_MIN_RELAY_SAT_KVB 1000
+ * accepted transactions). Aligned with node_config.c's Core v30 default
+ * -minrelaytxfee (100 sat/kvB = 0.1 sat/vB). */
+#define WF_MIN_RELAY_SAT_KVB 100
+
+static unsigned long wf_change_spklen(void){
+    int ch_t = rpc_wops_default_type(1);
+    if (ch_t == WOT_LEGACY)      return 25;
+    if (ch_t == WOT_P2SH_SEGWIT) return 23;
+    if (ch_t == WOT_BECH32M)     return 34;
+    return 22;
+}
+static unsigned long long wf_change_spend_vsize(int ch_t){
+    if (ch_t == WOT_LEGACY)      return 148ULL;
+    if (ch_t == WOT_P2SH_SEGWIT) return 91ULL;
+    if (ch_t == WOT_BECH32M)     return 58ULL;
+    return 68ULL;
+}
+/* Core GetDustThreshold at default -dustrelayfee (3000 sat/kvB). */
+static unsigned long long wf_dust_threshold_spk(const unsigned char* spk, unsigned long spklen){
+    if (spklen >= 2 && spk[0] == 0x6a) return 0; /* OP_RETURN is unspendable */
+    int is_wit = (spklen >= 4 && spklen <= 42 &&
+                  (spk[0] == 0x00 || (spk[0] >= 0x51 && spk[0] <= 0x60)) &&
+                  (unsigned long)spk[1] + 2 == spklen);
+    unsigned long long out_sz = 8ULL + (spklen < 0xfd ? 1ULL : 3ULL) + (unsigned long long)spklen;
+    unsigned long long spend_sz = is_wit ? 67ULL : 148ULL;
+    return (out_sz + spend_sz) * 3ULL; /* 3000 sat/kvB = 3 sat/vB */
+}
+static unsigned long long wf_change_dust(void){
+    int ch_t = rpc_wops_default_type(1);
+    unsigned long csl = wf_change_spklen();
+    unsigned long long out_sz = 8ULL + 1ULL + (unsigned long long)csl;
+    unsigned long long spend_sz = wf_change_spend_vsize(ch_t);
+    unsigned long long d = (out_sz + (ch_t == WOT_BECH32 || ch_t == WOT_BECH32M ? 67ULL : 148ULL)) * 3ULL;
+    if (g_wdef.discardfee_satkvb > 0){
+        unsigned long long d2 = ((out_sz + spend_sz) * (unsigned long long)g_wdef.discardfee_satkvb + 999ULL) / 1000ULL;
+        if (d2 > d) d = d2;
+    }
+    return d;
+}
 
 static unsigned long long wf_feerate_sat_kvb(int conf_target){
     rj_val* p = rj_arr();
@@ -1388,24 +1574,17 @@ static int wf_select(wf_coin* coins, int ncoins, unsigned long long target,
         while (j >= 0 && (consolidate ? coins[j].value > k.value : coins[j].value < k.value)){ coins[j+1] = coins[j]; j--; }
         coins[j+1] = k;
     }
-    /* -discardfee: change that would be dust at that rate (Core's
-     * GetDustThreshold over a P2WPKH output + its ~68 vB spend) is given to
-     * the miner instead of creating an output nobody would spend */
-    unsigned long long dust = WF_DUST_SAT;
-    if (g_wdef.discardfee_satkvb > 0){
-        unsigned long long d = ((31ULL + 68ULL) * (unsigned long long)g_wdef.discardfee_satkvb + 999) / 1000;
-        if (d > dust) dust = d;
-    }
+    unsigned long long dust = wf_change_dust();
+    unsigned long ch_spklen = wf_change_spklen();
     unsigned long long sum = 0;
     int n = 0;
     long in_wu = 0;                                   /* WAL-2: weight of the inputs picked so far */
     for (int i = 0; i < ncoins && n < WF_MAX_IN; i++){
         pick[n++] = i;
         sum += coins[i].value;
-        /* fee for this input count, WITH a change output -- assume change
-         * until we find we do not need it, so we never under-pay */
+        /* fee for this input count, WITH a change output sized for actual -changetype */
         in_wu += wf_in_wu(WOT_TYPE(coins[i].branch));      /* WAL-2: per type */
-        long wu = WF_OVERHEAD_WU + in_wu + out_wu + wf_out_wu(22);
+        long wu = WF_OVERHEAD_WU + in_wu + out_wu + wf_out_wu(ch_spklen);
         unsigned long long fee = ((unsigned long long)wf_vsize(wu) * feerate_kvb + 999) / 1000;
         if (sum < target + fee) continue;
         unsigned long long change = sum - target - fee;
@@ -1434,9 +1613,16 @@ static long wf_vi(unsigned char* o, unsigned long long v){
 }
 typedef struct { unsigned long long value; unsigned char spk[64]; unsigned long spklen; } wf_out;
 
-static long wf_build_unsigned(unsigned char* o, const wf_coin* coins, const int* pick, int nin,
-                              const wf_out* outs, int nout){
+static long wf_build_unsigned_ex(unsigned char* o, const wf_coin* coins, const int* pick, int nin,
+                                 const wf_out* outs, int nout, int replaceable_opt){
     long p = 0;
+    int rbf = replaceable_opt >= 0 ? (replaceable_opt != 0) : (g_wdef.walletrbf != 0);
+    unsigned int seq = rbf ? 0xfffffffdu : 0xfffffffeu;
+    unsigned int locktime = 0;
+    if (g_wops_tip){
+        long tip = g_wops_tip();
+        if (tip > 0 && tip < 500000000L) locktime = (unsigned int)tip;
+    }
     for (int i=0;i<4;i++) o[p++] = (unsigned char)(2 >> (8*i));      /* version 2 */
     p += wf_vi(o + p, (unsigned long long)nin);
     for (int i = 0; i < nin; i++){
@@ -1444,8 +1630,7 @@ static long wf_build_unsigned(unsigned char* o, const wf_coin* coins, const int*
         unsigned int vo = coins[pick[i]].vout;
         for (int k=0;k<4;k++) o[p++] = (unsigned char)(vo >> (8*k));
         o[p++] = 0x00;                                              /* empty scriptSig */
-        { unsigned int seq = g_wdef.walletrbf ? 0xfffffffdu : 0xfffffffeu;        /* -walletrbf */
-          for (int k=0;k<4;k++) o[p++] = (unsigned char)(seq >> (8*k)); }
+        for (int k=0;k<4;k++) o[p++] = (unsigned char)(seq >> (8*k));
     }
     p += wf_vi(o + p, (unsigned long long)nout);
     for (int i = 0; i < nout; i++){
@@ -1453,7 +1638,7 @@ static long wf_build_unsigned(unsigned char* o, const wf_coin* coins, const int*
         p += wf_vi(o + p, outs[i].spklen);
         memcpy(o + p, outs[i].spk, outs[i].spklen); p += (long)outs[i].spklen;
     }
-    for (int k=0;k<4;k++) o[p++] = 0x00;                            /* locktime 0 */
+    for (int k=0;k<4;k++) o[p++] = (unsigned char)(locktime >> (8*k));
     return p;
 }
 
@@ -1500,12 +1685,14 @@ static void bf_fmt_money(long long sat, char* out, size_t cap){
     if (l && out[l-1] == '.') out[--l] = 0;
 }
 
-static int wf_fund_ex(const rpc_wallet* w, const wf_out* outs, int nout,
-                      int conf_target, unsigned long long explicit_rate_sat_kvb,
-                      const rj_val* explicit_inputs,
-                      char** hex_out, rj_val** prevtxs_out,
-                      unsigned long long* fee_out, int* changepos_out,
-                      long* ec, const char** em){
+static int wf_fund_opts(const rpc_wallet* w, const wf_out* outs, int nout,
+                        int conf_target, unsigned long long explicit_rate_sat_kvb,
+                        const rj_val* explicit_inputs,
+                        unsigned long long subtract_mask, int replaceable_opt,
+                        int change_pos_opt,
+                        char** hex_out, rj_val** prevtxs_out,
+                        unsigned long long* fee_out, int* changepos_out,
+                        long* ec, const char** em){
     *hex_out = NULL; *prevtxs_out = NULL; *changepos_out = -1;
     if (wop_need_wallet(w, ec, em)) return 0;
     wop_auto_catchup(w);
@@ -1554,24 +1741,42 @@ static int wf_fund_ex(const rpc_wallet* w, const wf_out* outs, int nout,
                                    "fallbackfee or specify a fee rate.");          /* Core's text */
     int pick[WF_MAX_IN];
     unsigned long long fee = 0, change = 0;
-    /* ---- Branch-and-Bound first (Core SelectCoinsBnB; wallet_bnb.c) ----
-     * A changeless solution beats every change-making one: no change output
-     * to pay for now, no future fee to spend it. Effective values subtract
-     * each input's own fee; the BnB target is the recipients plus the
-     * NON-input fees (overhead + recipient outputs, no change); the window
-     * is what change would cost -- creating it now at the target rate plus
-     * spending it later at Core's DEFAULT_DISCARD_FEE (10000 sat/kvB over a
-     * ~68 vbyte P2WPKH input). Falls back to the iterative largest-first
-     * selector below whenever BnB finds nothing. */
+    unsigned long ch_spklen = wf_change_spklen();
+    int ch_type = rpc_wops_default_type(1);
+    unsigned long long ch_dust = wf_change_dust();
     int nin = -1;
-    {
+    if (subtract_mask != 0){
+        /* subtractfeefromamount: sum_inputs = target + change, fee comes out of subtracted recipients. */
+        for (int i = 1; i < nc; i++){
+            wf_coin k = coins[i]; int j = i - 1;
+            while (j >= 0 && coins[j].value < k.value){ coins[j+1] = coins[j]; j--; }
+            coins[j+1] = k;
+        }
+        unsigned long long sum = 0; long in_wu = 0; int n = 0;
+        for (int i = 0; i < nc && n < WF_MAX_IN; i++){
+            pick[n++] = i; sum += coins[i].value;
+            in_wu += wf_in_wu(WOT_TYPE(coins[i].branch));
+            if (sum < target) continue;
+            unsigned long long raw_chg = sum - target;
+            if (raw_chg >= ch_dust){
+                long wu = WF_OVERHEAD_WU + in_wu + out_wu + wf_out_wu(ch_spklen);
+                fee = ((unsigned long long)wf_vsize(wu) * rate + 999ULL) / 1000ULL;
+                change = raw_chg;
+            } else {
+                long wu = WF_OVERHEAD_WU + in_wu + out_wu;
+                fee = ((unsigned long long)wf_vsize(wu) * rate + 999ULL) / 1000ULL;
+                /* Drop dust change into miner fee: recipient only pays max(0, fee - raw_chg) if raw_chg > 0 */
+                if (fee > raw_chg) fee -= raw_chg;
+                else fee = 0;
+                change = 0;
+            }
+            nin = n;
+            break;
+        }
+    } else {
         extern long wallet_bnb_select(const unsigned long long*, const long long*, int,
                                       unsigned long long, unsigned long long, int*, int);
         static int order[4096]; static unsigned long long eff[4096];
-        /* WAL-2: effective value is value minus the cost of SPENDING THIS
-         * COIN, and that cost depends on its type -- a legacy input costs
-         * more than twice a taproot one. A flat figure made large legacy
-         * coins look better than they are and small taproot ones worse. */
         int ne = 0;
         for (int i = 0; i < nc && ne < 4096; i++){
             unsigned long long in_fee =
@@ -1586,8 +1791,8 @@ static int wf_fund_ex(const rpc_wallet* w, const wf_out* outs, int nout,
         long base_wu = WF_OVERHEAD_WU + out_wu;
         unsigned long long base_fee = ((unsigned long long)wf_vsize(base_wu) * rate + 999) / 1000;
         unsigned long long change_out_cost =
-            ((unsigned long long)wf_vsize(wf_out_wu(22)) * rate + 999) / 1000;
-        unsigned long long change_spend_cost = (68ULL * 10000ULL + 999) / 1000;
+            ((unsigned long long)wf_vsize(wf_out_wu(ch_spklen)) * rate + 999) / 1000;
+        unsigned long long change_spend_cost = (wf_change_spend_vsize(ch_type) * 10000ULL + 999) / 1000;
         int bpick[WF_MAX_IN];
         long bn = wallet_bnb_select(eff, NULL, ne, target + base_fee,
                                     change_out_cost + change_spend_cost,
@@ -1599,20 +1804,13 @@ static int wf_fund_ex(const rpc_wallet* w, const wf_out* outs, int nout,
             fee = sum - target;               /* changeless: the excess is fee */
             change = 0;
         }
-        /* CC-10 (2026-09-06): Core runs BnB, knapsack and SRD and keeps the
-         * selection with the least WASTE (wallet/coinselection.cpp
-         * GetSelectionWaste). BnB is only accepted when its excess is under
-         * the cost of change, so when it succeeds it wins; when it does not,
-         * this wallet fell straight to largest-first (wf_select). Now the two
-         * change-making selectors run over the same effective values and the
-         * lower-waste one is taken; largest-first remains the last resort. */
         if (nin < 0 && ne > 0){
             extern long wallet_knapsack_select(const unsigned long long*, int, unsigned long long, unsigned long long, int*, int, unsigned long long);
             extern long wallet_srd_select(const unsigned long long*, int, unsigned long long, unsigned long long, int*, int, unsigned long long);
             extern long long wallet_selection_waste(const unsigned long long*, const long long*, const int*, long, unsigned long long, unsigned long long);
             int kp[WF_MAX_IN], sp[WF_MAX_IN];
             unsigned long long chg_cost = change_out_cost + change_spend_cost;
-            unsigned long long min_change = 50000ULL + change_out_cost;          /* Core CHANGE_LOWER + the change output's fee */
+            unsigned long long min_change = 50000ULL + change_out_cost;
             unsigned long long seed = (unsigned long long)time(NULL) * 0x9e3779b97f4a7c15ULL ^ (unsigned long long)target;
             long kn = wallet_knapsack_select(eff, ne, target + base_fee, min_change, kp, WF_MAX_IN, seed);
             long sn = wallet_srd_select(eff, ne, target + base_fee, chg_cost, sp, WF_MAX_IN, seed ^ 0x5555555555555555ULL);
@@ -1626,19 +1824,17 @@ static int wf_fund_ex(const rpc_wallet* w, const wf_out* outs, int nout,
                 unsigned long long total_fee = base_fee + in_fees + change_out_cost;
                 if (sum >= target + total_fee){
                     nin = (int)bestn; fee = total_fee; change = sum - target - total_fee;
-                    if (change < 546ULL){ fee += change; change = 0; }         /* dust change folds into the fee, as Core does */
+                    if (change < ch_dust){ fee += change; change = 0; }
                 }
             }
         }
+        if (nin < 0)
+            nin = wf_select(coins, nc, target, out_wu, rate, pick, &fee, &change);
     }
-    if (nin < 0)
-        nin = wf_select(coins, nc, target, out_wu, rate, pick, &fee, &change);
-    /* -avoidpartialspends / -maxapsfee: once a destination is being spent
-     * from, spend EVERYTHING that sits on it -- if the extra inputs cost at
-     * most maxapsfee (Core: 0 by default, -1 = regardless of cost). Only the
-     * change-making path can absorb extra inputs; a changeless BnB pick is
-     * left alone (extending it would need a change output). */
-    if (nin > 0 && change > 0 && (g_wdef.avoidpartialspends || g_wdef.maxapsfee_sat != 0) && nin < WF_MAX_IN){
+    /* -avoidpartialspends / -maxapsfee: safe checked arithmetic so uneconomic
+     * UTXOs can never underflow unsigned `change`! */
+    if (nin > 0 && change > 0 && subtract_mask == 0 &&
+        (g_wdef.avoidpartialspends || g_wdef.maxapsfee_sat != 0) && nin < WF_MAX_IN){
         unsigned long long extra_fee = 0, extra_val = 0; int added = 0;
         for (int i = 0; i < nc && nin + added < WF_MAX_IN; i++){
             int picked = 0; for (int k = 0; k < nin + added; k++) if (pick[k] == i){ picked = 1; break; }
@@ -1648,9 +1844,15 @@ static int wf_fund_ex(const rpc_wallet* w, const wf_out* outs, int nout,
             unsigned long long f1 = ((unsigned long long)wf_vsize(wf_in_wu(WOT_TYPE(coins[i].branch))) * rate + 999) / 1000;
             if (g_wdef.maxapsfee_sat >= 0 && extra_fee + f1 > (unsigned long long)g_wdef.maxapsfee_sat && !g_wdef.avoidpartialspends) break;
             if (g_wdef.maxapsfee_sat >= 0 && g_wdef.avoidpartialspends && extra_fee + f1 > (unsigned long long)g_wdef.maxapsfee_sat && g_wdef.maxapsfee_sat > 0) break;
+            /* Never let adding an uneconomic UTXO underflow `change`. */
+            if (change + extra_val + coins[i].value < extra_fee + f1) continue;
             pick[nin + added++] = i; extra_fee += f1; extra_val += coins[i].value;
         }
-        if (added){ nin += added; fee += extra_fee; change += extra_val - extra_fee; }
+        if (added && change + extra_val >= extra_fee){
+            nin += added; fee += extra_fee;
+            change = change + extra_val - extra_fee;
+            if (change < ch_dust){ fee += change; change = 0; }
+        }
     }
     if (nin < 0){
         unsigned long long have = 0;
@@ -1662,10 +1864,33 @@ static int wf_fund_ex(const rpc_wallet* w, const wf_out* outs, int nout,
                  have/100000000ULL, have%100000000ULL, rate);
         return wop_err(ec, em, -6, msg);
     }
-    /* outputs + change */
+    /* outputs + subtractfeefromamount + change */
     wf_out all[64];
     int n_all = 0;
     for (int i = 0; i < nout && n_all < 63; i++) all[n_all++] = outs[i];
+    if (subtract_mask != 0){
+        int n_sub = 0;
+        for (int i = 0; i < n_all; i++) if (i < 64 && (subtract_mask & (1ULL << i))) n_sub++;
+        if (n_sub > 0){
+            unsigned long long per = fee / (unsigned long long)n_sub;
+            unsigned long long rem = fee % (unsigned long long)n_sub;
+            int first = 1;
+            for (int i = 0; i < n_all; i++){
+                if (i >= 64 || !(subtract_mask & (1ULL << i))) continue;
+                unsigned long long cut = per + (first ? rem : 0ULL);
+                first = 0;
+                unsigned long long odust = wf_dust_threshold_spk(all[i].spk, all[i].spklen);
+                if (all[i].value <= cut || all[i].value - cut < odust)
+                    return wop_err(ec, em, -4, "The transaction amount is too small to pay the fee");
+                all[i].value -= cut;
+            }
+            /* Recompute true total fee = sum(in) - sum(out) - change */
+            unsigned long long sum_in = 0, sum_out = 0;
+            for (int i = 0; i < nin; i++) sum_in += coins[pick[i]].value;
+            for (int i = 0; i < n_all; i++) sum_out += all[i].value;
+            fee = sum_in - sum_out - change;
+        }
+    }
     if (change > 0){
         unsigned char cspk[64]; unsigned long cslen = 0;
         if (g_aw_watchonly && (!w || !w->seed)){
@@ -1678,20 +1903,33 @@ static int wf_fund_ex(const rpc_wallet* w, const wf_out* outs, int nout,
             unsigned ch_i = rpc_wops_next_addr_index(ch_t, 1);
             unsigned cpath[5]; rpc_wops_type_path(ch_t, ch_i, 1, cpath);
             unsigned char ck[32], cc2[32], cpub[33], ch20[20];
-            if (!w || !w->seed || bip32_derive_path(ck, cc2, w->seed, 64, cpath, 5) != 1)
+            int ok = (w && w->seed && bip32_derive_path(ck, cc2, w->seed, 64, cpath, 5) == 1);
+            if (ok){
+                scalar_to_pubkey(cpub, ck);
+                ok = rpc_wops_type_spk(ch_t, cpub, cspk, &cslen, ch20);
+            }
+            secure_zero(ck, sizeof ck);
+            secure_zero(cc2, sizeof cc2);
+            if (!ok)
                 return wop_err(ec, em, -4, "cannot derive a change address");
-            scalar_to_pubkey(cpub, ck);
-            if (!rpc_wops_type_spk(ch_t, cpub, cspk, &cslen, ch20))
-                return wop_err(ec, em, -4, "cannot build change scriptPubKey");
         }
-        all[n_all].value = change;
-        memcpy(all[n_all].spk, cspk, cslen);
-        all[n_all].spklen = cslen;
-        *changepos_out = n_all;
+        int cpos = n_all;
+        if (change_pos_opt >= 0 && change_pos_opt <= n_all){
+            cpos = change_pos_opt;
+        } else if (n_all > 0){
+            unsigned int rnd = 0;
+            if (bmc_csprng_fill(&rnd, sizeof rnd) == 0)
+                cpos = (int)(rnd % (unsigned int)(n_all + 1));
+        }
+        for (int k = n_all; k > cpos; k--) all[k] = all[k - 1];
+        all[cpos].value = change;
+        memcpy(all[cpos].spk, cspk, cslen);
+        all[cpos].spklen = cslen;
+        *changepos_out = cpos;
         n_all++;
     }
     static unsigned char raw[200000];
-    long rlen = wf_build_unsigned(raw, coins, pick, nin, all, n_all);
+    long rlen = wf_build_unsigned_ex(raw, coins, pick, nin, all, n_all, replaceable_opt);
     char* hx = malloc((size_t)rlen * 2 + 1);
     if (!hx) return wop_err(ec, em, -7, "out of memory");
     wf_hex(hx, raw, rlen);
@@ -1749,6 +1987,17 @@ static int wf_fund_ex(const rpc_wallet* w, const wf_out* outs, int nout,
     }
     *hex_out = hx; *prevtxs_out = pv; *fee_out = fee;
     return 1;
+}
+
+static int wf_fund_ex(const rpc_wallet* w, const wf_out* outs, int nout,
+                      int conf_target, unsigned long long explicit_rate_sat_kvb,
+                      const rj_val* explicit_inputs,
+                      char** hex_out, rj_val** prevtxs_out,
+                      unsigned long long* fee_out, int* changepos_out,
+                      long* ec, const char** em){
+    return wf_fund_opts(w, outs, nout, conf_target, explicit_rate_sat_kvb,
+                        explicit_inputs, 0, -1, -1,
+                        hex_out, prevtxs_out, fee_out, changepos_out, ec, em);
 }
 
 static int wf_fund(const rpc_wallet* w, const wf_out* outs, int nout,
@@ -1832,6 +2081,8 @@ static int wf_outs_from_obj(const rj_val* o, wf_out* outs, int cap, int* n_out,
             snprintf(msg, sizeof msg, "Invalid Bitcoin address: %s", addr);
             return wop_err(ec, em, -5, msg);
         }
+        if ((unsigned long long)sat < wf_dust_threshold_spk(w->spk, w->spklen))
+            return wop_err(ec, em, -4, "Transaction amount too small");
         w->value = (unsigned long long)sat;
         (*n_out)++;
     }
@@ -1849,9 +2100,33 @@ static int cmd_sendtoaddress(const rj_val* params, const rpc_wallet* w,
     wf_out o;
     if (!wf_addr_spk(addr, o.spk, &o.spklen))
         return wop_err(ec, em, -5, "Invalid Bitcoin address");
+    if ((unsigned long long)sat < wf_dust_threshold_spk(o.spk, o.spklen))
+        return wop_err(ec, em, -4, "Transaction amount too small");
     o.value = (unsigned long long)sat;
+    /* Optional Core positional args:
+     *   [4] subtractfeefromamount (bool)
+     *   [5] replaceable (bool)
+     *   [6] conf_target (int)
+     *   [9] fee_rate (sat/vB) */
+    unsigned long long sub_mask = 0;
+    int replaceable = -1, conf_target = 6;
+    unsigned long long explicit_rate = 0;
+    if (params->nitems >= 5 && params->items[4]->typ == RJ_BOOL && params->items[4]->str && params->items[4]->str[0] == '1')
+        sub_mask = 1ULL;
+    if (params->nitems >= 6 && params->items[5]->typ == RJ_BOOL && params->items[5]->str)
+        replaceable = (params->items[5]->str[0] == '1');
+    if (params->nitems >= 7 && params->items[6]->typ == RJ_NUM && params->items[6]->str){
+        int ct = (int)strtol(params->items[6]->str, NULL, 10);
+        if (ct > 0 && ct <= 1008) conf_target = ct;
+    }
+    if (params->nitems >= 10 && params->items[9]->typ == RJ_NUM && params->items[9]->str){
+        double sat_vb = strtod(params->items[9]->str, NULL);
+        if (sat_vb <= 0.0 || sat_vb >= 1e7) return wop_err(ec, em, -3, "Invalid fee_rate");
+        explicit_rate = (unsigned long long)(sat_vb * 1000.0 + 0.5);
+    }
     char* hex; rj_val* pv; unsigned long long fee; int cp;
-    if (!wf_fund(w, &o, 1, 6, &hex, &pv, &fee, &cp, ec, em)) return 0;
+    if (!wf_fund_opts(w, &o, 1, conf_target, explicit_rate, NULL,
+                      sub_mask, replaceable, -1, &hex, &pv, &fee, &cp, ec, em)) return 0;
     char* sgn;
     if (!wf_sign(w, hex, pv, &sgn, ec, em)){ free(hex); return 0; }
     free(hex);
@@ -1865,17 +2140,48 @@ static int cmd_sendtoaddress(const rj_val* params, const rpc_wallet* w,
 
 static int cmd_sendmany(const rj_val* params, const rpc_wallet* w,
                         long* ec, const char** em, rj_val** res){
-    /* Core's signature is sendmany "" {addr:amt,...}; the first argument is
-     * a legacy dummy that must be empty. */
+    /* Core's signature is sendmany "" {addr:amt,...} ( minconf comment subtractfeefrom replaceable conf_target estimate_mode fee_rate ) */
     const rj_val* amounts = NULL;
+    int off = 0;
     if (params && params->typ == RJ_ARR){
-        if (params->nitems >= 2 && params->items[1]->typ == RJ_OBJ) amounts = params->items[1];
-        else if (params->nitems >= 1 && params->items[0]->typ == RJ_OBJ) amounts = params->items[0];
+        if (params->nitems >= 2 && params->items[1]->typ == RJ_OBJ){ amounts = params->items[1]; off = 1; }
+        else if (params->nitems >= 1 && params->items[0]->typ == RJ_OBJ){ amounts = params->items[0]; off = 0; }
     }
     wf_out outs[32]; int nout;
     if (!wf_outs_from_obj(amounts, outs, 32, &nout, ec, em)) return 0;
+    unsigned long long sub_mask = 0;
+    int replaceable = -1, conf_target = 6;
+    unsigned long long explicit_rate = 0;
+    if (params && params->typ == RJ_ARR){
+        size_t i_sub = (size_t)(off + 3);
+        size_t i_rbf = (size_t)(off + 4);
+        size_t i_ct  = (size_t)(off + 5);
+        size_t i_fr  = (size_t)(off + 7);
+        if (params->nitems > i_sub && params->items[i_sub]->typ == RJ_ARR){
+            const rj_val* sa = params->items[i_sub];
+            for (size_t q = 0; q < sa->nitems; q++){
+                if (sa->items[q]->typ != RJ_STR) continue;
+                for (int k = 0; k < nout && k < 32; k++){
+                    if (!strcmp(amounts->members[k].key, sa->items[q]->str))
+                        sub_mask |= (1ULL << k);
+                }
+            }
+        }
+        if (params->nitems > i_rbf && params->items[i_rbf]->typ == RJ_BOOL && params->items[i_rbf]->str)
+            replaceable = (params->items[i_rbf]->str[0] == '1');
+        if (params->nitems > i_ct && params->items[i_ct]->typ == RJ_NUM && params->items[i_ct]->str){
+            int ct = (int)strtol(params->items[i_ct]->str, NULL, 10);
+            if (ct > 0 && ct <= 1008) conf_target = ct;
+        }
+        if (params->nitems > i_fr && params->items[i_fr]->typ == RJ_NUM && params->items[i_fr]->str){
+            double sat_vb = strtod(params->items[i_fr]->str, NULL);
+            if (sat_vb <= 0.0 || sat_vb >= 1e7) return wop_err(ec, em, -3, "Invalid fee_rate");
+            explicit_rate = (unsigned long long)(sat_vb * 1000.0 + 0.5);
+        }
+    }
     char* hex; rj_val* pv; unsigned long long fee; int cp;
-    if (!wf_fund(w, outs, nout, 6, &hex, &pv, &fee, &cp, ec, em)) return 0;
+    if (!wf_fund_opts(w, outs, nout, conf_target, explicit_rate, NULL,
+                      sub_mask, replaceable, -1, &hex, &pv, &fee, &cp, ec, em)) return 0;
     char* sgn;
     if (!wf_sign(w, hex, pv, &sgn, ec, em)){ free(hex); return 0; }
     free(hex);
@@ -1965,15 +2271,50 @@ static int cmd_sendall(const rj_val* params, const rpc_wallet* w,
     unsigned long long sum = 0;
     int pick[WF_MAX_IN];
     for (int i = 0; i < nc; i++){ pick[i] = i; sum += coins[i].value; }
-    unsigned long long rate = wf_feerate_sat_kvb(6);
+    int conf_target = 6, replaceable = -1;
+    unsigned long long explicit_rate = 0;
+    if (params->nitems >= 2 && params->items[1]->typ == RJ_NUM && params->items[1]->str){
+        int ct = (int)strtol(params->items[1]->str, NULL, 10);
+        if (ct > 0 && ct <= 1008) conf_target = ct;
+    }
+    if (params->nitems >= 4 && params->items[3]->typ == RJ_NUM && params->items[3]->str){
+        double sat_vb = strtod(params->items[3]->str, NULL);
+        if (sat_vb <= 0.0 || sat_vb >= 1e7) return wop_err(ec, em, -3, "Invalid fee_rate");
+        explicit_rate = (unsigned long long)(sat_vb * 1000.0 + 0.5);
+    }
+    if (params->nitems >= 5 && params->items[4]->typ == RJ_OBJ){
+        rj_val* fr = rj_obj_get(params->items[4], "fee_rate");
+        if (fr && fr->typ == RJ_NUM && fr->str){
+            double sat_vb = strtod(fr->str, NULL);
+            if (sat_vb <= 0.0 || sat_vb >= 1e7) return wop_err(ec, em, -3, "Invalid fee_rate");
+            explicit_rate = (unsigned long long)(sat_vb * 1000.0 + 0.5);
+        }
+        rj_val* rb = rj_obj_get(params->items[4], "replaceable");
+        if (rb && rb->typ == RJ_BOOL && rb->str) replaceable = (rb->str[0] == '1');
+    }
+    unsigned long long rate = explicit_rate > 0 ? explicit_rate : wf_feerate_sat_kvb(conf_target);
+    if (rate == 0)
+        return wop_err(ec, em, -4, "Fee estimation failed. Fallbackfee is disabled. Please either enable "
+                                   "fallbackfee or specify a fee rate.");
+    if (rate < WF_MIN_RELAY_SAT_KVB) rate = WF_MIN_RELAY_SAT_KVB;
     long wu = WF_OVERHEAD_WU + wf_out_wu(slen);
     for (int i = 0; i < nc; i++) wu += wf_in_wu(WOT_TYPE(coins[i].branch));   /* WAL-2 */
     unsigned long long fee = ((unsigned long long)wf_vsize(wu) * rate + 999) / 1000;
+    if (fee > wf_maxtxfee()){
+        static char e[192]; char a[32], b[32];
+        bf_fmt_money((long long)fee, a, sizeof a);
+        bf_fmt_money((long long)wf_maxtxfee(), b, sizeof b);
+        snprintf(e, sizeof e,
+                 "Fee (%s) exceeds the maximum fee (%s) -- raise -maxtxfee or lower the feerate", a, b);
+        return wop_err(ec, em, -4, e);
+    }
     if (sum <= fee)
         return wop_err(ec, em, -6, "Insufficient funds: the sweep would not cover its own fee");
+    if (sum - fee < wf_dust_threshold_spk(spk, slen))
+        return wop_err(ec, em, -4, "Transaction amount too small");
     wf_out o; o.value = sum - fee; memcpy(o.spk, spk, slen); o.spklen = slen;
     static unsigned char raw[200000];
-    long rlen = wf_build_unsigned(raw, coins, pick, nc, &o, 1);
+    long rlen = wf_build_unsigned_ex(raw, coins, pick, nc, &o, 1, replaceable);
     char* hx = malloc((size_t)rlen*2+1);
     if (!hx) return wop_err(ec, em, -7, "out of memory");
     wf_hex(hx, raw, rlen);
@@ -1987,9 +2328,14 @@ static int cmd_sendall(const rj_val* params, const rpc_wallet* w,
         tx[64]=0;
         rj_obj_set(e, "txid", rj_str(tx));
         rj_obj_set(e, "vout", rj_numf("%u", coins[i].vout));
-        { char sh[64]; unsigned char s2[22];
-          s2[0]=0x00;s2[1]=0x14; memcpy(s2+2, coins[i].h160, 20);
-          wf_hex(sh, s2, 22); rj_obj_set(e, "scriptPubKey", rj_str(sh)); }
+        { char spkh[160];
+          wf_hex(spkh, coins[i].spk, coins[i].spklen);
+          rj_obj_set(e, "scriptPubKey", rj_str(spkh)); }
+        if (coins[i].redeemlen){
+            char rsh[96];
+            wf_hex(rsh, coins[i].redeem, coins[i].redeemlen);
+            rj_obj_set(e, "redeemScript", rj_str(rsh));
+        }
         { char am[32]; rpc_amounts((long long)coins[i].value, am, sizeof am);
           rj_obj_set(e, "amount", rj_numf("%s", am)); }
         rj_arr_push(pv, e);
@@ -2058,8 +2404,33 @@ static int cmd_fundrawtransaction(const rj_val* params, const rpc_wallet* w,
         if (sl > 64 || p + sl > len) return wop_err(ec, em, -22, "TX decode failed");
         memcpy(outs[i].spk, tx + p, sl); outs[i].spklen = sl; p += sl;
     }
+    int change_pos_opt = -1, conf_target = 6, replaceable_opt = -1;
+    unsigned long long explicit_rate = 0;
+    if (params && params->typ == RJ_ARR && params->nitems >= 2 && params->items[1]->typ == RJ_OBJ){
+        rj_val* opt = params->items[1];
+        rj_val* cpo = rj_obj_get(opt, "changePosition");
+        if (cpo && cpo->typ == RJ_NUM && cpo->str){
+            long v = strtol(cpo->str, NULL, 10);
+            if (v < 0 || v > (long)n_out) return wop_err(ec, em, -8, "changePosition out of bounds");
+            change_pos_opt = (int)v;
+        }
+        rj_val* fr = rj_obj_get(opt, "fee_rate");
+        if (fr && fr->typ == RJ_NUM && fr->str){
+            double sat_vb = strtod(fr->str, NULL);
+            if (sat_vb <= 0.0 || sat_vb >= 1e7) return wop_err(ec, em, -3, "Invalid fee_rate");
+            explicit_rate = (unsigned long long)(sat_vb * 1000.0 + 0.5);
+        }
+        rj_val* ct = rj_obj_get(opt, "conf_target");
+        if (ct && ct->typ == RJ_NUM && ct->str){
+            int cti = (int)strtol(ct->str, NULL, 10);
+            if (cti > 0 && cti <= 1008) conf_target = cti;
+        }
+        rj_val* rb = rj_obj_get(opt, "replaceable");
+        if (rb && rb->typ == RJ_BOOL && rb->str) replaceable_opt = (rb->str[0] == '1');
+    }
     char* fhex; rj_val* pv; unsigned long long fee; int cp;
-    if (!wf_fund(w, outs, (int)n_out, 6, &fhex, &pv, &fee, &cp, ec, em)) return 0;
+    if (!wf_fund_opts(w, outs, (int)n_out, conf_target, explicit_rate, NULL,
+                      0, replaceable_opt, change_pos_opt, &fhex, &pv, &fee, &cp, ec, em)) return 0;
     rj_free(pv);                       /* funding only; the caller signs */
     rj_val* o = rj_obj();
     rj_obj_set(o, "hex", rj_str(fhex));
@@ -2074,6 +2445,103 @@ static int cmd_fundrawtransaction(const rj_val* params, const rpc_wallet* w,
 /* walletcreatefundedpsbt -- the same funding, emitted as a PSBT. The PSBT is
  * produced by converttopsbt on the funded transaction, so there is one
  * serializer rather than two. */
+/* Helper: look up raw parent tx bytes from the block archive by scan record height
+ * so walletcreatefundedpsbt can attach PSBT_IN_NON_WITNESS_UTXO for hardware signers. */
+static unsigned char* wop_find_parent_tx(const unsigned char txid_wire[32], unsigned long* len_out){
+    *len_out = 0;
+    if (!g_wops_read_block || !g_wops_blockbuf || g_wops_bufcap < 81) return NULL;
+    wscan_rec* recs = NULL; long nrec = wop_records(&recs);
+    long h = -1;
+    for (long i = 0; i < nrec; i++){
+        if (recs[i].kind == 0 && !memcmp(recs[i].txid, txid_wire, 32)){ h = (long)recs[i].height; break; }
+    }
+    if (h < 0) return NULL;
+    long blen = g_wops_read_block(h, g_wops_blockbuf, g_wops_bufcap);
+    if (blen < 81) return NULL;
+    extern int tx_txid(void* out, const void* tx, unsigned long txlen, void* buf, unsigned long buflen);
+    unsigned long p = 80, cc = 0;
+    unsigned long ntx = 0;
+    if (p >= (unsigned long)blen) return NULL;
+    if (g_wops_blockbuf[p] < 0xfd){ ntx = g_wops_blockbuf[p]; cc = 1; }
+    else if (g_wops_blockbuf[p] == 0xfd && p + 3 <= (unsigned long)blen){ ntx = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); cc = 3; }
+    else return NULL;
+    p += cc;
+    for (unsigned long ti = 0; ti < ntx && p < (unsigned long)blen; ti++){
+        unsigned long tstart = p;
+        if (p + 4 > (unsigned long)blen) break;
+        p += 4;
+        int is_sw = 0;
+        if (p + 2 <= (unsigned long)blen && g_wops_blockbuf[p] == 0x00 && g_wops_blockbuf[p+1] == 0x01){ is_sw = 1; p += 2; }
+        unsigned long ni = 0;
+        if (p >= (unsigned long)blen) break;
+        if (g_wops_blockbuf[p] < 0xfd){ ni = g_wops_blockbuf[p++]; }
+        else if (g_wops_blockbuf[p] == 0xfd && p + 3 <= (unsigned long)blen){ ni = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
+        else break;
+        int ok = 1;
+        for (unsigned long i = 0; i < ni; i++){
+            if (p + 36 >= (unsigned long)blen){ ok = 0; break; }
+            p += 36;
+            unsigned long sl = 0;
+            if (g_wops_blockbuf[p] < 0xfd){ sl = g_wops_blockbuf[p++]; }
+            else if (g_wops_blockbuf[p] == 0xfd && p + 3 <= (unsigned long)blen){ sl = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
+            else { ok = 0; break; }
+            if (p + sl + 4 > (unsigned long)blen){ ok = 0; break; }
+            p += sl + 4;
+        }
+        if (!ok || p >= (unsigned long)blen) break;
+        unsigned long no = 0;
+        if (g_wops_blockbuf[p] < 0xfd){ no = g_wops_blockbuf[p++]; }
+        else if (g_wops_blockbuf[p] == 0xfd && p + 3 <= (unsigned long)blen){ no = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
+        else break;
+        for (unsigned long i = 0; i < no; i++){
+            if (p + 9 > (unsigned long)blen){ ok = 0; break; }
+            p += 8;
+            unsigned long sl = 0;
+            if (g_wops_blockbuf[p] < 0xfd){ sl = g_wops_blockbuf[p++]; }
+            else if (g_wops_blockbuf[p] == 0xfd && p + 3 <= (unsigned long)blen){ sl = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
+            else { ok = 0; break; }
+            if (p + sl > (unsigned long)blen){ ok = 0; break; }
+            p += sl;
+        }
+        if (!ok) break;
+        if (is_sw){
+            for (unsigned long i = 0; i < ni && ok; i++){
+                unsigned long wc = 0;
+                if (p >= (unsigned long)blen){ ok = 0; break; }
+                if (g_wops_blockbuf[p] < 0xfd){ wc = g_wops_blockbuf[p++]; }
+                else if (g_wops_blockbuf[p] == 0xfd && p + 3 <= (unsigned long)blen){ wc = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
+                else { ok = 0; break; }
+                for (unsigned long j = 0; j < wc; j++){
+                    unsigned long wl = 0;
+                    if (p >= (unsigned long)blen){ ok = 0; break; }
+                    if (g_wops_blockbuf[p] < 0xfd){ wl = g_wops_blockbuf[p++]; }
+                    else if (g_wops_blockbuf[p] == 0xfd && p + 3 <= (unsigned long)blen){ wl = g_wops_blockbuf[p+1] | ((unsigned long)g_wops_blockbuf[p+2]<<8); p += 3; }
+                    else { ok = 0; break; }
+                    if (p + wl > (unsigned long)blen){ ok = 0; break; }
+                    p += wl;
+                }
+            }
+        }
+        if (!ok || p + 4 > (unsigned long)blen) break;
+        p += 4;
+        unsigned long tlen = p - tstart;
+        unsigned char* scr = malloc(tlen + 64);
+        if (!scr) return NULL;
+        unsigned char tid[32];
+        int matched = (tx_txid(tid, g_wops_blockbuf + tstart, tlen, scr, tlen + 64) == 1 &&
+                       memcmp(tid, txid_wire, 32) == 0);
+        free(scr);
+        if (matched){
+            unsigned char* copy = malloc(tlen);
+            if (!copy) return NULL;
+            memcpy(copy, g_wops_blockbuf + tstart, tlen);
+            *len_out = tlen;
+            return copy;
+        }
+    }
+    return NULL;
+}
+
 static int cmd_walletcreatefundedpsbt(const rj_val* params, const rpc_wallet* w,
                                       long* ec, const char** em, rj_val** res){
     /* Core: walletcreatefundedpsbt ( [inputs] ) [outputs] ... -- the outputs
@@ -2129,19 +2597,69 @@ static int cmd_walletcreatefundedpsbt(const rj_val* params, const rpc_wallet* w,
             } } }
     char* hex; rj_val* pv; unsigned long long fee; int cp;
     if (!wf_fund_ex(w, outs, nout, conf_target, explicit_rate, ins_arg, &hex, &pv, &fee, &cp, ec, em)) return 0;
-    rj_free(pv);
     rj_val* p = rj_arr(); rj_arr_push(p, rj_str(hex)); rj_arr_push(p, rj_bool(0)); rj_arr_push(p, rj_null()); rj_arr_push(p, rj_numf("%ld", pver));
     rj_val* r = NULL;
     int rc = rpc_dispatch("converttopsbt", p, w, &r, ec, em);
     rj_free(p);
     free(hex);
-    if (rc != 1){ if (r) rj_free(r); return 0; }
+    if (rc != 1){ if (r) rj_free(r); if (pv) rj_free(pv); return 0; }
+    char* psbt_str = r->str ? strdup(r->str) : strdup("");
+    rj_free(r);
+    if (!psbt_str){ if (pv) rj_free(pv); return wop_err(ec, em, -7, "out of memory"); }
+
+    /* Populate PSBT input UTXOs (witness_utxo, optional non_witness_utxo from
+     * archive, redeem_script) and run the descriptor updater (sign=false,
+     * bip32derivs=true, finalize=false) so hardware signers can verify both
+     * input amounts/fees and wallet change outputs. */
+    if (pv && pv->typ == RJ_ARR && pv->nitems > 0){
+        extern int rpc_psbt_attach_utxos(const char* b64, const rj_val* pv,
+                                         const unsigned char* const* nwus,
+                                         const unsigned long* nwulens, int n_nwu,
+                                         char** out_b64, long* ec, const char** em);
+        int nin_pv = (int)(pv->nitems > 64 ? 64 : pv->nitems);
+        unsigned char* nwus[64]; unsigned long nwulens[64];
+        memset(nwus, 0, sizeof nwus); memset(nwulens, 0, sizeof nwulens);
+        for (int i = 0; i < nin_pv; i++){
+            rj_val* tid_v = (pv->items[i] && pv->items[i]->typ == RJ_OBJ) ? rj_obj_get(pv->items[i], "txid") : NULL;
+            unsigned char tidw[32];
+            if (tid_v && tid_v->typ == RJ_STR && tid_v->str && wop_hex32_le(tid_v->str, tidw))
+                nwus[i] = wop_find_parent_tx(tidw, &nwulens[i]);
+        }
+        char* with_utxo = NULL; long e2 = 0; const char* m2 = NULL;
+        if (rpc_psbt_attach_utxos(psbt_str, pv, (const unsigned char* const*)nwus, nwulens, nin_pv, &with_utxo, &e2, &m2) && with_utxo){
+            free(psbt_str);
+            psbt_str = with_utxo;
+        }
+        for (int i = 0; i < nin_pv; i++) free(nwus[i]);
+    }
+    if (pv) rj_free(pv);
+
+    /* Attach BIP32 derivations / Taproot metadata on inputs and change outputs */
+    {
+        rj_val* wp = rj_arr();
+        rj_arr_push(wp, rj_str(psbt_str));
+        rj_arr_push(wp, rj_bool(0));          /* sign = false */
+        rj_arr_push(wp, rj_str("ALL"));
+        rj_arr_push(wp, rj_bool(1));          /* bip32derivs = true */
+        rj_arr_push(wp, rj_bool(0));          /* finalize = false */
+        rj_val* wr = NULL; long e2 = 0; const char* m2 = NULL;
+        if (rpc_dispatch("walletprocesspsbt", wp, w, &wr, &e2, &m2) == 1 && wr){
+            rj_val* up = rj_obj_get(wr, "psbt");
+            if (up && up->typ == RJ_STR && up->str){
+                char* dup = strdup(up->str);
+                if (dup){ free(psbt_str); psbt_str = dup; }
+            }
+            rj_free(wr);
+        }
+        rj_free(wp);
+    }
+
     rj_val* o = rj_obj();
-    rj_obj_set(o, "psbt", rj_str(r->str ? r->str : ""));
+    rj_obj_set(o, "psbt", rj_str(psbt_str));
+    free(psbt_str);
     { char am[32]; rpc_amounts((long long)fee, am, sizeof am);
       rj_obj_set(o, "fee", rj_numf("%s", am)); }
     rj_obj_set(o, "changepos", rj_numf("%d", cp));
-    rj_free(r);
     *res = o;
     return 1;
 }
@@ -2316,10 +2834,20 @@ static int cmd_importprunedfunds(const rj_val* params, const rpc_wallet* w,
 
     wscan_rec* recs; long nrec = wop_records(&recs);
     if (nrec < 0) nrec = 0;
-    static wscan_rec out[WOP_MAXREC];
-    long n_out = 0;
-    for (long i = 0; i < nrec && n_out < WOP_MAXREC; i++) out[n_out++] = recs[i];
     long tip = g_wop_tipscanned;
+    unsigned char tip_hash[32];
+    int have_tip_hash = g_wop_have_tiphash;
+    if (have_tip_hash) memcpy(tip_hash, g_wop_tiphash, 32);
+    else memset(tip_hash, 0, 32);
+
+    size_t vout_cap = 0;
+    { rj_val* vo = rj_obj_get(dec, "vout");
+      if (vo && vo->typ == RJ_ARR) vout_cap = vo->nitems; }
+    size_t out_cap = (size_t)nrec + vout_cap + 16;
+    wscan_rec* out = (wscan_rec*)malloc(out_cap * sizeof *out);
+    if (!out){ rj_free(dec); return wop_err(ec, em, -7, "out of memory"); }
+    long n_out = 0;
+    for (long i = 0; i < nrec; i++) out[n_out++] = recs[i];
 
     int added = 0;
     { rj_val* vout = rj_obj_get(dec, "vout");
@@ -2354,7 +2882,7 @@ static int cmd_importprunedfunds(const rj_val* params, const rpc_wallet* w,
                   if (out[q].kind == 0 && out[q].vout == vidx &&
                       !memcmp(out[q].txid, txid, 32)){ dup = 1; break; }
               if (dup) break;
-              if (n_out >= WOP_MAXREC) break;
+              if ((size_t)n_out >= out_cap) break;
               wscan_rec* r = &out[n_out++];
               memset(r, 0, sizeof *r);
               r->height = (unsigned)height;
@@ -2365,25 +2893,35 @@ static int cmd_importprunedfunds(const rj_val* params, const rpc_wallet* w,
               r->keyidx = keys[k].keyidx;
               r->branch = keys[k].branch;
               r->is_coinbase = (unsigned char)is_cb;
+              r->hdkey = keys[k].hdkey;
               added++;
               break;
           }
       } }
     rj_free(dec);
 
-    if (!added)
+    if (!added){
+        free(out);
         return wop_err(ec, em, -5, "No addresses in wallet correspond to included transaction");
+    }
 
     /* the imported block may sit past what the last rescan covered; the file
      * must not claim to have scanned further than it has, so the tip only
-     * ever moves FORWARD to at most this block */
-    if (tip < height) tip = height;
+     * ever moves FORWARD to at most this block. Preserve tip_hash (or adopt
+     * the proof header's block hash when advancing tip). */
+    if (tip < height){
+        tip = height;
+        memcpy(tip_hash, bh, 32);
+        have_tip_hash = 1;
+    }
     { char pb[512]; char werr[192]; werr[0] = 0;
-      if (wscan_write(wop_path(WOP_SCAN_REL, pb, sizeof pb), out, n_out, tip,
-                      werr, sizeof werr) != 0){
+      if (wscan_write_ex(wop_path(WOP_SCAN_REL, pb, sizeof pb), out, n_out, tip,
+                         have_tip_hash ? tip_hash : NULL, werr, sizeof werr) != 0){
+          free(out);
           static char msg[256];
           snprintf(msg, sizeof msg, "could not write the wallet record file: %s", werr);
           return wop_err(ec, em, -4, msg); } }
+    free(out);
     wop_records_invalidate();
     *res = rj_null();
     return 1;
@@ -2396,23 +2934,31 @@ static int cmd_removeprunedfunds(const rj_val* params, const rpc_wallet* w,
     if (!wop_txid_from_arg(params, txw, txd, ec, em)) return 0;
     wscan_rec* recs; long nrec = wop_records(&recs);
     if (nrec < 0) nrec = 0;
-    static wscan_rec out[WOP_MAXREC];
+    long tip = g_wop_tipscanned;
+    unsigned char tip_hash[32];
+    int have_tip_hash = g_wop_have_tiphash;
+    if (have_tip_hash) memcpy(tip_hash, g_wop_tiphash, 32);
+    wscan_rec* out = (wscan_rec*)malloc((size_t)(nrec > 0 ? nrec : 1) * sizeof *out);
+    if (!out) return wop_err(ec, em, -7, "out of memory");
     long n_out = 0; int removed = 0;
     for (long i = 0; i < nrec; i++){
         if (!memcmp(recs[i].txid, txw, 32)){ removed++; continue; }
-        if (n_out < WOP_MAXREC) out[n_out++] = recs[i];
+        out[n_out++] = recs[i];
     }
     if (!removed){
+        free(out);
         static char msg[128];
         snprintf(msg, sizeof msg, "Transaction %s does not belong to this wallet", txd);
         return wop_err(ec, em, -4, msg);          /* Core's wording and code */
     }
     { char pb[512]; char werr[192]; werr[0] = 0;
-      if (wscan_write(wop_path(WOP_SCAN_REL, pb, sizeof pb), out, n_out,
-                      g_wop_tipscanned, werr, sizeof werr) != 0){
+      if (wscan_write_ex(wop_path(WOP_SCAN_REL, pb, sizeof pb), out, n_out,
+                         tip, have_tip_hash ? tip_hash : NULL, werr, sizeof werr) != 0){
+          free(out);
           static char msg[256];
           snprintf(msg, sizeof msg, "could not write the wallet record file: %s", werr);
           return wop_err(ec, em, -4, msg); } }
+    free(out);
     wop_records_invalidate();
     *res = rj_null();
     return 1;
@@ -2510,8 +3056,14 @@ static int cmd_bumpfee_common(const rj_val* params, const rpc_wallet* w,
     enum { BF_MAX_IN = 64, BF_MAX_OUT = 64 };
     if (vin->nitems > BF_MAX_IN || vout->nitems > BF_MAX_OUT){
         rj_free(dec); return wop_err(ec, em, -4, "transaction too large to bump"); }
+    unsigned int orig_locktime = 0;
+    { rj_val* lt = rj_obj_get(dec, "locktime");
+      if (lt && lt->typ == RJ_NUM && lt->str)
+          orig_locktime = (unsigned int)strtoul(lt->str, NULL, 10); }
     unsigned char in_txid[BF_MAX_IN][32]; unsigned int in_vout[BF_MAX_IN];
     unsigned long long in_val[BF_MAX_IN]; unsigned char in_h160[BF_MAX_IN][20];
+    unsigned char in_spk[BF_MAX_IN][64]; unsigned long in_spklen[BF_MAX_IN];
+    unsigned char in_redeem[BF_MAX_IN][40]; unsigned long in_redeemlen[BF_MAX_IN];
     int nin = (int)vin->nitems, owned = 0;
     for (int i = 0; i < nin; i++){
         rj_val* e = vin->items[i];
@@ -2522,12 +3074,17 @@ static int cmd_bumpfee_common(const rj_val* params, const rpc_wallet* w,
             in_txid[i][31-k] = (unsigned char)b;         /* display -> wire */
         }
         in_vout[i] = (unsigned int)atol(n->str);
+        in_spklen[i] = 0; in_redeemlen[i] = 0;
         int found = 0;
         for (long j = 0; j < nrec; j++)
             if (recs[j].kind == 0 && recs[j].vout == in_vout[i] &&
                 !memcmp(recs[j].txid, in_txid[i], 32)){
                 in_val[i] = recs[j].value;
                 if (!wop_rec_h160(keys, nk, &recs[j], in_h160[i])) break;
+                wop_coin_scripts(w->seed, &recs[j], in_h160[i],
+                                 in_spk[i], &in_spklen[i],
+                                 in_redeem[i], &in_redeemlen[i]);
+                if (in_spklen[i] == 0) break;
                 found = 1; break;
             }
         if (found) owned++;
@@ -2541,7 +3098,7 @@ static int cmd_bumpfee_common(const rj_val* params, const rpc_wallet* w,
             : "Invalid or non-wallet transaction id");
     }
 
-    /* ---- outputs + change detection (branch-1 P2WPKH = our change) ---- */
+    /* ---- outputs + change detection (all output types on chain 1) ---- */
     wf_out outs[BF_MAX_OUT]; int nout = (int)vout->nitems, change_idx = -1;
     for (int i = 0; i < nout; i++){
         rj_val* e = vout->items[i];
@@ -2555,10 +3112,19 @@ static int cmd_bumpfee_common(const rj_val* params, const rpc_wallet* w,
         outs[i].value = (unsigned long long)sat;
         outs[i].spklen = hl/2;
         for (size_t k = 0; k < hl/2; k++){ unsigned b; sscanf(hx->str + 2*k, "%2x", &b); outs[i].spk[k] = (unsigned char)b; }
-        if (outs[i].spklen == 22 && outs[i].spk[0] == 0x00 && outs[i].spk[1] == 0x14)
-            for (int j = 0; j < nk; j++)
-                if (keys[j].branch == 1 && !memcmp(keys[j].h160, outs[i].spk + 2, 20)){
-                    change_idx = i; break; }
+        int out_t = -1; const unsigned char* h20 = NULL;
+        if (outs[i].spklen == 22 && outs[i].spk[0] == 0x00 && outs[i].spk[1] == 0x14){ out_t = WOT_BECH32; h20 = outs[i].spk + 2; }
+        else if (outs[i].spklen == 25 && outs[i].spk[0] == 0x76 && outs[i].spk[1] == 0xa9 && outs[i].spk[2] == 0x14 && outs[i].spk[23] == 0x88 && outs[i].spk[24] == 0xac){ out_t = WOT_LEGACY; h20 = outs[i].spk + 3; }
+        else if (outs[i].spklen == 23 && outs[i].spk[0] == 0xa9 && outs[i].spk[1] == 0x14 && outs[i].spk[22] == 0x87){ out_t = WOT_P2SH_SEGWIT; h20 = outs[i].spk + 2; }
+        else if (outs[i].spklen == 34 && outs[i].spk[0] == 0x51 && outs[i].spk[1] == 0x20){ out_t = WOT_BECH32M; h20 = outs[i].spk + 2; }
+        if (out_t >= 0 && h20){
+            int pos = wop_bsearch_h160(keys, nk, h20);
+            for (int j = pos; j < nk && !memcmp(keys[j].h160, h20, 20); j++){
+                if (WOT_CHAIN(keys[j].branch) == 1 && (keys[j].hdkey != 0 || WOT_TYPE(keys[j].branch) == out_t)){
+                    change_idx = i; break;
+                }
+            }
+        }
     }
     rj_free(dec);
 
@@ -2627,20 +3193,25 @@ static int cmd_bumpfee_common(const rj_val* params, const rpc_wallet* w,
             "this wallet can draw the fee increase from (Core would add inputs; "
             "this node keeps the input set fixed)");
     long long delta = new_fee - old_fee;
-    /* P2WPKH dust at Core's default -dustrelayfee (3000 sat/kvB): 31 vB of
-     * output + ~67.75 vB to later spend it -> 294 sat. The config knob lives
-     * in the daemon (node_config); this file also links into the standalone
-     * rpcd, so the DEFAULT is used here -- stated, not silently assumed. */
-    long long dust = 294;
+    if (delta > (long long)outs[change_idx].value)
+        return wop_err(ec, em, -4, "Insufficient change output value to cover the fee increase");
+    long long dust = (long long)wf_dust_threshold_spk(outs[change_idx].spk, outs[change_idx].spklen);
     long long ch = (long long)outs[change_idx].value - delta;
     int drop_change = 0;
     if (ch < dust){
         /* the whole change joins the fee, exactly Core's dust-change rule */
         drop_change = 1;
         new_fee = old_fee + (long long)outs[change_idx].value;
+        if (new_fee > (long long)wf_maxtxfee()){
+            static char m[192]; char a[24], b[24];
+            bf_fmt_money(new_fee, a, sizeof a); bf_fmt_money((long long)wf_maxtxfee(), b, sizeof b);
+            snprintf(m, sizeof m, "Specified or calculated fee %s is too high (cannot "
+                     "be higher than -maxtxfee %s)", a, b);
+            return wop_err(ec, em, -4, m);
+        }
     } else outs[change_idx].value = (unsigned long long)ch;
 
-    /* ---- rebuild (same inputs; sequence signals per `replaceable`) ---- */
+    /* ---- rebuild (same inputs; sequence signals per `replaceable`; preserve locktime) ---- */
     static unsigned char nraw[400000];
     long p2 = 0;
     unsigned int seq = replaceable ? 0xfffffffdu : 0xfffffffeu;
@@ -2659,7 +3230,7 @@ static int cmd_bumpfee_common(const rj_val* params, const rpc_wallet* w,
         p2 += wf_vi(nraw + p2, outs[i].spklen);
         memcpy(nraw + p2, outs[i].spk, outs[i].spklen); p2 += (long)outs[i].spklen;
     }
-    for (int k = 0; k < 4; k++) nraw[p2++] = 0x00;
+    for (int k = 0; k < 4; k++) nraw[p2++] = (unsigned char)(orig_locktime >> (8*k));
     static char nhex[800001];
     wf_hex(nhex, nraw, p2);
 
@@ -2693,10 +3264,14 @@ static int cmd_bumpfee_common(const rj_val* params, const rpc_wallet* w,
         tx[64] = 0;
         rj_obj_set(e, "txid", rj_str(tx));
         rj_obj_set(e, "vout", rj_numf("%u", in_vout[i]));
-        { char spkh[48]; unsigned char spk[22];
-          spk[0]=0x00; spk[1]=0x14; memcpy(spk+2, in_h160[i], 20);
-          wf_hex(spkh, spk, 22);
+        { char spkh[160];
+          wf_hex(spkh, in_spk[i], in_spklen[i]);
           rj_obj_set(e, "scriptPubKey", rj_str(spkh)); }
+        if (in_redeemlen[i]){
+            char rsh[96];
+            wf_hex(rsh, in_redeem[i], in_redeemlen[i]);
+            rj_obj_set(e, "redeemScript", rj_str(rsh));
+        }
         { char am[32]; rpc_amounts((long long)in_val[i], am, sizeof am);
           rj_obj_set(e, "amount", rj_numf("%s", am)); }
         rj_arr_push(pv, e);
@@ -2860,21 +3435,75 @@ int rpc_wops_dispatch(const char* m, const rj_val* params, const rpc_wallet* w,
         return cmd_removeprunedfunds(params, w, ec, em, res);
     if (!strcmp(m, "addhdkey")) return cmd_addhdkey(params, w, ec, em, res);
     if (!strcmp(m, "walletdisplayaddress")){
-        /* Core: walletdisplayaddress "address". The signer wants a
-         * DESCRIPTOR; an address becomes addr(<address>), which HWI
-         * accepts for display. */
+        /* Core: walletdisplayaddress "address". Build a concrete key-origin
+         * descriptor (wpkh([mfp/84h/0h/0h]xpub.../0/i)#csum, etc.) so HWI
+         * hardware wallets can verify derivation on-device instead of receiving
+         * an unverifiable addr(...) string. */
         extern int rpc_signer_display(const char*, const char*, rj_val**, long*, const char**);
         extern int rpc_signer_configured(void);
         const char* addr = wop_str_arg(params, 0);
         if (!addr) return wop_err(ec, em, -8, "walletdisplayaddress requires an address");
         if (!rpc_signer_configured())
             return wop_err(ec, em, -1, "Error: restart bitcoind with -signer=<cmd>");
-        { int t; unsigned char v, h[20], p32[32];
-          if (!wallet_validate_address(addr, &t, &v, h, p32) ||
-              t < WOP_ADDR_P2PKH || t > WOP_ADDR_P2TR)
-              return wop_err(ec, em, -5, "Invalid address"); }
-        char desc[256];
-        snprintf(desc, sizeof desc, "addr(%s)", addr);
+        unsigned char spk[64]; unsigned long spklen = 0;
+        if (!wf_addr_spk(addr, spk, &spklen))
+            return wop_err(ec, em, -5, "Invalid address");
+        int want_t = -1; const unsigned char* h20 = NULL;
+        if (spklen == 22 && spk[0] == 0x00 && spk[1] == 0x14){ want_t = WOT_BECH32; h20 = spk + 2; }
+        else if (spklen == 25 && spk[0] == 0x76 && spk[1] == 0xa9 && spk[2] == 0x14){ want_t = WOT_LEGACY; h20 = spk + 3; }
+        else if (spklen == 23 && spk[0] == 0xa9 && spk[1] == 0x14){ want_t = WOT_P2SH_SEGWIT; h20 = spk + 2; }
+        else if (spklen == 34 && spk[0] == 0x51 && spk[1] == 0x20){ want_t = WOT_BECH32M; h20 = spk + 2; }
+        const wscan_key* keys = NULL;
+        int nk = wop_keyset_cached(w, &keys);
+        if (!keys || nk <= 0 || !h20)
+            return wop_err(ec, em, -4, "Address does not belong to wallet");
+        char desc[640]; desc[0] = 0;
+        int pos = wop_bsearch_h160(keys, nk, h20);
+        if (g_aw_watchonly && (!w || !w->seed)){
+            for (int i = pos; i < nk && !memcmp(keys[i].h160, h20, 20); i++){
+                int sdx = (int)keys[i].desc_idx;
+                if (sdx < 0 || sdx >= g_wd_n) continue;
+                char base[512]; snprintf(base, sizeof base, "%s", g_wd[sdx].desc);
+                char* hash = strchr(base, '#'); if (hash) *hash = 0;
+                char inner[576];
+                char* star = strstr(base, "/*");
+                if (star){
+                    size_t pref = (size_t)(star - base);
+                    snprintf(inner, sizeof inner, "%.*s/%u%s", (int)pref, base, keys[i].keyidx, star + 2);
+                } else {
+                    snprintf(inner, sizeof inner, "%s", base);
+                }
+                char cks[9];
+                if (rpc_chain_desc_checksum(inner, cks)) snprintf(desc, sizeof desc, "%s#%s", inner, cks);
+                else snprintf(desc, sizeof desc, "%s", inner);
+                break;
+            }
+        } else if (w && w->seed){
+            for (int i = pos; i < nk && !memcmp(keys[i].h160, h20, 20); i++){
+                if (keys[i].hdkey != 0 || WOT_TYPE(keys[i].branch) != want_t) continue;
+                char mfp[9], xpub[128];
+                if (!wop_master_fp(w->seed, mfp) || !wop_account_xpub_t(w->seed, want_t, xpub)) continue;
+                unsigned purpose = wop_type_purpose(want_t);
+                unsigned coin = wop_coin_type();
+                int ch = WOT_CHAIN(keys[i].branch);
+                unsigned idx = keys[i].keyidx;
+                char inner[320];
+                if (want_t == WOT_LEGACY)
+                    snprintf(inner, sizeof inner, "pkh([%s/%uh/%uh/0h]%s/%d/%u)", mfp, purpose, coin, xpub, ch, idx);
+                else if (want_t == WOT_P2SH_SEGWIT)
+                    snprintf(inner, sizeof inner, "sh(wpkh([%s/%uh/%uh/0h]%s/%d/%u))", mfp, purpose, coin, xpub, ch, idx);
+                else if (want_t == WOT_BECH32M)
+                    snprintf(inner, sizeof inner, "tr([%s/%uh/%uh/0h]%s/%d/%u)", mfp, purpose, coin, xpub, ch, idx);
+                else
+                    snprintf(inner, sizeof inner, "wpkh([%s/%uh/%uh/0h]%s/%d/%u)", mfp, purpose, coin, xpub, ch, idx);
+                char cks[9];
+                if (rpc_chain_desc_checksum(inner, cks)) snprintf(desc, sizeof desc, "%s#%s", inner, cks);
+                else snprintf(desc, sizeof desc, "%s", inner);
+                break;
+            }
+        }
+        if (!desc[0])
+            return wop_err(ec, em, -4, "Address does not belong to wallet");
         return rpc_signer_display(NULL, desc, res, ec, em);
     }
 
@@ -2946,11 +3575,16 @@ int rpc_wops_active_types(void){
 }
 int rpc_wops_activate_type(int t){
     if (t < 0 || t > 3) return -1;
-    if (rpc_wops_active_types() & (1 << t)) return 0;
-    char pb[512]; FILE* f = fopen(wop_path(WOP_TYPES_REL, pb, sizeof pb), "a");
-    if (!f) return -1;
-    fprintf(f, "%s\n", rpc_wops_type_name(t)); fclose(f);
-    g_wot_mask |= 1 << t;
+    int mask = rpc_wops_active_types();
+    if (mask & (1 << t)) return 0;
+    mask |= (1 << t);
+    char body[128]; size_t o = 0;
+    for (int k = 1; k < 4; k++)
+        if (mask & (1 << k))
+            o += (size_t)snprintf(body + o, sizeof body - o, "%s\n", rpc_wops_type_name(k));
+    char pb[512];
+    if (!wop_write_file_durable(wop_path(WOP_TYPES_REL, pb, sizeof pb), body, o)) return -1;
+    g_wot_mask = mask;
     wop_keyset_invalidate();
     return 1;
 }
@@ -2970,8 +3604,6 @@ void rpc_wops_type_path(int t, unsigned i, int chain, unsigned idx[5]){
 /* Persisted per-(type, chain) next-address index (wallet.idx) so getnewaddress
  * and getrawchangeaddress never reuse index 0 across calls or restarts. */
 #define WOP_IDX_REL "wallet.idx"
-static unsigned g_wop_next_idx[4][2];
-static int g_wop_idx_loaded = 0;
 
 static void wop_idx_invalidate(void){
     memset(g_wop_next_idx, 0, sizeof g_wop_next_idx);
@@ -2986,7 +3618,7 @@ static void wop_idx_load(void){
     if (f){
         int t = 0, ch = 0; unsigned val = 0;
         while (fscanf(f, "%d %d %u", &t, &ch, &val) == 3)
-            if (t >= 0 && t < 4 && ch >= 0 && ch < 2 && val < WOP_SCAN_KEYS)
+            if (t >= 0 && t < 4 && ch >= 0 && ch < 2 && val < 0x7fffffffU)
                 g_wop_next_idx[t][ch] = val;
         fclose(f);
     }
@@ -2994,17 +3626,29 @@ static void wop_idx_load(void){
 }
 
 static void wop_idx_save(void){
-    char pb[512], tmp[544];
-    const char* p = wop_path(WOP_IDX_REL, pb, sizeof pb);
-    snprintf(tmp, sizeof tmp, "%s.tmp", p);
-    FILE* f = fopen(tmp, "w");
-    if (!f) return;
+    char pb[512], body[512];
+    size_t o = 0;
     for (int t = 0; t < 4; t++)
         for (int ch = 0; ch < 2; ch++)
-            fprintf(f, "%d %d %u\n", t, ch, g_wop_next_idx[t][ch]);
-    if (fflush(f) == 0 && fsync(fileno(f)) == 0 && fclose(f) == 0)
-        rename(tmp, p);
-    else { fclose(f); unlink(tmp); }
+            o += (size_t)snprintf(body + o, sizeof body - o, "%d %d %u\n", t, ch, g_wop_next_idx[t][ch]);
+    (void)wop_write_file_durable(wop_path(WOP_IDX_REL, pb, sizeof pb), body, o);
+}
+
+/* Consolidate and scrub ALL per-wallet session caches on wallet switch, unload,
+ * or walletlock so secrets, UTXO locks, active output types, flags, and scan
+ * caches can never bleed across wallets or outlive a lock. */
+static void wop_session_reset(void){
+    secure_zero(g_hdk, sizeof g_hdk);
+    g_hdk_n = 0;
+    secure_zero(g_ks_seed, sizeof g_ks_seed);
+    g_ks_valid = 0;
+    memset(g_ks_win, 0, sizeof g_ks_win);
+    rpc_wops_reset_locks();
+    g_wot_mask = -1;
+    g_wop_avoid_reuse = -1;
+    wop_records_invalidate();
+    wop_watch_keys_invalidate();
+    wop_idx_invalidate();
 }
 
 unsigned rpc_wops_peek_addr_index(int t, int is_change){
@@ -3016,7 +3660,7 @@ unsigned rpc_wops_peek_addr_index(int t, int is_change){
     wscan_rec* recs = NULL; long n = wop_records(&recs);
     unsigned char want_br = WOT_BRANCH(t, ch);
     for (long i = 0; i < n; i++){
-        if (recs[i].hdkey == 0 && recs[i].branch == want_br && recs[i].keyidx >= cur && recs[i].keyidx + 1 < WOP_SCAN_KEYS)
+        if (recs[i].hdkey == 0 && recs[i].branch == want_br && recs[i].keyidx >= cur && recs[i].keyidx < 0x7ffffffeU)
             cur = recs[i].keyidx + 1;
     }
     return cur;
@@ -3026,9 +3670,11 @@ unsigned rpc_wops_next_addr_index(int t, int is_change){
     if (t < 0 || t >= 4) t = WOT_BECH32;
     int ch = is_change ? 1 : 0;
     unsigned idx = rpc_wops_peek_addr_index(t, ch);
-    if (idx + 1 < WOP_SCAN_KEYS){
+    if (idx < 0x7ffffffeU){
         g_wop_next_idx[t][ch] = idx + 1;
         wop_idx_save();
+        if (g_ks_valid && g_wop_next_idx[t][ch] + 20 >= g_ks_win[t][ch])
+            wop_keyset_invalidate();
     }
     return idx;
 }
@@ -3070,12 +3716,162 @@ int rpc_wops_own_coin_spk(const void* wseed, const unsigned char txid_wire[32], 
             if (k->hdkey != 0) return 0;
             unsigned path[5]; rpc_wops_type_path(t, k->keyidx, WOT_CHAIN(k->branch), path);
             unsigned char kk[32], cc[32], pub[33], h20[20];
-            if (bip32_derive_path(kk, cc, w.seed, 64, path, 5) != 1) return 0;
-            scalar_to_pubkey(pub, kk);
-            if (!rpc_wops_type_spk(t, pub, spk, spklen, h20)) return 0;
+            int ok = (bip32_derive_path(kk, cc, w.seed, 64, path, 5) == 1);
+            if (ok){
+                scalar_to_pubkey(pub, kk);
+                ok = rpc_wops_type_spk(t, pub, spk, spklen, h20);
+            }
+            secure_zero(kk, sizeof kk);
+            secure_zero(cc, sizeof cc);
+            if (!ok) return 0;
             if (t == WOT_P2SH_SEGWIT){ unsigned char kh[20]; hash160(kh, pub, 33); redeem[0]=0x00; redeem[1]=0x14; memcpy(redeem+2, kh, 20); *redeemlen = 22; }
         } else if (t == WOT_LEGACY){ spk[0]=0x76; spk[1]=0xa9; spk[2]=0x14; memcpy(spk+3, k->h160, 20); spk[23]=0x88; spk[24]=0xac; *spklen = 25; }
         else { spk[0]=0x00; spk[1]=0x14; memcpy(spk+2, k->h160, 20); *spklen = 22; }
+        return 1;
+    }
+    return 0;
+}
+
+/* Binary search for the first key entry with h160 >= target. */
+static int wop_bsearch_h160(const wscan_key* keys, int nk, const unsigned char h160[20]){
+    int lo = 0, hi = nk;
+    while (lo < hi){
+        int mid = lo + (hi - lo) / 2;
+        if (memcmp(keys[mid].h160, h160, 20) < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static int wop_derive_key_entry(const rpc_wallet* w, const wscan_key* k, unsigned char priv_out[32]){
+    if (!w || !w->seed || !k) return 0;
+    if (k->hdkey == 0){
+        unsigned path[5];
+        rpc_wops_type_path(WOT_TYPE(k->branch), k->keyidx, WOT_CHAIN(k->branch), path);
+        unsigned char cc[32];
+        int ok = (bip32_derive_path(priv_out, cc, w->seed, 64, path, 5) == 1);
+        secure_zero(cc, sizeof cc);
+        return ok;
+    }
+    wop_hdkeys_load();
+    return wop_hdk_derive((int)k->hdkey, k->keyidx, WOT_CHAIN(k->branch), priv_out);
+}
+
+int rpc_wops_derive_priv_for_outpoint(const rpc_wallet* w, const unsigned char txid_wire[32],
+                                      unsigned int vout, unsigned char priv_out[32]){
+    if (!w || !w->seed || !txid_wire || !priv_out) return 0;
+    wscan_rec* recs = NULL; long n = wop_records(&recs);
+    for (long i = 0; i < n; i++){
+        if (recs[i].kind != 0) continue;
+        if (recs[i].vout != vout || memcmp(recs[i].txid, txid_wire, 32) != 0) continue;
+        wscan_key tmp; memset(&tmp, 0, sizeof tmp);
+        tmp.keyidx = recs[i].keyidx;
+        tmp.branch = recs[i].branch;
+        tmp.hdkey  = recs[i].hdkey;
+        return wop_derive_key_entry(w, &tmp, priv_out);
+    }
+    return 0;
+}
+
+int rpc_wops_derive_priv_for_spk(const rpc_wallet* w, const unsigned char* spk,
+                                 unsigned long spklen, unsigned char priv_out[32]){
+    if (!w || !w->seed || !spk || !priv_out) return 0;
+    int want_type = -1;
+    const unsigned char* h20 = NULL;
+    if (spklen == 22 && spk[0] == 0x00 && spk[1] == 0x14){ want_type = WOT_BECH32; h20 = spk + 2; }
+    else if (spklen == 25 && spk[0] == 0x76 && spk[1] == 0xa9 && spk[2] == 0x14 && spk[23] == 0x88 && spk[24] == 0xac){ want_type = WOT_LEGACY; h20 = spk + 3; }
+    else if (spklen == 23 && spk[0] == 0xa9 && spk[1] == 0x14 && spk[22] == 0x87){ want_type = WOT_P2SH_SEGWIT; h20 = spk + 2; }
+    else if (spklen == 34 && spk[0] == 0x51 && spk[1] == 0x20){ want_type = WOT_BECH32M; h20 = spk + 2; }
+    else return 0;
+    const wscan_key* keys = NULL;
+    int nk = wop_keyset_cached(w, &keys);
+    if (!keys || nk <= 0) return 0;
+    int pos = wop_bsearch_h160(keys, nk, h20);
+    for (int i = pos; i < nk && !memcmp(keys[i].h160, h20, 20); i++){
+        int kt = WOT_TYPE(keys[i].branch);
+        /* Match exact script type (imported hdkeys store raw hash160 and can sign P2PKH/P2WPKH). */
+        if (keys[i].hdkey == 0 && kt != want_type){
+            /* Also allow matching a P2WPKH key for a P2PKH scriptPubKey or vice versa if hash160 collides. */
+            if (!((want_type == WOT_BECH32 || want_type == WOT_LEGACY) && (kt == WOT_BECH32 || kt == WOT_LEGACY)))
+                continue;
+        }
+        unsigned char cand[32], pub[33], chk_spk[34], chk_h20[20]; unsigned long chk_len = 0;
+        if (!wop_derive_key_entry(w, &keys[i], cand)) continue;
+        scalar_to_pubkey(pub, cand);
+        int matched = 0;
+        if (rpc_wops_type_spk(want_type, pub, chk_spk, &chk_len, chk_h20) &&
+            chk_len == spklen && !memcmp(chk_spk, spk, spklen))
+            matched = 1;
+        if (matched){
+            memcpy(priv_out, cand, 32);
+            secure_zero(cand, sizeof cand);
+            return 1;
+        }
+        secure_zero(cand, sizeof cand);
+    }
+    return 0;
+}
+
+int rpc_wops_derive_priv_for_pubkey(const rpc_wallet* w, const unsigned char pub33[33],
+                                    unsigned char priv_out[32]){
+    if (!w || !w->seed || !pub33 || !priv_out) return 0;
+    const wscan_key* keys = NULL;
+    int nk = wop_keyset_cached(w, &keys);
+    if (!keys || nk <= 0) return 0;
+    /* Probe all 3 possible h160 index forms: raw hash160(pub), sh(wpkh), and taproot Q[0..19]. */
+    unsigned char probes[3][20];
+    int nprobes = 0;
+    hash160(probes[nprobes++], pub33, 33);
+    { unsigned char rd[22] = {0x00, 0x14}; memcpy(rd + 2, probes[0], 20);
+      hash160(probes[nprobes++], rd, 22); }
+    { unsigned char tspk[34]; unsigned long tlen = 0;
+      if (rpc_wops_type_spk(WOT_BECH32M, pub33, tspk, &tlen, probes[nprobes]))
+          nprobes++; }
+    for (int p = 0; p < nprobes; p++){
+        int pos = wop_bsearch_h160(keys, nk, probes[p]);
+        for (int i = pos; i < nk && !memcmp(keys[i].h160, probes[p], 20); i++){
+            unsigned char cand[32], chk_pub[33];
+            if (!wop_derive_key_entry(w, &keys[i], cand)) continue;
+            scalar_to_pubkey(chk_pub, cand);
+            if (!memcmp(chk_pub, pub33, 33)){
+                memcpy(priv_out, cand, 32);
+                secure_zero(cand, sizeof cand);
+                return 1;
+            }
+            secure_zero(cand, sizeof cand);
+        }
+    }
+    return 0;
+}
+
+int rpc_wops_spk_is_ours(const rpc_wallet* w, const unsigned char* spk, unsigned long spklen){
+    if (!spk) return 0;
+    const wscan_key* keys = NULL;
+    int nk = wop_keyset_cached(w, &keys);
+    if (!keys || nk <= 0) return 0;
+    int want_type = -1;
+    const unsigned char* h20 = NULL;
+    if (spklen == 22 && spk[0] == 0x00 && spk[1] == 0x14){ want_type = WOT_BECH32; h20 = spk + 2; }
+    else if (spklen == 25 && spk[0] == 0x76 && spk[1] == 0xa9 && spk[2] == 0x14 && spk[23] == 0x88 && spk[24] == 0xac){ want_type = WOT_LEGACY; h20 = spk + 3; }
+    else if (spklen == 23 && spk[0] == 0xa9 && spk[1] == 0x14 && spk[22] == 0x87){ want_type = WOT_P2SH_SEGWIT; h20 = spk + 2; }
+    else if (spklen == 34 && spk[0] == 0x51 && spk[1] == 0x20){ want_type = WOT_BECH32M; h20 = spk + 2; }
+    else return 0;
+    int pos = wop_bsearch_h160(keys, nk, h20);
+    for (int i = pos; i < nk && !memcmp(keys[i].h160, h20, 20); i++){
+        if (g_aw_watchonly && (!w || !w->seed)) return 1;
+        if (keys[i].hdkey == 0 && WOT_TYPE(keys[i].branch) != want_type) continue;
+        if (want_type == WOT_BECH32M && w && w->seed){
+            /* Verify full 32-byte tweaked x-only pubkey (h160 stores prefix 20 bytes). */
+            unsigned char cand[32], pub[33], chk_spk[34], chk_h20[20]; unsigned long chk_len = 0;
+            int ok = wop_derive_key_entry(w, &keys[i], cand);
+            if (ok){
+                scalar_to_pubkey(pub, cand);
+                ok = rpc_wops_type_spk(WOT_BECH32M, pub, chk_spk, &chk_len, chk_h20) &&
+                     chk_len == 34 && !memcmp(chk_spk, spk, 34);
+            }
+            secure_zero(cand, sizeof cand);
+            if (!ok) continue;
+        }
         return 1;
     }
     return 0;
@@ -3130,4 +3926,42 @@ int rpc_wops_tx_touches_wallet(const rpc_wallet* w, const unsigned char* tx, uns
         p += v;
     }
     return 0;
+}
+
+long rpc_wops_scan_history(const rpc_wallet* w, rpc_wops_hist_entry** out_ptr){
+    if (out_ptr) *out_ptr = NULL;
+    wop_auto_catchup(w);
+    wscan_rec* recs = NULL;
+    long n = wop_records(&recs);
+    if (g_wop_tipscanned < 0) return -1;
+    if (n <= 0) return 0;
+    const wscan_key* keys = NULL;
+    int nk = wop_keyset_cached(w, &keys);
+    rpc_wops_hist_entry* arr = (rpc_wops_hist_entry*)calloc((size_t)n, sizeof *arr);
+    if (!arr) return -1;
+    static const char* HEX = "0123456789abcdef";
+    for (long i = 0; i < n; i++){
+        rpc_wops_hist_entry* e = &arr[i];
+        memcpy(e->txid, recs[i].txid, 32);
+        e->vout = recs[i].vout;
+        e->height = recs[i].height;
+        e->confirmations = wop_confs(recs[i].height);
+        e->is_send = (recs[i].kind != 0) ? 1 : 0;
+        e->amount = e->is_send ? -(long long)recs[i].value : (long long)recs[i].value;
+        char txh[65];
+        for (int k = 0; k < 32; k++){
+            unsigned char b = recs[i].txid[31 - k];
+            txh[k * 2] = HEX[b >> 4];
+            txh[k * 2 + 1] = HEX[b & 15];
+        }
+        txh[64] = 0;
+        e->abandoned = rpc_wops_is_abandoned(txh) ? 1 : 0;
+        e->address[0] = 0;
+        if (keys && nk > 0){
+            const wscan_key* rk = wop_rec_key(keys, nk, &recs[i]);
+            if (rk) (void)wop_key_address(rk, e->address, sizeof e->address);
+        }
+    }
+    if (out_ptr) *out_ptr = arr; else free(arr);
+    return n;
 }

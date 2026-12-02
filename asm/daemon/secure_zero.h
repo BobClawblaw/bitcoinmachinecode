@@ -27,6 +27,8 @@
 
 #include <string.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <unistd.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 
@@ -59,9 +61,14 @@ static inline void secure_zero(void* p, size_t n){
  * hundred bytes. */
 static inline int secure_lock(void* p, size_t n){
     if (!p || !n) return 0;
-    int locked = (mlock(p, n) == 0);
+    long ps_l = sysconf(_SC_PAGESIZE);
+    size_t ps = (ps_l > 0) ? (size_t)ps_l : 4096u;
+    uintptr_t addr = (uintptr_t)p;
+    uintptr_t page = addr & ~(uintptr_t)(ps - 1u);
+    size_t span = (size_t)((addr + n - page + (uintptr_t)(ps - 1u)) & ~(uintptr_t)(ps - 1u));
+    int locked = (mlock((void*)page, span) == 0);
 #ifdef MADV_DONTDUMP
-    (void)madvise(p, n, MADV_DONTDUMP);   /* independent of the lock succeeding */
+    (void)madvise((void*)page, span, MADV_DONTDUMP);   /* page-aligned for Linux EINVAL safety */
 #else
     /* No per-mapping core exclusion on this platform (Darwin): the process
      * holds a secret from here on, so no core file of it may be written at

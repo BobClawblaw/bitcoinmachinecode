@@ -10,6 +10,7 @@
 #include <string.h>
 #include <stdint.h>
 #include "daemon/secure_zero.h"
+#include "bmc_csprng.h"
 typedef unsigned char u8;
 extern void sha256_full(u8 out[32], const void* msg, unsigned long len);
 extern void point_scalar_mul_gen_ct(uint64_t r[12], const uint64_t k[4]);   /* k*G, constant time: the cmov-scanned comb (2026-09-28), 9 us for the ladder's 52 */
@@ -118,6 +119,7 @@ static int tagged(u8 out[32], const char* tag, const u8* a, unsigned long al, co
     if (b){ memcpy(buf + n, b, bl); n += bl; }
     if (c){ memcpy(buf + n, c, cl); n += cl; }
     sha256_full(out, buf, n);
+    secure_zero(buf, n);
     return 1;
 }
 
@@ -154,9 +156,10 @@ static int self_verify(const uint64_t Pjac[12], const u8 rx[32], const uint64_t 
  * caller negates the key for signing then, as BIP340 does) */
 int bip340_pubkey(u8 xonly[32], const u8 priv_be[32]){
     uint64_t d[4], J[12]; be32_to_limbs(d, priv_be);
-    if (is_zero(d) || limb_cmp(d, N_LIMBS) >= 0) return 0;
+    if (is_zero(d) || limb_cmp(d, N_LIMBS) >= 0){ secure_zero(d, sizeof d); return 0; }
     point_scalar_mul_gen_ct(J, d);
     int odd; jac_to_x_parity(xonly, &odd, J);
+    secure_zero(d, sizeof d); secure_zero(J, sizeof J);
     return 1;
 }
 
@@ -165,16 +168,22 @@ int bip340_pubkey(u8 xonly[32], const u8 priv_be[32]){
 int bip340_sign(u8 sig[64], const u8* msg, unsigned long msglen, const u8 priv_be[32], const u8 aux[32]){
     /* every secret lives in this frame and is wiped on every exit (CRY-3) */
     uint64_t d0[4], d[4], J[12], k0r[4], k0[4], k[4], R[12], er[4], e[4], ed[4], s[4];
-    u8 px[32], dbe[32], t[32], kh[32], rx[32], eh[32];
+    u8 px[32], dbe[32], t[32], kh[32], rx[32], eh[32], aux_rnd[32];
     int podd, rodd, ok = 0;
+    const u8* use_aux = aux;
+    memset(aux_rnd, 0, sizeof aux_rnd);
     be32_to_limbs(d0, priv_be);
     if (is_zero(d0) || limb_cmp(d0, N_LIMBS) >= 0) goto out;
+    if (!use_aux){
+        if (!bmc_csprng_fill(aux_rnd, sizeof aux_rnd)) goto out;
+        use_aux = aux_rnd;
+    }
     point_scalar_mul_gen_ct(J, d0);
     jac_to_x_parity(px, &podd, J);
     cneg_n(d, d0, podd);
     limbs_to_be32(dbe, d);
     /* t = d xor TaggedHash("BIP0340/aux", a) */
-    if (!tagged(t, "BIP0340/aux", aux, 32, NULL, 0, NULL, 0)) goto out;
+    if (!tagged(t, "BIP0340/aux", use_aux, 32, NULL, 0, NULL, 0)) goto out;
     for (int i = 0; i < 32; i++) t[i] ^= dbe[i];
     /* k0 = int(TaggedHash("BIP0340/nonce", t || P || m)) mod n */
     if (!tagged(kh, "BIP0340/nonce", t, 32, px, 32, msg, msglen)) goto out;
@@ -195,7 +204,7 @@ out:
     secure_zero(d0, sizeof d0); secure_zero(d, sizeof d); secure_zero(dbe, sizeof dbe);
     secure_zero(t, sizeof t); secure_zero(kh, sizeof kh); secure_zero(k0r, sizeof k0r);
     secure_zero(k0, sizeof k0); secure_zero(k, sizeof k); secure_zero(R, sizeof R);
-    secure_zero(ed, sizeof ed);
+    secure_zero(ed, sizeof ed); secure_zero(aux_rnd, sizeof aux_rnd);
     return ok;
 }
 

@@ -154,8 +154,10 @@ int bip32_xpub_parse(const char* xpub_b58, unsigned char pub33[33], unsigned cha
     unsigned char dec[128]; long dl = 0;
     if (!wallet_base58check_decode(dec, sizeof dec, &dl, xpub_b58)) return 0;
     if (dl != 78) return 0;
-    /* version: 0x0488B21E = mainnet xpub */
-    if (!(dec[0]==0x04 && dec[1]==0x88 && dec[2]==0xB2 && dec[3]==0x1E)) return 0;
+    /* version: 0x0488B21E = mainnet xpub, 0x043587CF = testnet/signet/regtest tpub */
+    int is_xpub = (dec[0]==0x04 && dec[1]==0x88 && dec[2]==0xB2 && dec[3]==0x1E);
+    int is_tpub = (dec[0]==0x04 && dec[1]==0x35 && dec[2]==0x87 && dec[3]==0xCF);
+    if (!is_xpub && !is_tpub) return 0;
     if (dec[45] != 0x02 && dec[45] != 0x03) return 0;   /* key must be compressed pub */
     memcpy(cc32, dec + 13, 32);
     memcpy(pub33, dec + 45, 33);

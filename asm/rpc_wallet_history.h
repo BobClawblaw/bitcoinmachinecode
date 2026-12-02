@@ -1,4 +1,36 @@
 /* asm/rpc_wallet_history.h -- rescanblockchain, received-by, groupings, listsinceblock, and abandon RPCs (modularized in v0.5.0 from asm/rpc_wallet_ops.c). */
+/* Live rescan progress & cooperative abort state. */
+static volatile int       g_rescan_active   = 0;
+static volatile int       g_rescan_abort    = 0;
+static volatile long long g_rescan_start_ts = 0;
+static volatile double    g_rescan_progress = 0.0;
+
+typedef struct { long from; long to; } wop_rescan_ctx;
+static void wop_rescan_progress_cb(long h, long to, void* ctx){
+    const wop_rescan_ctx* c = (const wop_rescan_ctx*)ctx;
+    long span = c ? (to - c->from) : to;
+    long done = c ? (h - c->from) : h;
+    double p = span > 0 ? (double)done / (double)span : 1.0;
+    if (p < 0.0) p = 0.0;
+    if (p > 1.0) p = 1.0;
+    g_rescan_progress = p;
+}
+
+int rpc_wops_rescan_status(long long* duration_out, double* progress_out){
+    if (!g_rescan_active) return 0;
+    long long now = (long long)time(NULL);
+    long long dur = now >= g_rescan_start_ts ? (now - g_rescan_start_ts) : 0;
+    if (duration_out) *duration_out = dur;
+    if (progress_out) *progress_out = g_rescan_progress;
+    return 1;
+}
+
+int rpc_wops_abort_rescan(void){
+    if (!g_rescan_active) return 0;
+    g_rescan_abort = 1;
+    return 1;
+}
+
 /* rescanblockchain ( start_height stop_height ) */
 static int cmd_rescanblockchain(const rj_val* params, const rpc_wallet* w,
                                 long* ec, const char** em, rj_val** res){
@@ -20,21 +52,22 @@ static int cmd_rescanblockchain(const rj_val* params, const rpc_wallet* w,
     if (to < from) return wop_err(ec, em, -8, "Invalid stop_height: must be >= start_height");
 
     const wscan_key* keys; int nk = wop_keyset_cached(w, &keys);
-    /* wop_keyset_cached returns NULL for TWO different reasons: no wallet is
-     * loaded, and a genuine allocation failure. Reporting both as "out of
-     * memory" told an operator with no wallet that the node was out of RAM.
-     * Three other sites in this file already reported the wallet as absent;
-     * these seven did not. Found 2026-09-15 by the RPC shape differential,
-     * once a wallet was loaded on the oracle so these calls could be diffed
-     * at all. The absent case is Core's RPC_NO_WALLET_CODE/_MSG (-18), which
-     * every site in this file now returns. */
     if (!keys) return !wop_wallet_loaded(w) ? wop_err(ec, em, RPC_NO_WALLET_CODE, RPC_NO_WALLET_MSG)
                                        : wop_err(ec, em, -7, "out of memory");
     char pb[512]; const char* path = wop_path(WOP_SCAN_REL, pb, sizeof pb);
     static char err[256];
-    long n = wscan_run(from, to, keys, nk, g_wops_read_block,
-                       g_wops_blockbuf, g_wops_bufcap, path,
-                       1u << 20, NULL, NULL, err, sizeof err);
+    wop_rescan_ctx pctx; pctx.from = from; pctx.to = to;
+    g_rescan_abort = 0;
+    g_rescan_start_ts = (long long)time(NULL);
+    g_rescan_progress = 0.0;
+    g_rescan_active = 1;
+    long n = wscan_run_ex(from, to, keys, nk, g_wops_read_block,
+                          g_wops_blockbuf, g_wops_bufcap, path,
+                          0, wop_rescan_progress_cb, &pctx,
+                          &g_rescan_abort, from > 0 ? 1 : 0, err, sizeof err);
+    g_rescan_active = 0;
+    g_rescan_abort = 0;
+    if (n == -2) return wop_err(ec, em, -4, "Rescan aborted");
     if (n < 0){ *ec = -1; *em = err[0] ? err : "rescan failed"; return 0; }
     wop_records_invalidate();
     rj_val* o = rj_obj();
@@ -80,14 +113,21 @@ static int wop_minconf_arg(const rj_val* params, size_t i, int dflt){
     return dflt;
 }
 
-/* Decode an address argument into the hash160 this wallet would match. */
+/* Decode an address argument into the 20-byte key/script/program prefix this
+ * wallet's scan table indexes (P2PKH, P2WPKH, P2SH-SegWit, P2WSH, P2TR). */
 static int wop_addr_h160(const char* addr, unsigned char h160[20], long* ec, const char** em){
     int t; unsigned char v, h[20], p32[32];
-    if (!wallet_validate_address(addr, &t, &v, h, p32) ||
-        (t != WOP_ADDR_P2PKH && t != WOP_ADDR_P2WPKH))
+    if (!wallet_validate_address(addr, &t, &v, h, p32))
         return wop_err(ec, em, -5, "Invalid Bitcoin address");
-    memcpy(h160, h, 20);
-    return 1;
+    if (t == WOP_ADDR_P2PKH || t == WOP_ADDR_P2WPKH || t == WOP_ADDR_P2SH){
+        memcpy(h160, h, 20);
+        return 1;
+    }
+    if (t == WOP_ADDR_P2TR || t == WOP_ADDR_P2WSH){
+        memcpy(h160, p32, 20);
+        return 1;
+    }
+    return wop_err(ec, em, -5, "Invalid Bitcoin address");
 }
 
 static int cmd_getreceivedbyaddress(const rj_val* params, const rpc_wallet* w,
@@ -476,14 +516,22 @@ static int cmd_abandontransaction(const rj_val* params, const rpc_wallet* w,
         if (!memcmp(recs[i].txid, wire, 32))
             /* Core's exact refusal for a confirmed transaction */
             return wop_err(ec, em, -5, "Transaction not eligible for abandonment");
+    /* Core also refuses to abandon a transaction still in the mempool. */
+    { static unsigned char mp_probe[200000];
+      if (rpc_node_mempool_rawtx(wire, mp_probe, sizeof mp_probe) > 0)
+          return wop_err(ec, em, -5, "Transaction not eligible for abandonment"); }
     if (rpc_wops_is_abandoned(disp)){ *res = rj_null(); return 1; }   /* idempotent */
     char pb[512]; const char* p = wop_path(WOP_ABANDON_REL, pb, sizeof pb);
-    FILE* f = fopen(p, "a");
-    if (!f) return wop_err(ec, em, -4, "Could not write the abandoned-transaction store");
+    int fd = open(p, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return wop_err(ec, em, -4, "Could not write the abandoned-transaction store");
+    if (fchmod(fd, 0600) != 0){ close(fd); return wop_err(ec, em, -4, "Could not write the abandoned-transaction store"); }
+    FILE* f = fdopen(fd, "a");
+    if (!f){ close(fd); return wop_err(ec, em, -4, "Could not write the abandoned-transaction store"); }
     int bad = fprintf(f, "%s\n", disp) < 0;
-    if (fflush(f) != 0 || fsync(fileno(f)) != 0) bad = 1;
+    if (fflush(f) != 0 || bmc_fsync_durable(fileno(f)) != 0) bad = 1;
     if (fclose(f) != 0) bad = 1;
     if (bad) return wop_err(ec, em, -4, "Could not write the abandoned-transaction store");
+    wop_fsync_dir(p);
     *res = rj_null();
     return 1;
 }

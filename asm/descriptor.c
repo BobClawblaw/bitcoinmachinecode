@@ -14,6 +14,18 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include "descriptor.h"
+#include "daemon/secure_zero.h"
+
+static int desc_priv_valid(const unsigned char k[32]){
+    static const unsigned char N_BE[32] = {
+        0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFE,
+        0xBA,0xAE,0xDC,0xE6,0xAF,0x48,0xA0,0x3B,0xBF,0xD2,0x5E,0x8C,0xD0,0x36,0x41,0x41
+    };
+    unsigned char nz = 0;
+    for (int i = 0; i < 32; i++) nz |= k[i];
+    if (!nz) return 0;
+    return memcmp(k, N_BE, 32) < 0;
+}
 
 typedef unsigned char u8;
 extern void hash160(u8 out[20], const void* in, long long len);
@@ -304,24 +316,25 @@ static int parse_key(const char* s, size_t n, int ctx_tr, int allow_range, descr
                 memcpy(k->cc, dec+13, 32);
                 k->testnet = (dec[1] == 0x35);
                 if (priv){
-                    if (dec[45] != 0) ERR("key '%s' is not valid", key);
+                    if (dec[45] != 0 || !desc_priv_valid(dec + 46)){ secure_zero(dec, sizeof dec); ERR("key '%s' is not valid", key); }
                     memcpy(k->xkey, dec+46, 32); k->kind = DK_XPRV; k->has_priv = 1;
                     scalar_to_pubkey(k->pub, k->xkey); k->publen = 33;
                 } else {
                     uint64_t qx[4], qy[4];
-                    if ((dec[45] != 0x02 && dec[45] != 0x03) || !pubkey_parse(dec+45, 33, qx, qy)) ERR("key '%s' is not valid", key);
+                    if ((dec[45] != 0x02 && dec[45] != 0x03) || !pubkey_parse(dec+45, 33, qx, qy)){ secure_zero(dec, sizeof dec); ERR("key '%s' is not valid", key); }
                     memcpy(k->pub, dec+45, 33); k->publen = 33; k->kind = DK_XPUB;
                 }
                 k->compressed = 1; ok = 1;
             } else if ((dl == 33 || dl == 34) && (dec[0] == 0x80 || dec[0] == 0xef)){
-                if (dl == 34 && dec[33] != 0x01) ERR("key '%s' is not valid", key);
+                if ((dl == 34 && dec[33] != 0x01) || !desc_priv_valid(dec + 1)){ secure_zero(dec, sizeof dec); ERR("key '%s' is not valid", key); }
                 memcpy(k->priv, dec+1, 32); k->compressed = (dl == 34); k->testnet = (dec[0] == 0xef);
                 k->kind = DK_WIF; k->has_priv = 1;
                 scalar_to_pubkey(k->pub, k->priv); k->publen = 33;
-                if (!k->compressed){ u8 u[65]; if (!bip32_pubkey_decompress(k->pub, u)) ERR("key '%s' is not valid", key); memcpy(k->pub, u, 65); k->publen = 65; }
+                if (!k->compressed){ u8 u[65]; if (!bip32_pubkey_decompress(k->pub, u)){ secure_zero(dec, sizeof dec); ERR("key '%s' is not valid", key); } memcpy(k->pub, u, 65); k->publen = 65; }
                 ok = 1;
             }
         }
+        secure_zero(dec, sizeof dec);
     }
     if (!ok) ERR("key '%s' is not valid", key);
     if (j < n){

@@ -25,7 +25,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include "secure_zero.h"   /* WAL-3: a memset the optimiser may not delete */
-#include "../bmc_secmem.h"    /* v0.5.0: mlock + MADV_DONTDUMP for secret keys */
+#include "../bmc_secmem.h"    /* v0.6.0: page-aligned mlock + MADV_DONTDUMP */
+#include "../bmc_csprng.h"    /* v0.6.0: unified fail-closed OS CSPRNG */
 #include "../bmc_argon2id.h"  /* v0.5.0: RFC 9106 Argon2id KDF for BMCWENC3 */
 
 typedef unsigned char u8;
@@ -210,15 +211,17 @@ static int wc_aead_dec(u8* pt, const u8* ct, unsigned long len, const u8 tag[16]
     wc_chacha_xor(pt, ct, len, key, nonce, 1);
     return 1;
 }
-/* Domain-separated SHA-512 KDF for BMCWENC2 (16-byte salt, full passphrase). */
-static void wc_derive_v2(const char* pass, long passlen, const u8 salt[WC_SALT2],
-                         u32 iters, u8 key[32]){
+/* Domain-separated SHA-512 KDF for BMCWENC2 (16-byte salt, full passphrase).
+ * Returns 1 on success, 0 on OOM (never silently returns an all-zero key). */
+static int wc_derive_v2(const char* pass, long passlen, const u8 salt[WC_SALT2],
+                        u32 iters, u8 key[32]){
     static const char DOM[] = "BMCWENC2-KDF-v1";
     long n = passlen < 0 ? 0 : passlen;
+    if (n > (1L << 24)){ secure_zero(key, 32); return 0; }
     long need = (long)(sizeof DOM - 1) + n + WC_SALT2;
     u8 stackbuf[512 + 64], d[64];
     u8* buf = (need <= (long)sizeof stackbuf) ? stackbuf : (u8*)malloc((size_t)need);
-    if (!buf){ memset(key, 0, 32); return; }
+    if (!buf){ secure_zero(key, 32); return 0; }
     memcpy(buf, DOM, sizeof DOM - 1);
     if (n) memcpy(buf + (sizeof DOM - 1), pass, (size_t)n);
     memcpy(buf + (sizeof DOM - 1) + n, salt, WC_SALT2);
@@ -228,6 +231,7 @@ static void wc_derive_v2(const char* pass, long passlen, const u8 salt[WC_SALT2]
     secure_zero(buf, (size_t)need);
     secure_zero(d, sizeof d);
     if (buf != stackbuf) free(buf);
+    return 1;
 }
 
 /* Core's BytesToKeySHA512AES: SHA512(pass||salt), then SHA512 iters-1 more
@@ -256,49 +260,40 @@ static void wc_derive_v2(const char* pass, long passlen, const u8 salt[WC_SALT2]
  */
 #define WC_STACK_PASS 512
 
-static void wc_derive_n(const char* pass, long passlen, const u8 salt[WC_SALT],
-                        u32 iters, u8 key[32], u8 iv[16]){
+static int wc_derive_n(const char* pass, long passlen, const u8 salt[WC_SALT],
+                       u32 iters, u8 key[32], u8 iv[16]){
     u8 stackbuf[WC_STACK_PASS + WC_SALT];
     u8 d[64];
     u8* buf = stackbuf;
     long n = passlen < 0 ? 0 : passlen;
+    if (n > (1L << 24)){ secure_zero(key, 32); secure_zero(iv, 16); return 0; }
     long need = n + WC_SALT;
 
     if (need > (long)sizeof stackbuf){
         buf = (u8*)malloc((size_t)need);
         if (!buf){
-            /* Cannot derive. Produce a key that opens nothing rather than one
-             * derived from a silently shortened passphrase: a wrong key is a
-             * failed unlock, a truncated one is the bug this fixes. */
-            memset(key, 0, 32); memset(iv, 0, 16);
-            return;
+            secure_zero(key, 32); secure_zero(iv, 16);
+            return 0;
         }
     }
-    memcpy(buf, pass, (size_t)n);
+    if (n) memcpy(buf, pass, (size_t)n);
     memcpy(buf + n, salt, WC_SALT);
     sha512_full(d, buf, need);
     for (u32 i = 0; i + 1 < iters; i++) sha512_full(d, d, 64);
     memcpy(key, d, 32);
     memcpy(iv, d + 32, 16);
 
-    /* WAL-3 (audit 2026-09-03): the scratch used to be STATIC, so the
-     * passphrase and salt stayed in .bss for the life of the process --
-     * including after walletlock had zeroed the seed and the operator
-     * believed nothing sensitive was resident. `d` is the derived key and iv,
-     * equally worth clearing once copied out.
-     *
-     * secure_zero, not memset: both are dead afterwards, so a plain memset is
-     * exactly the store an optimiser is allowed to delete. */
     secure_zero(buf, (size_t)need);
     secure_zero(d, sizeof d);
     if (buf != stackbuf) free(buf);
+    return 1;
 }
 
 /* Core's BytesToKeySHA512AES: SHA512(pass||salt), then SHA512 iters-1 more
  * times; key=buf[0:32], iv=buf[32:48]. Exposed for the differential test. */
 void wcrypt_derive(const char* pass, long passlen, const u8 salt[WC_SALT],
                    u32 iters, u8 key[32], u8 iv[16]){
-    wc_derive_n(pass, passlen, salt, iters, key, iv);
+    (void)wc_derive_n(pass, passlen, salt, iters, key, iv);
 }
 
 /* The PRE-WAL-7 derivation, kept only so a wallet encrypted under a
@@ -308,16 +303,12 @@ void wcrypt_derive_legacy96(const char* pass, long passlen, const u8 salt[WC_SAL
                             u32 iters, u8 key[32], u8 iv[16]){
     long n = passlen;
     if (n > 96) n = 96;
-    wc_derive_n(pass, n, salt, iters, key, iv);
+    (void)wc_derive_n(pass, n, salt, iters, key, iv);
 }
 
 static int wc_rand(u8* out, long n){
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
-    long got = 0;
-    while (got < n){ long r = read(fd, out + got, n - got); if (r <= 0){ close(fd); return 0; } got += r; }
-    close(fd);
-    return 1;
+    if (n < 0) return 0;
+    return bmc_csprng_fill(out, (size_t)n);
 }
 
 /* Build the encrypted container for `seed` (its bytes -- the mnemonic
@@ -325,19 +316,20 @@ static int wc_rand(u8* out, long n){
 long wcrypt_seal(const char* pass, long passlen, const u8* seed, long seedlen,
                  u8* out, long cap){
     u8 salt[WC_SALT], mk[WC_MKLEN], seed_iv[16];
-    if (!wc_rand(salt, WC_SALT) || !wc_rand(mk, WC_MKLEN) || !wc_rand(seed_iv, 16)) return -1;
+    if (!wc_rand(salt, WC_SALT) || !wc_rand(mk, WC_MKLEN) || !wc_rand(seed_iv, 16)){
+        secure_zero(mk, sizeof mk); return -1;
+    }
     u8 kek[32], kek_iv[16];
-    wcrypt_derive(pass, passlen, salt, WC_ITERS, kek, kek_iv);
+    if (!wc_derive_n(pass, passlen, salt, WC_ITERS, kek, kek_iv)){
+        secure_zero(mk, sizeof mk); return -1;
+    }
 
-    /* CRY-3 (audit 2026-10-23): the wipe at the end was a plain memset of
-     * dead locals, which gcc -O2 deletes, and the early returns skipped it.
-     * Every exit now goes through wc_seal_wipe. */
 #define wc_seal_wipe() do { secure_zero(mk, sizeof mk); secure_zero(kek, sizeof kek); \
                             secure_zero(kek_iv, sizeof kek_iv); } while (0)
-    static u8 wrapped[64];
+    u8 wrapped[64];
     long wl = aes256_cbc_encrypt(kek, kek_iv, mk, WC_MKLEN, wrapped, sizeof wrapped);
     if (wl < 0){ wc_seal_wipe(); return -1; }
-    static u8 seedct[4096];
+    u8 seedct[4096];
     long sl = aes256_cbc_encrypt(mk, seed_iv, seed, seedlen, seedct, sizeof seedct);
     wc_seal_wipe();
 #undef wc_seal_wipe
@@ -380,7 +372,9 @@ long wcrypt_seal_aead(const char* pass, long passlen, const u8* seed, long seedl
         secure_zero(mk, sizeof mk); return -1;
     }
     u8 kek[32];
-    wc_derive_v2(pass, passlen, salt, WC_ITERS2, kek);
+    if (!wc_derive_v2(pass, passlen, salt, WC_ITERS2, kek)){
+        secure_zero(mk, sizeof mk); return -1;
+    }
 
     u8* p = out;
     memcpy(p, WC_MAGIC2, 8); p += 8;
@@ -421,19 +415,18 @@ long wcrypt_seal_argon2id_params(const char* pass, long passlen, const u8* seed,
         return -1;
     long need = WC3_MIN_LEN + seedlen;
     if (cap < need) return -1;
-    u8 salt[WC_SALT2], mk[WC_MKLEN] = {0}, mk_nonce[WC_NONCE2], seed_nonce[WC_NONCE2], kek[32] = {0};
-    bmc_secmem_lock(mk, sizeof mk);
-    bmc_secmem_lock(kek, sizeof kek);
-    if (!wc_rand(salt, WC_SALT2) || !wc_rand(mk, WC_MKLEN) ||
+    typedef struct { u8 mk[WC_MKLEN]; u8 kek[32]; } wc3_sec_t;
+    wc3_sec_t* sec = (wc3_sec_t*)bmc_secmem_alloc(sizeof *sec);
+    if (!sec) return -1;
+    u8 salt[WC_SALT2], mk_nonce[WC_NONCE2], seed_nonce[WC_NONCE2];
+    if (!wc_rand(salt, WC_SALT2) || !wc_rand(sec->mk, WC_MKLEN) ||
         !wc_rand(mk_nonce, WC_NONCE2) || !wc_rand(seed_nonce, WC_NONCE2)){
-        bmc_secmem_unlock_zero(mk, sizeof mk);
-        bmc_secmem_unlock_zero(kek, sizeof kek);
+        bmc_secmem_free(sec, sizeof *sec);
         return -1;
     }
     if (bmc_argon2id(pass, passlen > 0 ? (size_t)passlen : 0u, salt, WC_SALT2,
-                     t_cost, mem_kib, lanes, kek, sizeof kek) != 0){
-        bmc_secmem_unlock_zero(mk, sizeof mk);
-        bmc_secmem_unlock_zero(kek, sizeof kek);
+                     t_cost, mem_kib, lanes, sec->kek, sizeof sec->kek) != 0){
+        bmc_secmem_free(sec, sizeof *sec);
         return -1;
     }
 
@@ -446,8 +439,8 @@ long wcrypt_seal_argon2id_params(const char* pass, long passlen, const u8* seed,
     memcpy(p, mk_nonce, WC_NONCE2); p += WC_NONCE2;
     u8* wmk = p; p += WC_MKLEN;
     u8* mkt = p; p += WC_TAG2;
-    wc_aead_enc(wmk, mkt, mk, WC_MKLEN, out, WC3_HDR_MK_AAD, kek, mk_nonce);
-    bmc_secmem_unlock_zero(kek, sizeof kek);
+    wc_aead_enc(wmk, mkt, sec->mk, WC_MKLEN, out, WC3_HDR_MK_AAD, sec->kek, mk_nonce);
+    secure_zero(sec->kek, sizeof sec->kek);
 
     memcpy(p, seed_nonce, WC_NONCE2); p += WC_NONCE2;
     u32 sl32 = (u32)seedlen; memcpy(p, &sl32, 4); p += 4;
@@ -455,8 +448,8 @@ long wcrypt_seal_argon2id_params(const char* pass, long passlen, const u8* seed,
     u8* stg = p; p += WC_TAG2;
     u8 saad[8 + WC_NONCE2 + 4];
     memcpy(saad, WC_MAGIC3, 8); memcpy(saad + 8, seed_nonce, WC_NONCE2); memcpy(saad + 20, &sl32, 4);
-    wc_aead_enc(sct, stg, seed, (unsigned long)seedlen, saad, sizeof saad, mk, seed_nonce);
-    bmc_secmem_unlock_zero(mk, sizeof mk);
+    wc_aead_enc(sct, stg, seed, (unsigned long)seedlen, saad, sizeof saad, sec->mk, seed_nonce);
+    bmc_secmem_free(sec, sizeof *sec);
 
     sha256_full(p, out, (unsigned long)(p - out)); p += 32;
     return p - out;
@@ -568,23 +561,22 @@ long wcrypt_open(const char* pass, long passlen, const u8* blob, long len,
         const u8* sct = seed_nonce + WC_NONCE2 + 4;
         const u8* stg = sct + sl;
 
-        u8 kek[32] = {0}, mk[WC_MKLEN] = {0};
-        bmc_secmem_lock(kek, sizeof kek);
-        bmc_secmem_lock(mk, sizeof mk);
+        typedef struct { u8 kek[32]; u8 mk[WC_MKLEN]; } wc3_sec_t;
+        wc3_sec_t* sec = (wc3_sec_t*)bmc_secmem_alloc(sizeof *sec);
+        if (!sec) return -1;
         if (bmc_argon2id(pass, passlen > 0 ? (size_t)passlen : 0u, salt, WC_SALT2,
-                         t_cost, mem_kib, lanes, kek, sizeof kek) != 0){
-            bmc_secmem_unlock_zero(kek, sizeof kek);
-            bmc_secmem_unlock_zero(mk, sizeof mk);
+                         t_cost, mem_kib, lanes, sec->kek, sizeof sec->kek) != 0){
+            bmc_secmem_free(sec, sizeof *sec);
             return -1;
         }
-        int ok1 = wc_aead_dec(mk, wmk, WC_MKLEN, mkt, blob, WC3_HDR_MK_AAD, kek, mk_nonce);
-        bmc_secmem_unlock_zero(kek, sizeof kek);
-        if (!ok1){ bmc_secmem_unlock_zero(mk, sizeof mk); return 0; }
+        int ok1 = wc_aead_dec(sec->mk, wmk, WC_MKLEN, mkt, blob, WC3_HDR_MK_AAD, sec->kek, mk_nonce);
+        secure_zero(sec->kek, sizeof sec->kek);
+        if (!ok1){ bmc_secmem_free(sec, sizeof *sec); return 0; }
 
         u8 saad[8 + WC_NONCE2 + 4];
         memcpy(saad, WC_MAGIC3, 8); memcpy(saad + 8, seed_nonce, WC_NONCE2); memcpy(saad + 20, &sl, 4);
-        int ok2 = wc_aead_dec(seed_out, sct, sl, stg, saad, sizeof saad, mk, seed_nonce);
-        bmc_secmem_unlock_zero(mk, sizeof mk);
+        int ok2 = wc_aead_dec(seed_out, sct, sl, stg, saad, sizeof saad, sec->mk, seed_nonce);
+        bmc_secmem_free(sec, sizeof *sec);
         if (!ok2){ secure_zero(seed_out, sl); return 0; }
         return (long)sl;
     }
@@ -602,7 +594,7 @@ long wcrypt_open(const char* pass, long passlen, const u8* blob, long len,
         const u8* stg = sct + sl;
 
         u8 kek[32] = {0}, mk[WC_MKLEN] = {0};
-        wc_derive_v2(pass, passlen, salt, iters, kek);
+        if (!wc_derive_v2(pass, passlen, salt, iters, kek)) return -1;
         int ok1 = wc_aead_dec(mk, wmk, WC_MKLEN, mkt, blob, WC2_HDR_MK_AAD, kek, mk_nonce);
         secure_zero(kek, sizeof kek);
         if (!ok1){ secure_zero(mk, sizeof mk); return 0; }
@@ -622,7 +614,7 @@ long wcrypt_open(const char* pass, long passlen, const u8* blob, long len,
     u32 sl = c.sl; const u8* seedct = c.seedct;
 
     u8 kek[32], kek_iv[16];
-    wcrypt_derive(pass, passlen, salt, iters, kek, kek_iv);
+    if (!wc_derive_n(pass, passlen, salt, iters, kek, kek_iv)) return -1;
     u8 mk[64];
     long mkl = aes256_cbc_decrypt(kek, kek_iv, wrapped, wl, mk, sizeof mk);
     secure_zero(kek, sizeof kek); secure_zero(kek_iv, sizeof kek_iv);
@@ -672,7 +664,7 @@ long wcrypt_rewrap(const char* oldp, long oldlen, const char* newp, long newlen,
         if (seed_part_len < WC_NONCE2 + 4 + WC_TAG2) return -1;
 
         u8 kek[32] = {0}, mk[WC_MKLEN] = {0};
-        wc_derive_v2(oldp, oldlen, salt, iters, kek);
+        if (!wc_derive_v2(oldp, oldlen, salt, iters, kek)) return -1;
         int ok = wc_aead_dec(mk, wmk, WC_MKLEN, mkt, blob, WC2_HDR_MK_AAD, kek, mk_nonce);
         secure_zero(kek, sizeof kek);
         if (!ok){ secure_zero(mk, sizeof mk); return 0; }
@@ -681,7 +673,9 @@ long wcrypt_rewrap(const char* oldp, long oldlen, const char* newp, long newlen,
         if (!wc_rand(nsalt, WC_SALT2) || !wc_rand(nnonce, WC_NONCE2)){
             secure_zero(mk, sizeof mk); return -1;
         }
-        wc_derive_v2(newp, newlen, nsalt, WC_ITERS2, nkek);
+        if (!wc_derive_v2(newp, newlen, nsalt, WC_ITERS2, nkek)){
+            secure_zero(mk, sizeof mk); return -1;
+        }
         u8* p = out;
         memcpy(p, WC_MAGIC2, 8); p += 8;
         memcpy(p, nsalt, WC_SALT2); p += WC_SALT2;
@@ -699,7 +693,7 @@ long wcrypt_rewrap(const char* oldp, long oldlen, const char* newp, long newlen,
     if (!wc_parse(blob, len, &c)) return -1;      /* CRY-5: the same bounds as wcrypt_open */
     /* recover the master key via the old passphrase */
     u8 kek[32], kek_iv[16];
-    wcrypt_derive(oldp, oldlen, c.salt, c.iters, kek, kek_iv);
+    if (!wc_derive_n(oldp, oldlen, c.salt, c.iters, kek, kek_iv)) return -1;
     u8 mk[64];
     long mkl = aes256_cbc_decrypt(kek, kek_iv, c.wrapped, c.wl, mk, sizeof mk);
     secure_zero(kek, sizeof kek); secure_zero(kek_iv, sizeof kek_iv);
@@ -712,8 +706,10 @@ long wcrypt_rewrap(const char* oldp, long oldlen, const char* newp, long newlen,
 
     u8 nsalt[WC_SALT]; if (!wc_rand(nsalt, WC_SALT)){ secure_zero(mk, sizeof mk); return -1; }
     u8 nkek[32], nkek_iv[16];
-    wcrypt_derive(newp, newlen, nsalt, WC_ITERS, nkek, nkek_iv);
-    static u8 nwrap[64];
+    if (!wc_derive_n(newp, newlen, nsalt, WC_ITERS, nkek, nkek_iv)){
+        secure_zero(mk, sizeof mk); return -1;
+    }
+    u8 nwrap[64];
     long nwl = aes256_cbc_encrypt(nkek, nkek_iv, mk, WC_MKLEN, nwrap, sizeof nwrap);
     secure_zero(mk, sizeof mk); secure_zero(nkek, sizeof nkek); secure_zero(nkek_iv, sizeof nkek_iv);
     if (nwl < 0) return -1;
@@ -752,11 +748,11 @@ long wcrypt_rewrap_argon2id(const char* oldp, long oldlen, const char* newp, lon
                             const u8* blob, long len, u8* out, long cap){
     int ver = wcrypt_format_version(blob, len);
     if (ver != 1 && ver != 2 && ver != 3) return -1;
-    u8 seed[4096] = {0};
-    bmc_secmem_lock(seed, sizeof seed);
-    long sl = wcrypt_open(oldp, oldlen, blob, len, seed, sizeof seed);
-    if (sl <= 0){ bmc_secmem_unlock_zero(seed, sizeof seed); return sl; }
+    u8* seed = (u8*)bmc_secmem_alloc(4096);
+    if (!seed) return -1;
+    long sl = wcrypt_open(oldp, oldlen, blob, len, seed, 4096);
+    if (sl <= 0){ bmc_secmem_free(seed, 4096); return sl; }
     long r = wcrypt_seal_argon2id(newp, newlen, seed, sl, out, cap);
-    bmc_secmem_unlock_zero(seed, sizeof seed);
+    bmc_secmem_free(seed, 4096);
     return r;
 }

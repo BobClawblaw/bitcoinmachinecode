@@ -25,30 +25,52 @@
  * used -- a PSBT never carries one, and a lost session simply means that
  * participant restarts round 1. */
 #include "musig2.h"
-#include <sys/random.h>
 extern int  bip32_ckdpub_step_pub(const unsigned char Kpar[33], const unsigned char ccpar[32], unsigned index, unsigned char Kout[33], unsigned char ccout[32]);
 extern void hmac_sha512(unsigned char out[64], const void* key, long long keylen, const void* data, long long datalen);
 typedef int (*psbt_keyfn)(void* sctx, const unsigned char pub33[33], unsigned char priv[32]);
 
 #define MU_SESSIONS 64
 typedef struct { unsigned char id[32]; unsigned char secnonce[97]; int used; } mu_sess_t;
-static mu_sess_t g_mu_sess[MU_SESSIONS]; static int g_mu_sess_next = 0;
+static mu_sess_t* g_mu_sess = NULL;
+static mu_sess_t* mu_sessions_ensure(void){
+    if (!g_mu_sess) g_mu_sess = (mu_sess_t*)bmc_secmem_alloc(sizeof(mu_sess_t) * MU_SESSIONS);
+    return g_mu_sess;
+}
 static void mu_session_id(unsigned char id[32], const unsigned char plain[33], const unsigned char part[33],
                           const unsigned char sighash[32], const unsigned char pubnonce[66]){
     unsigned char b[33+33+32+66]; memcpy(b, plain, 33); memcpy(b+33, part, 33); memcpy(b+66, sighash, 32); memcpy(b+98, pubnonce, 66);
     sha256_full(id, b, sizeof b);
 }
-static void mu_session_put(const unsigned char id[32], const unsigned char secnonce[97]){
-    mu_sess_t* e = &g_mu_sess[g_mu_sess_next]; g_mu_sess_next = (g_mu_sess_next + 1) % MU_SESSIONS;
-    memcpy(e->id, id, 32); memcpy(e->secnonce, secnonce, 97); e->used = 1;
+/* Store a new MuSig2 secret nonce in a free slot; returns 0 if full (never silently evicts live nonces). */
+static int mu_session_put(const unsigned char id[32], const unsigned char secnonce[97]){
+    mu_sess_t* pool = mu_sessions_ensure();
+    if (!pool) return 0;
+    for (int i = 0; i < MU_SESSIONS; i++){
+        if (!pool[i].used){
+            memcpy(pool[i].id, id, 32);
+            memcpy(pool[i].secnonce, secnonce, 97);
+            pool[i].used = 1;
+            return 1;
+        }
+    }
+    return 0;
 }
 static mu_sess_t* mu_session_get(const unsigned char id[32]){
+    if (!g_mu_sess) return NULL;
     for (int i = 0; i < MU_SESSIONS; i++) if (g_mu_sess[i].used && !memcmp(g_mu_sess[i].id, id, 32)) return &g_mu_sess[i];
     return NULL;
 }
-static void mu_session_erase(mu_sess_t* e){ memset(e, 0, sizeof *e); }
-/* exported for tests: forget every session (simulates a restart) */
-void rpc_musig2_forget_sessions(void){ memset(g_mu_sess, 0, sizeof g_mu_sess); g_mu_sess_next = 0; }
+static void mu_session_erase(mu_sess_t* e){ if (e) secure_zero(e, sizeof *e); }
+/* exported for tests: forget every session (simulates a restart) and verify slot cap */
+void rpc_musig2_forget_sessions(void){
+    if (g_mu_sess) secure_zero(g_mu_sess, sizeof(mu_sess_t) * MU_SESSIONS);
+}
+int rpc_musig2_test_session_put(const unsigned char id[32], const unsigned char secnonce[97]){
+    return mu_session_put(id, secnonce);
+}
+int rpc_musig2_test_session_exists(const unsigned char id[32]){
+    return mu_session_get(id) != NULL ? 1 : 0;
+}
 
 static unsigned long mu_rd_varint(const unsigned char* p, unsigned long* cc){ return srw_varint(p, cc); }
 /* value + scriptPubKey of an input's witness_utxo; 0 if absent */
@@ -172,28 +194,38 @@ static int mu_process_aggregate(psbt_kv* kv, int* kn, int i, const psbt_kv* agg_
     if (!keyfn) return 0;
     for (int p = 0; p < np; p++){
         unsigned char priv[32];
-        if (has_ps[p] || !keyfn(sctx, parts[p], priv)) continue;
+        if (has_ps[p] || !keyfn(sctx, parts[p], priv)){ secure_zero(priv, sizeof priv); continue; }
         if (n_pn == np){                                              /* round 2: our partial signature */
             unsigned char id[32]; mu_session_id(id, plain, parts[p], z, pn[p]);
-            mu_sess_t* se = mu_session_get(id); if (!se) continue;      /* not our nonce, or a session this process never had */
-            unsigned char aggnonce[66]; if (!musig2_nonce_agg(aggnonce, pn, np)) continue;
-            musig2_session_t ss; if (!musig2_session(&ss, &ka, aggnonce, z, 32)) continue;
+            mu_sess_t* se = mu_session_get(id);
+            if (!se){ secure_zero(priv, sizeof priv); continue; }     /* not our nonce, or a session this process never had */
+            unsigned char aggnonce[66];
+            if (!musig2_nonce_agg(aggnonce, pn, np)){ secure_zero(priv, sizeof priv); continue; }
+            musig2_session_t ss;
+            if (!musig2_session(&ss, &ka, aggnonce, z, 32)){ secure_zero(priv, sizeof priv); continue; }
             unsigned char psig[32]; int ok = musig2_partial_sign(psig, se->secnonce, priv, &ka, &ss);
             mu_session_erase(se);                                     /* never twice with the same nonce */
-            if (!ok) continue;
+            if (!ok){ secure_zero(priv, sizeof priv); continue; }
             unsigned char k[67]; k[0] = 0x1c; memcpy(k+1, parts[p], 33); memcpy(k+34, plain, 33);
             mu_append(kv, kn, i, k, 67, psig, 32);
         } else if (!has_pn[p]){                                       /* round 1: our nonce */
-            unsigned char rnd[32]; if (getrandom(rnd, 32, 0) != 32) continue;
-            unsigned char aggx[32]; musig2_keyagg_t k0; if (!musig2_key_agg(&k0, parts, np)) continue; musig2_agg_xonly(aggx, &k0);
+            unsigned char rnd[32];
+            if (!bmc_csprng_fill(rnd, sizeof rnd)){ secure_zero(priv, sizeof priv); continue; }
+            unsigned char aggx[32]; musig2_keyagg_t k0;
+            if (!musig2_key_agg(&k0, parts, np)){ secure_zero(rnd, sizeof rnd); secure_zero(priv, sizeof priv); continue; }
+            musig2_agg_xonly(aggx, &k0);
             unsigned char sec[97], pub[66];
-            if (!musig2_nonce_gen(sec, pub, rnd, priv, parts[p], aggx, z, 32, NULL, 0)) continue;
-            unsigned char id[32]; mu_session_id(id, plain, parts[p], z, pub); mu_session_put(id, sec);
-            memset(sec, 0, sizeof sec);
+            int ng = musig2_nonce_gen(sec, pub, rnd, priv, parts[p], aggx, z, 32, NULL, 0);
+            secure_zero(rnd, sizeof rnd);
+            if (!ng){ secure_zero(sec, sizeof sec); secure_zero(priv, sizeof priv); continue; }
+            unsigned char id[32]; mu_session_id(id, plain, parts[p], z, pub);
+            int stored = mu_session_put(id, sec);
+            secure_zero(sec, sizeof sec);
+            if (!stored){ secure_zero(priv, sizeof priv); continue; }
             unsigned char k[67]; k[0] = 0x1b; memcpy(k+1, parts[p], 33); memcpy(k+34, plain, 33);
             mu_append(kv, kn, i, k, 67, pub, 66);
         }
-        memset(priv, 0, 32);
+        secure_zero(priv, sizeof priv);
     }
     return 0;
 }
@@ -274,11 +306,14 @@ static int psbt_process(const char* b64, int sign, const char* sht, int finalize
         out_n[i] = psbt_parse_map(buf, blen, &p, okv[i], FIN_MAXKV);
 
     if (!sign){
-        /* the Updater-only call: nothing this node would update -- return
-         * the PSBT as supplied, complete unknown -> false */
+        /* Return the descriptor-updated PSBT (with BIP32 derivations, redeem/witness
+         * scripts, and Taproot metadata) rather than discarding the Updater output. */
+        char* ub64 = psbt_b64_out(buf, blen, &vm);
+        if (!ub64){ *ec = -7; *em = "oom"; return 0; }
         rj_val* r = rj_obj();
-        rj_obj_set(r, "psbt", rj_str(b64));
+        rj_obj_set(r, "psbt", rj_str(ub64));
         rj_obj_set(r, "complete", rj_bool(0));
+        free(ub64);
         *result = r;
         return 1;
     }
@@ -347,30 +382,14 @@ static int psbt_process(const char* b64, int sign, const char* sht, int finalize
     for (int i = 0; i < n_in; i++){
         const unsigned char* spk = NULL; unsigned long spklen = 0;
         unsigned long long amount = 0;
-        const psbt_kv* wu = fin_find(ikv[i], in_n[i], 0x01);
-        if (wu && wu->vl >= 9){
-            for (int k2 = 0; k2 < 8; k2++) amount |= (unsigned long long)wu->v[k2] << (8*k2);
-            unsigned long cc; unsigned long sl = srw_varint(wu->v + 8, &cc);
-            if (8 + cc + sl <= wu->vl){ spk = wu->v + 8 + cc; spklen = sl; }
-        } else {
-            const psbt_kv* nwu = fin_find(ikv[i], in_n[i], 0x00);
-            if (nwu){
-                unsigned long vo = (unsigned long)uin[i].op[32] | ((unsigned long)uin[i].op[33]<<8)
-                                 | ((unsigned long)uin[i].op[34]<<16) | ((unsigned long)uin[i].op[35]<<24);
-                static crt_in_t pin[FIN_MAXIO]; int pn, psw; unsigned long pos, pen;
-                if (crt_walk(nwu->v, nwu->vl, pin, FIN_MAXIO, &pn, &pos, &pen, &psw)){
-                    unsigned long cc; unsigned long no = srw_varint(nwu->v + pos, &cc);
-                    unsigned long q = pos + cc;
-                    for (unsigned long oi = 0; oi < no && oi <= vo; oi++){
-                        unsigned long long val = 0;
-                        for (int k2 = 0; k2 < 8; k2++) val |= (unsigned long long)nwu->v[q+k2] << (8*k2);
-                        q += 8;
-                        unsigned long sl = srw_varint(nwu->v + q, &cc); q += cc;
-                        if (oi == vo){ amount = val; spk = nwu->v + q; spklen = sl; break; }
-                        q += sl;
-                    }
-                }
+        int inv = 0;
+        if (!psbt_resolve_utxo(ikv[i], in_n[i], uin[i].op, &amount, &spk, &spklen, &inv)){
+            if (inv){
+                rj_free(pv); if (sres) rj_free(sres);
+                *ec = -22; *em = "Invalid non_witness_utxo or witness_utxo mismatch";
+                return 0;
             }
+            continue;
         }
         if (!spk || spklen == 0 || spklen > 128) continue;
         rj_val* e = rj_obj();
@@ -598,7 +617,8 @@ static int psbt_process(const char* b64, int sign, const char* sht, int finalize
 
     static unsigned char out[220000]; long o = 0;
     out[o++]=0x70; out[o++]=0x73; out[o++]=0x62; out[o++]=0x74; out[o++]=0xff;
-    o += psbt_ser_map(out + o, gkv, gn);
+    { long m = psbt_ser_map_b(out + o, (long)sizeof out - o, gkv, gn);
+      if (m < 0){ rj_free(sres); *ec=-22; *em="PSBT too large"; return 0; } o += m; }
     for (int i = 0; i < n_in; i++){
         psbt_kv keep[FIN_MAXKV]; int kn = 0;
         int finalized = fsslen[i] || fwitlen[i];
@@ -626,10 +646,15 @@ static int psbt_process(const char* b64, int sign, const char* sht, int finalize
         if (fwitlen[i]){ extra[en].k=&k8; extra[en].kl=1; extra[en].v=fwit[i]; extra[en].vl=fwitlen[i]; en++; }
         for (int q = 0; q < px_n[i]; q++){ extra[en].k=px_k[i][q]; extra[en].kl=px_kl[i][q]; extra[en].v=px_v[i][q]; extra[en].vl=px_vl[i][q]; en++; }
         for (int k2 = 0; k2 < en && kn < FIN_MAXKV; k2++) keep[kn++] = extra[k2];
-        o += psbt_ser_map(out + o, keep, kn);
+        long m = psbt_ser_map_b(out + o, (long)sizeof out - o, keep, kn);
+        if (m < 0){ rj_free(sres); *ec=-22; *em="PSBT too large"; return 0; }
+        o += m;
     }
-    for (unsigned long i = 0; i < n_out && i < FIN_MAXIO; i++)
-        o += psbt_ser_map(out + o, okv[i], out_n[i]);
+    for (unsigned long i = 0; i < n_out && i < FIN_MAXIO; i++){
+        long m = psbt_ser_map_b(out + o, (long)sizeof out - o, okv[i], out_n[i]);
+        if (m < 0){ rj_free(sres); *ec=-22; *em="PSBT too large"; return 0; }
+        o += m;
+    }
 
     char* b = psbt_b64_out(out, o, &vm);
     if (!b){ rj_free(sres); *ec=-7; *em="oom"; return 0; }
@@ -646,25 +671,12 @@ static int psbt_process(const char* b64, int sign, const char* sht, int finalize
 static int wallet_psbt_signer(rj_val* fwd, void* ctx, long* ec, const char** em, rj_val** sres){
     return cmd_signrawtransactionwithwallet(fwd, (const rpc_wallet*)ctx, ec, em, sres);
 }
-/* MuSig2 key oracle for the wallet: the same window of HD keys the wallet
- * signer hands to the raw signer, plus the imported HD keys */
+/* MuSig2 key oracle for the wallet: O(log N) lookup across the full dynamic
+ * keyset + imported HD keys, deriving only the matching private key on demand. */
 static int wallet_musig_keyfn(void* vctx, const unsigned char pub33[33], unsigned char priv[32]){
-    const rpc_wallet* w = (const rpc_wallet*)vctx; if (!w || !w->seed) return 0;
-    int mask = rpc_wops_active_types();
-    for (int t = 0; t < 4; t++){
-        if (!(mask & (1 << t))) continue;
-        for (unsigned i = 0; i < SRWW_WINDOW; i++) for (int chain = 0; chain <= 1; chain++){
-            unsigned idx[5]; rpc_wops_type_path(t, i, chain, idx);
-            unsigned char k[32], c[32], pub[33];
-            if (bip32_derive_path(k, c, w->seed, 64, idx, 5) != 1) continue;
-            scalar_to_pubkey(pub, k);
-            if (!memcmp(pub, pub33, 33)){ memcpy(priv, k, 32); return 1; }
-        }
-    }
-    { extern int rpc_wops_hdkey_privkeys(unsigned char (*out)[32], int cap, unsigned window);
-      static unsigned char hk[256][32]; int nh = rpc_wops_hdkey_privkeys(hk, 256, SRWW_WINDOW);
-      for (int i = 0; i < nh; i++){ unsigned char pub[33]; scalar_to_pubkey(pub, hk[i]); if (!memcmp(pub, pub33, 33)){ memcpy(priv, hk[i], 32); return 1; } } }
-    return 0;
+    const rpc_wallet* w = (const rpc_wallet*)vctx;
+    if (!w || !w->seed) return 0;
+    return rpc_wops_derive_priv_for_pubkey(w, pub33, priv);
 }
 int rpc_cmd_walletprocesspsbt(const rj_val* params, const rpc_wallet* w,
                               long* ec, const char** em, rj_val** result){
@@ -927,12 +939,101 @@ static char* dpp_musig_update(const char* b64, dpp_desc_t* dv, int nd){
     if (!changed) return NULL;
     static unsigned char out[220000]; long o = 0;
     memcpy(out, "psbt\xff", 5); o = 5;
-    o += psbt_ser_map(out + o, gkv, gn);
-    for (int i = 0; i < n_in; i++) o += psbt_ser_map(out + o, ikv[i], in_n[i]);
-    for (unsigned long i = 0; i < n_out && i < FIN_MAXIO; i++) o += psbt_ser_map(out + o, okv[i], out_n[i]);
+    { long m = psbt_ser_map_b(out + o, (long)sizeof out - o, gkv, gn); if (m < 0) return NULL; o += m; }
+    for (int i = 0; i < n_in; i++){ long m = psbt_ser_map_b(out + o, (long)sizeof out - o, ikv[i], in_n[i]); if (m < 0) return NULL; o += m; }
+    for (unsigned long i = 0; i < n_out && i < FIN_MAXIO; i++){ long m = psbt_ser_map_b(out + o, (long)sizeof out - o, okv[i], out_n[i]); if (m < 0) return NULL; o += m; }
     char* b = malloc((size_t)((o + 2) / 3) * 4 + 1); if (!b) return NULL;
     crt_b64(b, out, o);
     return b;
+}
+
+/* Attach prevtxs UTXO metadata (witness_utxo, optional non_witness_utxo,
+ * redeemScript) to a PSBT for walletcreatefundedpsbt / HWI hardware signers. */
+int rpc_psbt_attach_utxos(const char* b64, const rj_val* pv,
+                          const unsigned char* const* nwus, const unsigned long* nwulens, int n_nwu,
+                          char** out_b64, long* ec, const char** em){
+    *out_b64 = NULL;
+    if (!b64 || !pv || pv->typ != RJ_ARR) return 0;
+    static unsigned char buf[400000]; long blen = 0; psbt_v2meta vm;
+    if (!psbt_load(b64, buf, sizeof buf, &blen, &vm, ec, em)) return 0;
+    long p = 5;
+    static psbt_kv gkv[FIN_MAXKV]; int gn = psbt_parse_map(buf, blen, &p, gkv, FIN_MAXKV);
+    const psbt_kv* utxk = fin_find(gkv, gn, 0x00);
+    if (!utxk){ *ec = -22; *em = "TX decode failed"; return 0; }
+    static crt_in_t uin[FIN_MAXIO]; int n_in = 0, sw = 0; unsigned long ost = 0, oen = 0;
+    if (!crt_walk(utxk->v, utxk->vl, uin, FIN_MAXIO, &n_in, &ost, &oen, &sw)){
+        *ec = -22; *em = "TX decode failed"; return 0;
+    }
+    static psbt_kv ikv[FIN_MAXIO][FIN_MAXKV]; static int in_n[FIN_MAXIO];
+    for (int i = 0; i < n_in; i++) in_n[i] = psbt_parse_map(buf, blen, &p, ikv[i], FIN_MAXKV);
+    unsigned long n_out = 0; { unsigned long cc; n_out = srw_varint(utxk->v + ost, &cc); }
+    static psbt_kv okv[FIN_MAXIO][FIN_MAXKV]; static int out_n[FIN_MAXIO];
+    for (unsigned long i = 0; i < n_out && i < FIN_MAXIO; i++)
+        out_n[i] = psbt_parse_map(buf, blen, &p, okv[i], FIN_MAXKV);
+
+    static unsigned char wu_buf[FIN_MAXIO][160]; static unsigned long wu_len[FIN_MAXIO];
+    static unsigned char rd_buf[FIN_MAXIO][128]; static unsigned long rd_len[FIN_MAXIO];
+    static unsigned char K0 = 0x00, K1 = 0x01, K4 = 0x04;
+    for (int i = 0; i < n_in; i++){
+        wu_len[i] = 0; rd_len[i] = 0;
+        if ((unsigned long)i >= pv->nitems || !pv->items[i] || pv->items[i]->typ != RJ_OBJ) continue;
+        rj_val* e = pv->items[i];
+        rj_val* spk_v = rj_obj_get(e, "scriptPubKey");
+        rj_val* amt_v = rj_obj_get(e, "amount");
+        rj_val* rd_v  = rj_obj_get(e, "redeemScript");
+        if (spk_v && spk_v->typ == RJ_STR && spk_v->str && amt_v && amt_v->str){
+            size_t hl = strlen(spk_v->str);
+            if (!(hl & 1) && hl > 0 && hl/2 <= 128){
+                unsigned char spk[128];
+                if (hex_to_bytes(spk, spk_v->str, hl)){
+                    long long sat = rpc_amount_to_sat(amt_v->str);
+                    if (sat >= 0){
+                        unsigned long o = 0;
+                        for (int b = 0; b < 8; b++) wu_buf[i][o++] = (unsigned char)(((unsigned long long)sat) >> (8*b));
+                        o += (unsigned long)crt_varint(wu_buf[i] + o, (unsigned long long)(hl/2));
+                        memcpy(wu_buf[i] + o, spk, hl/2); o += (unsigned long)(hl/2);
+                        wu_len[i] = o;
+                    }
+                }
+            }
+        }
+        if (rd_v && rd_v->typ == RJ_STR && rd_v->str){
+            size_t hl = strlen(rd_v->str);
+            if (!(hl & 1) && hl > 0 && hl/2 <= sizeof rd_buf[i]){
+                if (hex_to_bytes(rd_buf[i], rd_v->str, hl)) rd_len[i] = (unsigned long)(hl/2);
+            }
+        }
+    }
+
+    static unsigned char out[400000]; long o = 0;
+    memcpy(out, "psbt\xff", 5); o = 5;
+    { long m = psbt_ser_map_b(out + o, (long)sizeof out - o, gkv, gn);
+      if (m < 0){ *ec=-22; *em="PSBT too large"; return 0; } o += m; }
+    for (int i = 0; i < n_in; i++){
+        psbt_kv keep[FIN_MAXKV]; int kn = 0;
+        for (int k = 0; k < in_n[i] && kn < FIN_MAXKV; k++) keep[kn++] = ikv[i][k];
+        if (nwus && nwulens && i < n_nwu && nwus[i] && nwulens[i] > 0 && !fin_find(keep, kn, 0x00) && kn < FIN_MAXKV){
+            keep[kn].k = &K0; keep[kn].kl = 1; keep[kn].v = nwus[i]; keep[kn].vl = nwulens[i]; kn++;
+        }
+        if (wu_len[i] && !fin_find(keep, kn, 0x01) && kn < FIN_MAXKV){
+            keep[kn].k = &K1; keep[kn].kl = 1; keep[kn].v = wu_buf[i]; keep[kn].vl = wu_len[i]; kn++;
+        }
+        if (rd_len[i] && !fin_find(keep, kn, 0x04) && kn < FIN_MAXKV){
+            keep[kn].k = &K4; keep[kn].kl = 1; keep[kn].v = rd_buf[i]; keep[kn].vl = rd_len[i]; kn++;
+        }
+        long m = psbt_ser_map_b(out + o, (long)sizeof out - o, keep, kn);
+        if (m < 0){ *ec=-22; *em="PSBT too large"; return 0; }
+        o += m;
+    }
+    for (unsigned long i = 0; i < n_out && i < FIN_MAXIO; i++){
+        long m = psbt_ser_map_b(out + o, (long)sizeof out - o, okv[i], out_n[i]);
+        if (m < 0){ *ec=-22; *em="PSBT too large"; return 0; }
+        o += m;
+    }
+    char* b = psbt_b64_out(out, o, &vm);
+    if (!b){ *ec = -7; *em = "oom"; return 0; }
+    *out_b64 = b;
+    return 1;
 }
 #define DPP_MAX_DESCS 16
 /* the descriptors argument -> parsed descriptors with ranges; a multipath descriptor expands to one entry per path */
@@ -1476,9 +1577,9 @@ int rpc_dispatch(const char* method, const rj_val* params,
     if (!strcmp(method, "analyzepsbt"))
         return cmd_analyzepsbt(params, err_code, err_msg, result);
     if (!strcmp(method, "listtransactions"))
-        return cmd_listtransactions(params, err_code, err_msg, result);
+        return cmd_listtransactions(params, w, err_code, err_msg, result);
     if (!strcmp(method, "gettransaction"))
-        return cmd_gettransaction(params, err_code, err_msg, result);
+        return cmd_gettransaction(params, w, err_code, err_msg, result);
     if (!strcmp(method, "getwalletinfo"))
         return cmd_getwalletinfo(w, result);
     if (!strcmp(method, "getbalances"))

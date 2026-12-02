@@ -46,35 +46,32 @@ extern point_scalar_mul_gen_ct
 ; ============================================================================
 global scalar_small_nonzero
 scalar_small_nonzero:
+    ; Constant-time 0 < k < n check (branchless on secret k).
+    ; 1. or_all = OR of all 32 bytes of k (nonzero iff k != 0).
+    ; 2. borrow = final borrow of (k - N_BE) from byte 31 downto 0 (1 iff k < n).
+    ; 3. return (or_all != 0) & borrow.
     xor eax, eax
     xor rcx, rcx
 .z:
-    cmp rcx, 32
-    jae .z_done
     or  al, byte [rdi+rcx]
     inc rcx
-    jmp .z
-.z_done:
-    test rax, rax
-    jz  .bad
-    lea rdx, [N_BE]
-    xor rcx, rcx
-.cmp:
     cmp rcx, 32
-    jae .bad            ; every byte equal: k == n, which is NOT < n (audit 2026-10-23;
-                        ; this was `jae .ok`, so k == n passed the 0 < k < n check)
-    mov al, byte [rdi+rcx]
-    mov r8b, byte [rdx+rcx]
-    cmp al, r8b
-    jb  .ok
-    ja  .bad
-    inc rcx
-    jmp .cmp
-.ok:
-    mov eax, 1
-    ret
-.bad:
-    xor eax, eax
+    jb  .z
+    test eax, eax
+    setnz r9b
+
+    lea rdx, [N_BE]
+    clc
+    mov rcx, 32
+.sub:
+    mov r8, rcx
+    dec r8
+    mov al, byte [rdi+r8]
+    sbb al, byte [rdx+r8]
+    loop .sub
+    setc al
+    and al, r9b
+    movzx eax, al
     ret
 
 ; ============================================================================
@@ -191,6 +188,13 @@ scalar_to_pubkey:
 .rv_done:
     mov  al, byte [rbp-0x30]
     mov  byte [rdi], al
+
+    ; Wipe secret scalar limbs [rbp-0x58..-0x39] before returning.
+    xor  eax, eax
+    mov  [rbp-0x58], rax
+    mov  [rbp-0x50], rax
+    mov  [rbp-0x48], rax
+    mov  [rbp-0x40], rax
 
     add  rsp, 0x1b0
     pop  r15

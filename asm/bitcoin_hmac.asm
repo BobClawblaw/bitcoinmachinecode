@@ -60,6 +60,22 @@ hmac_sha512:
     mov  [rbp-0x60], rcx     ; msg
     mov  [rbp-0x68], r8      ; msglen (5th arg in r8)
 
+    ; ---- v0.6.0: reject negative or oversize msglen (> 1032) before writing tmp[1160] ----
+    test r8, r8
+    js   .bad_msglen
+    cmp  r8, 1032
+    jbe  .msglen_ok
+.bad_msglen:
+    xor  eax, eax
+    mov  rcx, 64
+.zout:
+    mov  byte [rdi], al
+    inc  rdi
+    dec  rcx
+    jnz  .zout
+    jmp  .wipe_done
+.msglen_ok:
+
     ; ---- effective key: if keylen > 128, replace with SHA512(key) ----
     cmp  rdx, 128
     jle  .keyok
@@ -193,34 +209,24 @@ hmac_sha512:
     pop  rsi
     pop  rdi
 
-    ; ---- CRY-4 (audit 2026-09-03): zeroise the secret-derived scratch ----
-    ;
-    ; kpad holds the padded HMAC KEY -- a BIP32 parent chain code on the
-    ; derivation path, the mnemonic itself under BIP39's PBKDF2 -- and
-    ; tmp[192..255] holds the inner digest. Both are .bss, so both survived
-    ; for the lifetime of the process, and any memory-disclosure bug
-    ; elsewhere in the daemon read them straight out. Core's equivalents live
-    ; in the CHMAC_SHA512 object and go through memory_cleanse.
-    ;
-    ; Only kpad and the key-block prefix of tmp are cleared. The rest of tmp
-    ; is message bytes, which are not secret here, and clearing the whole
-    ; 1160 bytes on every HMAC would cost real time in PBKDF2's 2,048
-    ; iterations. All registers used are caller-saved and already dead.
+    ; ---- CRY-4 / v0.6.0: zeroise kpad (128B) and ALL of tmp (1160B) ----
+    ; Message bytes can hold BIP39 passphrases >128B, so clear the entire tmp.
     lea  rdi, [rbp-0x128]
     xor  eax, eax
-    mov  rcx, 128
+    mov  rcx, 16                     ; 128 bytes / 8
 .zk:
-    mov  byte [rdi], al
-    inc  rdi
+    mov  qword [rdi], rax
+    add  rdi, 8
     dec  rcx
     jnz  .zk
     lea  rdi, [rbp-0x5B0]
-    mov  rcx, 256                    ; key block (128) + stashed inner digest
+    mov  rcx, 145                    ; 1160 bytes / 8
 .zt:
-    mov  byte [rdi], al
-    inc  rdi
+    mov  qword [rdi], rax
+    add  rdi, 8
     dec  rcx
     jnz  .zt
+.wipe_done:
 
     add  rsp, 0x590          ; CRY-4: must match the reservation
     pop  r15

@@ -17,10 +17,15 @@
 #include <stdio.h>
 #include "secure_zero.h"   /* WAL-3: a memset the optimiser may not delete */
 #include "log_ts.h"   /* timestamped fprintf(stderr), like every other daemon line */
+#include "../bmc_fsync.h"  /* v0.6.0: F_FULLFSYNC durability on Darwin */
+#include "../bmc_secmem.h" /* v0.6.0: dedicated locked secret pages */
 #include <string.h>
+#include <stdlib.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <errno.h>
 #include <time.h>
+#include <pthread.h>
 
 typedef unsigned char u8;
 
@@ -38,12 +43,56 @@ extern long wallet_mnemonic_seed(u8 seed[64], const char* mn, const char* pass, 
 static int   g_encrypted;              /* an encrypted store exists */
 static u8    g_blob[8192]; static long g_bloblen;
 static u8    g_seed[64]; static int g_unlocked;
-static long  g_unlock_until;           /* unix seconds; 0 = no timer */
+static long  g_unlock_until_mono;      /* CLOCK_MONOTONIC seconds; 0 = no timer */
+static long  g_unlock_until_wall;      /* wall-clock hint for getwalletinfo.unlocked_until */
 static char  g_enc_dir[512];           /* datadir for the .enc path */
+static void (*g_set_live_seed)(const u8*);
+static pthread_mutex_t g_wenc_mu = PTHREAD_MUTEX_INITIALIZER;
+static unsigned long g_wenc_gen = 0;
+
+static long wenc_now_mono(void){
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) return (long)ts.tv_sec;
+    return (long)time(NULL);
+}
+
+typedef struct { unsigned long gen; long until_mono; } wenc_timer_arg_t;
+static void* wenc_timer_thread(void* vp){
+    wenc_timer_arg_t arg = *(wenc_timer_arg_t*)vp;
+    free(vp);
+    for (;;){
+        long now = wenc_now_mono();
+        if (now >= arg.until_mono) break;
+        long rem = arg.until_mono - now;
+        if (rem > 1) rem = 1;
+        struct timespec sl = { rem, 0 };
+        nanosleep(&sl, NULL);
+        pthread_mutex_lock(&g_wenc_mu);
+        int stale = (g_wenc_gen != arg.gen || !g_unlocked);
+        pthread_mutex_unlock(&g_wenc_mu);
+        if (stale) return NULL;
+    }
+    pthread_mutex_lock(&g_wenc_mu);
+    if (g_wenc_gen == arg.gen && g_unlocked && g_unlock_until_mono && wenc_now_mono() >= g_unlock_until_mono){
+        secure_zero(g_seed, sizeof g_seed);
+        g_unlocked = 0;
+        g_unlock_until_mono = 0;
+        g_unlock_until_wall = 0;
+        if (g_set_live_seed) g_set_live_seed(0);
+    }
+    pthread_mutex_unlock(&g_wenc_mu);
+    return NULL;
+}
+
+long wenc_unlocked_until(void){
+    pthread_mutex_lock(&g_wenc_mu);
+    long u = (g_encrypted && g_unlocked) ? g_unlock_until_wall : 0;
+    pthread_mutex_unlock(&g_wenc_mu);
+    return u;
+}
 
 /* the daemon installs this so unlock/lock can flip the live RPC wallet's
  * seed pointer (NULL = locked). */
-static void (*g_set_live_seed)(const u8*);
 void wenc_set_seed_installer(void (*fn)(const u8*)){ g_set_live_seed = fn; }
 
 /* The daemon installs this so encryptwallet can fetch the loaded wallet's
@@ -95,37 +144,90 @@ static int wenc_fsync_dir(const char* path){
     else { dir[0] = '.'; dir[1] = 0; }
     int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dfd < 0) return 0;
-    int ok = fsync(dfd) == 0;
+    int ok = bmc_fsync_durable(dfd) == 0;
     close(dfd);
     return ok;
 }
 
-/* Boot: if an encrypted container exists in `dir`, adopt it (locked). The
- * daemon calls this INSTEAD of loading a plaintext seed when it finds one. */
+/* Boot: if an encrypted container exists in `dir`, adopt it (locked).
+ * Returns:
+ *   1  = valid encrypted container adopted (locked)
+ *   0  = no encrypted container exists (ENOENT)
+ *  -1  = FAIL CLOSED: bmcwallet.enc exists but is unreadable, truncated,
+ *        oversized, or fails magic/checksum validation. Callers must NOT
+ *        silently fall back to plaintext or an empty wallet. */
 int wenc_boot(const char* dir){
     snprintf(g_enc_dir, sizeof g_enc_dir, "%s", dir ? dir : "");
     char p[600]; wenc_path(p, sizeof p);
-    int fd = open(p, O_RDONLY);
-    if (fd < 0) return 0;
-    long n = read(fd, g_blob, sizeof g_blob);
+    int fd = open(p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0){
+        if (errno == ENOENT) return 0;
+        pthread_mutex_lock(&g_wenc_mu);
+        g_encrypted = 1; g_unlocked = 0; g_bloblen = 0;
+        secure_zero(g_seed, sizeof g_seed);
+        pthread_mutex_unlock(&g_wenc_mu);
+        fprintf(stderr, "[wallet] ERROR: cannot open %s (%s) -- refusing plaintext fallback\n", p, strerror(errno));
+        return -1;
+    }
+    u8 tmp[sizeof g_blob + 1];
+    long n = (long)read(fd, tmp, sizeof tmp);
     close(fd);
-    if (n <= 0 || !wcrypt_is_encrypted(g_blob, n)) return 0;
+    if (n <= 0 || n > (long)sizeof g_blob || !wcrypt_is_encrypted(tmp, n)){
+        secure_zero(tmp, sizeof tmp);
+        pthread_mutex_lock(&g_wenc_mu);
+        g_encrypted = 1; g_unlocked = 0; g_bloblen = 0;
+        secure_zero(g_seed, sizeof g_seed);
+        pthread_mutex_unlock(&g_wenc_mu);
+        fprintf(stderr, "[wallet] ERROR: %s is corrupted or invalid (len=%ld) -- refusing plaintext fallback\n", p, n);
+        return -1;
+    }
+    pthread_mutex_lock(&g_wenc_mu);
+    memcpy(g_blob, tmp, (size_t)n);
     g_bloblen = n; g_encrypted = 1; g_unlocked = 0;
+    g_unlock_until_mono = 0; g_unlock_until_wall = 0; g_wenc_gen++;
+    pthread_mutex_unlock(&g_wenc_mu);
+    secure_zero(tmp, sizeof tmp);
     fprintf(stderr, "[wallet] encrypted store present -- locked (walletpassphrase to unlock)\n");
     return 1;
+}
+
+/* Switch encryption manager to `dir` (for multi-wallet load/unload/encrypt).
+ * Wipes any in-memory seed/blob from the previous wallet, clears lock state,
+ * and adopts `<dir>/bmcwallet.enc` if present (1 = encrypted locked, 0 = none,
+ * -1 = corrupt container, fail closed). */
+int wenc_reset_dir(const char* dir){
+    pthread_mutex_lock(&g_wenc_mu);
+    secure_zero(g_seed, sizeof g_seed);
+    secure_zero(g_blob, sizeof g_blob);
+    g_bloblen = 0;
+    g_encrypted = 0;
+    g_unlocked = 0;
+    g_unlock_until_mono = 0;
+    g_unlock_until_wall = 0;
+    g_wenc_gen++;
+    snprintf(g_enc_dir, sizeof g_enc_dir, "%s", dir ? dir : "");
+    pthread_mutex_unlock(&g_wenc_mu);
+    if (!dir || !dir[0]) return 0;
+    return wenc_boot(dir);
 }
 
 int  wenc_is_encrypted(void){ return g_encrypted; }
 
 /* the live seed IF unlocked and unexpired; NULL otherwise (also re-locks) */
 const u8* wenc_seed(void){
-    if (!g_encrypted || !g_unlocked) return 0;
-    if (g_unlock_until && (long)time(NULL) >= g_unlock_until){
-        memset(g_seed, 0, sizeof g_seed);
+    pthread_mutex_lock(&g_wenc_mu);
+    if (!g_encrypted || !g_unlocked){ pthread_mutex_unlock(&g_wenc_mu); return 0; }
+    if (g_unlock_until_mono && wenc_now_mono() >= g_unlock_until_mono){
+        secure_zero(g_seed, sizeof g_seed);
         g_unlocked = 0;
+        g_unlock_until_mono = 0;
+        g_unlock_until_wall = 0;
+        g_wenc_gen++;
         if (g_set_live_seed) g_set_live_seed(0);
+        pthread_mutex_unlock(&g_wenc_mu);
         return 0;
     }
+    pthread_mutex_unlock(&g_wenc_mu);
     return g_seed;
 }
 
@@ -134,24 +236,30 @@ const u8* wenc_seed(void){
  * mnemonic so unlock can re-derive it). Writes bmcwallet.enc atomically,
  * removes the plaintext store, and leaves the wallet LOCKED. Returns 1 ok. */
 int wenc_encrypt(const char* mn, const char* mn_pass, const char* wallet_pass, long wplen){
-    static u8 seal[8192];
+    if (!mn || !wallet_pass) return 0;
+    u8 seal[8192];
     /* store the mnemonic bytes (plus its own bip39 passphrase, if any, as a
      * newline-joined pair) so unlock reconstructs the exact seed */
-    static char payload[WENC_MNMAX*2];
-    long pl = snprintf(payload, sizeof payload, "%s\n%s", mn, mn_pass ? mn_pass : "");
+    char payload[WENC_MNMAX*2];
+    int pl_i = snprintf(payload, sizeof payload, "%s\n%s", mn, mn_pass ? mn_pass : "");
+    if (pl_i <= 0 || (size_t)pl_i >= sizeof payload){
+        secure_zero(payload, sizeof payload);
+        return 0;
+    }
+    long pl = (long)pl_i;
     long n = wcrypt_seal_argon2id(wallet_pass, wplen, (const u8*)payload, pl, seal, sizeof seal);
     /* kept only until the container has been verified below, then wiped */
-    static char payload_check[WENC_MNMAX*2];
-    memcpy(payload_check, payload, (size_t)(pl < (long)sizeof payload_check ? pl : (long)sizeof payload_check));
+    char payload_check[WENC_MNMAX*2];
+    memcpy(payload_check, payload, (size_t)pl);
     secure_zero(payload, sizeof payload);
     if (n < 0){ secure_zero(payload_check, sizeof payload_check); return 0; }
     char p[600]; wenc_path(p, sizeof p);
     char tmp[640]; snprintf(tmp, sizeof tmp, "%s.tmp", p);
     int fd = open(tmp, O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC, 0600);
     if (fd < 0){ secure_zero(payload_check, sizeof payload_check); return 0; }
-    if (write(fd, seal, n) != n || fsync(fd) != 0){ close(fd); secure_zero(payload_check, sizeof payload_check); return 0; }
+    if (write(fd, seal, (size_t)n) != n || bmc_fsync_durable(fd) != 0){ close(fd); unlink(tmp); secure_zero(payload_check, sizeof payload_check); return 0; }
     close(fd);
-    if (rename(tmp, p) != 0){ secure_zero(payload_check, sizeof payload_check); return 0; }
+    if (rename(tmp, p) != 0){ unlink(tmp); secure_zero(payload_check, sizeof payload_check); return 0; }
     /* CRY-8: the rename must be durable before the plaintext is unlinked
      * below; if the directory cannot be synced, keep the plaintext. */
     if (!wenc_fsync_dir(p)){
@@ -161,23 +269,9 @@ int wenc_encrypt(const char* mn, const char* mn_pass, const char* wallet_pass, l
         return 0;
     }
 
-    /* VERIFY BEFORE DESTROYING (audit follow-up 2026-08-29).
-     *
-     * The plaintext store used to be unlinked the moment the container was
-     * renamed into place, on the strength of the write having returned
-     * success. That is the wrong order: everything after the rename -- a
-     * corrupt seal, an unreadable file, a passphrase that does not actually
-     * open what we just wrote -- would leave the operator with no wallet at
-     * all, because the only readable copy had already been removed.
-     *
-     * So the container is re-opened from disk and unsealed with the same
-     * passphrase, and the recovered payload compared against what went in.
-     * Only if that round-trips is the plaintext store removed. If it does
-     * not, the container is discarded and the plaintext store is left exactly
-     * where it was: the caller sees a failure and still has a wallet. */
-    { static u8 back[8192]; static char got[WENC_MNMAX*2];
+    { u8 back[8192]; char got[WENC_MNMAX*2];
       int ok = 0;
-      int vfd = open(p, O_RDONLY);
+      int vfd = open(p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
       if (vfd >= 0){
           long bn = (long)read(vfd, back, sizeof back);
           close(vfd);
@@ -194,18 +288,20 @@ int wenc_encrypt(const char* mn, const char* mn_pass, const char* wallet_pass, l
           return 0;                        /* plaintext store deliberately kept */
       } }
 
-    /* verified -- now the plaintext store can go (both candidate locations) */
+    /* verified -- now the plaintext store in THIS wallet's directory can go */
     { char d1[600]; snprintf(d1, sizeof d1, "%s/bmcwallet.dat", g_enc_dir[0]?g_enc_dir:"."); unlink(d1);
-      unlink("bmcwallet.dat");
-      (void)wenc_fsync_dir(d1); (void)wenc_fsync_dir("bmcwallet.dat"); }   /* the deletions, durable too */
+      (void)wenc_fsync_dir(d1);
+      if (!g_enc_dir[0] || !strcmp(g_enc_dir, ".") || !strcmp(g_enc_dir, "data")){
+          unlink("bmcwallet.dat");
+          (void)wenc_fsync_dir("bmcwallet.dat");
+      } }
     secure_zero(payload_check, sizeof payload_check);
-    memcpy(g_blob, seal, n); g_bloblen = n;
+    pthread_mutex_lock(&g_wenc_mu);
+    memcpy(g_blob, seal, (size_t)n); g_bloblen = n;
     g_encrypted = 1; g_unlocked = 0;
+    g_unlock_until_mono = 0; g_unlock_until_wall = 0; g_wenc_gen++;
     secure_zero(g_seed, sizeof g_seed);
-    /* WAL-3: `seal` is ciphertext and may stay, but everything upstream of it
-     * must go. The plaintext store is unlinked above; the daemon's in-memory
-     * copy of the mnemonic goes here, at the one point where the container is
-     * proven to open. */
+    pthread_mutex_unlock(&g_wenc_mu);
     if (g_mn_forget) g_mn_forget();
     if (g_set_live_seed) g_set_live_seed(0);
     return 1;
@@ -214,35 +310,15 @@ int wenc_encrypt(const char* mn, const char* mn_pass, const char* wallet_pass, l
 /* Unlock for `seconds`. Returns 1 ok, 0 wrong passphrase. */
 int wenc_unlock(const char* pass, long plen, long seconds){
     if (!g_encrypted) return -1;
-    static u8 payload[WENC_MNMAX*2];
-    long pl = wcrypt_open(pass, plen, g_blob, g_bloblen, payload, sizeof payload);
-    if (pl <= 0){ memset(payload,0,sizeof payload); return 0; }
+    u8 payload[WENC_MNMAX*2];
+    long pl = wcrypt_open(pass, plen, g_blob, g_bloblen, payload, (long)sizeof payload - 1);
+    if (pl <= 0 || pl >= (long)sizeof payload){ secure_zero(payload, sizeof payload); return 0; }
     payload[pl] = 0;
     /* payload = "mnemonic\npassphrase" */
-    char* nl = memchr(payload, '\n', pl);
+    char* nl = memchr(payload, '\n', (size_t)pl);
     const char* mn = (char*)payload;
     const char* mp = nl ? nl + 1 : "";
     if (nl) *nl = 0;
-    /* ---- WAL-16 (audit 2026-09-03): prove the plaintext before installing it
-     *
-     * The container's integrity field is a plain SHA-256 over the file, which
-     * anyone with write access can recompute, and wrong-passphrase detection
-     * is the PKCS#7 pad of the 48-byte wrapped master key. The SEED ciphertext
-     * itself is only pad-checked, so flipped bits there decrypt to garbage
-     * that passes (probability ~1/256 per try, or always when the last block
-     * is untouched), wenc_unlock derived a seed from that garbage, and the
-     * wallet then generated addresses nobody holds the keys for -- silent
-     * fund loss, reported as a successful unlock.
-     *
-     * The stored plaintext is a BIP39 mnemonic, which carries its own
-     * checksum, so validating it is a cheap MAC over the part that matters.
-     * This cannot lock anyone out of a genuine wallet: bip39_parse verifies
-     * the checksum on every path that can put a mnemonic into the store, so a
-     * mnemonic that got in validates coming out.
-     *
-     * Core's analogue is DecryptKey checking that the decrypted key
-     * reproduces the stored pubkey. A real HMAC over the container, keyed
-     * from the master key, would be better still and needs a format change. */
     { extern int bip39_validate(const char* mnemonic);
       if (bip39_validate(mn) <= 0){
           fprintf(stderr,
@@ -253,34 +329,71 @@ int wenc_unlock(const char* pass, long plen, long seconds){
           secure_zero(payload, sizeof payload);
           return 0;
       } }
-    wallet_mnemonic_seed(g_seed, mn, mp[0] ? mp : 0, mp[0] ? (long)strlen(mp) : 0);
+    u8 derived[64];
+    long srok = wallet_mnemonic_seed(derived, mn, mp[0] ? mp : 0, mp[0] ? (long)strlen(mp) : 0);
     secure_zero(payload, sizeof payload);
+    if (srok <= 0){
+        secure_zero(derived, sizeof derived);
+        fprintf(stderr, "[wallet] UNLOCK REFUSED: BIP39 seed derivation failed\n");
+        return 0;
+    }
+    pthread_mutex_lock(&g_wenc_mu);
+    memcpy(g_seed, derived, sizeof g_seed);
+    secure_zero(derived, sizeof derived);
     g_unlocked = 1;
-    g_unlock_until = seconds > 0 ? (long)time(NULL) + seconds : 0;
+    g_wenc_gen++;
+    unsigned long my_gen = g_wenc_gen;
+    if (seconds > 0){
+        g_unlock_until_mono = wenc_now_mono() + seconds;
+        g_unlock_until_wall = (long)time(NULL) + seconds;
+    } else {
+        g_unlock_until_mono = 0;
+        g_unlock_until_wall = 0;
+    }
     if (g_set_live_seed) g_set_live_seed(g_seed);
+    long until_m = g_unlock_until_mono;
+    pthread_mutex_unlock(&g_wenc_mu);
+
+    if (seconds > 0){
+        wenc_timer_arg_t* ta = (wenc_timer_arg_t*)malloc(sizeof *ta);
+        if (ta){
+            ta->gen = my_gen; ta->until_mono = until_m;
+            pthread_t th;
+            pthread_attr_t attr;
+            pthread_attr_init(&attr);
+            pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+            if (pthread_create(&th, &attr, wenc_timer_thread, ta) != 0) free(ta);
+            pthread_attr_destroy(&attr);
+        }
+    }
     return 1;
 }
 
 void wenc_lock(void){
+    pthread_mutex_lock(&g_wenc_mu);
     secure_zero(g_seed, sizeof g_seed);
-    g_unlocked = 0; g_unlock_until = 0;
+    g_unlocked = 0; g_unlock_until_mono = 0; g_unlock_until_wall = 0;
+    g_wenc_gen++;
     if (g_set_live_seed) g_set_live_seed(0);
+    pthread_mutex_unlock(&g_wenc_mu);
 }
 
 /* Change passphrase (re-wrap only). Returns 1 ok, 0 old wrong. */
 int wenc_change(const char* oldp, long ol, const char* newp, long nl){
     if (!g_encrypted) return -1;
-    static u8 nb[8192];
+    u8 nb[8192];
     long n = wcrypt_rewrap_argon2id(oldp, ol, newp, nl, g_blob, g_bloblen, nb, sizeof nb);
     if (n <= 0) return 0;
     char p[600]; wenc_path(p, sizeof p);
     char tmp[640]; snprintf(tmp, sizeof tmp, "%s.tmp", p);
     int fd = open(tmp, O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC, 0600);
     if (fd < 0) return 0;
-    if (write(fd, nb, n) != n || fsync(fd) != 0){ close(fd); return 0; }
+    if (write(fd, nb, (size_t)n) != n || bmc_fsync_durable(fd) != 0){ close(fd); unlink(tmp); return 0; }
     close(fd);
-    if (rename(tmp, p) != 0) return 0;
+    if (rename(tmp, p) != 0){ unlink(tmp); return 0; }
     (void)wenc_fsync_dir(p);            /* CRY-8: the new wrap survives a crash */
-    memcpy(g_blob, nb, n); g_bloblen = n;
+    pthread_mutex_lock(&g_wenc_mu);
+    memcpy(g_blob, nb, (size_t)n); g_bloblen = n;
+    pthread_mutex_unlock(&g_wenc_mu);
     return 1;
 }

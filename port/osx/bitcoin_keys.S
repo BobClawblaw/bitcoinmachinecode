@@ -33,37 +33,32 @@
 
 .globl _scalar_small_nonzero
 _scalar_small_nonzero:
-    // OR all 32 bytes; zero -> 0
+    // Constant-time 0 < k < n check (branchless on secret k).
+    // 1. w9 = OR of all 32 bytes (nonzero iff k != 0).
     mov     w9, #0
-    mov     w10, #0
+    mov     x10, #0
 .Lnz_or:
     ldrb    w11, [x0, x10]
     orr     w9, w9, w11
-    add     w10, w10, #1
-    cmp     w10, #32
+    add     x10, x10, #1
+    cmp     x10, #32
     b.lt    .Lnz_or
-    cbz     x9, .Lnz_bad                // all-zero scalar
-    // byte-wise compare against N_BE
+    cmp     w9, #0
+    cset    w9, ne                      // 1 iff k != 0
+    // 2. Subtract k - N_BE from byte 31 downto 0; final borrow == 1 iff k < n.
     adrp    x1, _N_BE@PAGE
     add     x1, x1, _N_BE@PAGEOFF
-    mov     w10, #0
-.Lnz_cmp:
+    mov     w13, #0                     // borrow
+    mov     x10, #32
+.Lnz_sub:
+    sub     x10, x10, #1
     ldrb    w11, [x0, x10]
     ldrb    w12, [x1, x10]
-    cmp     w11, w12
-    b.lo    .Lnz_ok                     // first differing byte < n -> k < n
-    b.hi    .Lnz_bad                    // first differing byte > n -> k > n
-    add     w10, w10, #1
-    cmp     w10, #32
-    b.lt    .Lnz_cmp
-    // all 32 equal: k == n, which is NOT < n (audit 2026-10-23; x86 had
-    // `jae .ok` here, and this port mirrored it, so k == n passed 0 < k < n)
-    b       .Lnz_bad
-.Lnz_ok:
-    mov     w0, #1
-    ret
-.Lnz_bad:
-    mov     w0, #0
+    sub     w11, w11, w12
+    sub     w11, w11, w13
+    lsr     w13, w11, #31               // borrow out (1 if negative, else 0)
+    cbnz    x10, .Lnz_sub
+    and     w0, w9, w13
     ret
 
 .globl _scalar_to_pubkey
@@ -158,6 +153,10 @@ _scalar_to_pubkey:
     mov     w10, #2
 .Lpre_store:
     strb    w10, [x19]
+
+    // Wipe secret scalar limbs [sp+0..31] before returning.
+    stp     xzr, xzr, [sp, #0]
+    stp     xzr, xzr, [sp, #16]
 
     add     sp, sp, #0x140
     ldp     x21, x22, [sp, #32]

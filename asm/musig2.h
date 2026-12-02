@@ -91,8 +91,9 @@ int musig2_session(musig2_session_t* s, const musig2_keyagg_t* ka,
                    const unsigned char aggnonce[66], const unsigned char* msg, unsigned long msglen);
 /* Sign -> 1 with the 32-byte partial signature, or 0 for a bad secnonce/key,
  * a key that is not a participant, or a partial signature that fails its own
- * verification. The caller must never reuse a secnonce. */
-int musig2_partial_sign(unsigned char psig[32], const unsigned char secnonce[97],
+ * verification. Always zeroes secnonce[97] before returning so nonce reuse is
+ * structurally impossible (matching libsecp256k1). */
+int musig2_partial_sign(unsigned char psig[32], unsigned char secnonce[97],
                         const unsigned char sk[32], const musig2_keyagg_t* ka,
                         const musig2_session_t* s);
 void musig2_secnonce_wipe(unsigned char secnonce[97]);

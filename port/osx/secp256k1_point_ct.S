@@ -259,6 +259,8 @@ _point_scalar_mul_ct:
     stp   x9, x10, [x19, #32]
     stp   x11, x12, [x19, #48]
     CP32  x19, 64, sp, 192
+    stp   xzr, xzr, [sp, #0]              /* wipe secret scalar kb */
+    stp   xzr, xzr, [sp, #16]
     add   sp, sp, #416
     ldp   x19, x20, [sp, #16]
     ldp   x29, x30, [sp], #32
@@ -434,6 +436,8 @@ _point_scalar_mul_gen_ct:
     mov   x0, x19
     add   x1, sp, #32
     bl    _pointh_to_jac
+    stp   xzr, xzr, [sp, #0]              /* wipe secret scalar kb */
+    stp   xzr, xzr, [sp, #16]
     add   sp, sp, #224
     ldr   x23, [sp], #16
     ldp   x21, x22, [sp, #32]
@@ -477,6 +481,8 @@ _point_scalar_mul_win_ct:
     mov   x0, x19
     add   x1, sp, #96
     bl    _pointh_to_jac
+    stp   xzr, xzr, [sp, #0]              /* wipe secret scalar kb */
+    stp   xzr, xzr, [sp, #16]
     add   sp, sp, #1824
     ldp   x23, x24, [sp], #16
     ldp   x21, x22, [sp, #32]

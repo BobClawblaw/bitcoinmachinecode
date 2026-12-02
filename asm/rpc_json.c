@@ -6,6 +6,7 @@
  * project avoids floating point for amounts).
  */
 #include "rpc_json.h"
+#include "daemon/secure_zero.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,7 +79,12 @@ void rj_arena_end(void){
     rj_arena* a = t_arena;
     if (!a) return;
     if (--a->depth > 0) return;
-    for (rj_chunk* c = a->head; c;){ rj_chunk* n = c->next; free(c); c = n; }
+    for (rj_chunk* c = a->head; c;){
+        rj_chunk* n = c->next;
+        if (c->used) secure_zero(c->base, c->used);
+        free(c);
+        c = n;
+    }
     free(a); t_arena = NULL;
 }
 int  rj_arena_active(void){ return t_arena != NULL; }
@@ -489,6 +495,7 @@ void rj_free(rj_val* v) {
     if (v->typ == RJ_OBJ) for (size_t i = 0; i < v->nmembers; i++) { xfree(v->members[i].key); rj_free(v->members[i].val); }
     xfree(v->items);
     xfree(v->members);
+    if (v->str) secure_zero(v->str, strlen(v->str));
     xfree(v->str);
     xfree(v);
 }

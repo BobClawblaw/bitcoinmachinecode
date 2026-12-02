@@ -371,6 +371,24 @@ bip39_generate:
     mov  byte [r15], 0
     mov  eax, 1
 .ret1:
+    ; v0.6.0: wipe m39_bits (40B) and m39_salt[0..31] so raw entropy never persists in .bss
+    push rax
+    xor  eax, eax
+    lea  rdi, [m39_bits]
+    mov  rcx, 40
+.zgb:
+    mov  byte [rdi], al
+    inc  rdi
+    dec  rcx
+    jnz  .zgb
+    lea  rdi, [m39_salt]
+    mov  rcx, 32
+.zgs:
+    mov  byte [rdi], al
+    inc  rdi
+    dec  rcx
+    jnz  .zgs
+    pop  rax
     add  rsp, 0x38
     pop  rbp
     pop  r15
@@ -628,7 +646,34 @@ bip39_parse:
 ; ============================================================================
 global bip39_validate
 bip39_validate:
+    sub  rsp, 8
     call bip39_parse
+    ; v0.6.0: wipe m39_bits (40B), m39_idx (96B), and m39_salt[0..31]
+    push rax
+    xor  eax, eax
+    lea  rdi, [m39_bits]
+    mov  rcx, 40
+.zvb:
+    mov  byte [rdi], al
+    inc  rdi
+    dec  rcx
+    jnz  .zvb
+    lea  rdi, [m39_idx]
+    mov  rcx, 96
+.zvi:
+    mov  byte [rdi], al
+    inc  rdi
+    dec  rcx
+    jnz  .zvi
+    lea  rdi, [m39_salt]
+    mov  rcx, 32
+.zvs:
+    mov  byte [rdi], al
+    inc  rdi
+    dec  rcx
+    jnz  .zvs
+    pop  rax
+    add  rsp, 8
     ret
 
 ; ============================================================================
@@ -710,6 +755,31 @@ bip39_mnemonic_to_entropy:
 .bad:
     mov  rax, -1
 .ret:
+    ; v0.6.0: wipe m39_bits (40B), m39_idx (96B), and m39_salt[0..31]
+    push rax
+    xor  eax, eax
+    lea  rdi, [m39_bits]
+    mov  rcx, 40
+.zmb:
+    mov  byte [rdi], al
+    inc  rdi
+    dec  rcx
+    jnz  .zmb
+    lea  rdi, [m39_idx]
+    mov  rcx, 96
+.zmi:
+    mov  byte [rdi], al
+    inc  rdi
+    dec  rcx
+    jnz  .zmi
+    lea  rdi, [m39_salt]
+    mov  rcx, 32
+.zms:
+    mov  byte [rdi], al
+    inc  rdi
+    dec  rcx
+    jnz  .zms
+    pop  rax
     add  rsp, 0x20
     pop  rbp
     pop  r15

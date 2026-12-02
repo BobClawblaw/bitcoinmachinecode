@@ -298,6 +298,23 @@ _bip39_generate:
 	strb	wzr, [x25]
 	mov	w0, #1
 .Lgen_ret:
+	/* v0.6.0: wipe m39_bits (40B) and m39_salt[0..31] */
+	adrp	x8, m39_bits@PAGE
+	add	x8, x8, m39_bits@PAGEOFF
+	mov	x9, xzr
+.Lgen_zb:
+	strb	wzr, [x8, x9]
+	add	x9, x9, #1
+	cmp	x9, #40
+	b.lo	.Lgen_zb
+	adrp	x8, m39_salt@PAGE
+	add	x8, x8, m39_salt@PAGEOFF
+	mov	x9, xzr
+.Lgen_zs:
+	strb	wzr, [x8, x9]
+	add	x9, x9, #1
+	cmp	x9, #32
+	b.lo	.Lgen_zs
 	add	sp, sp, #48
 	ldp	x25, x26, [sp], #16
 	ldp	x23, x24, [sp], #16
@@ -517,6 +534,31 @@ bip39_parse:
 _bip39_validate:
 	stp	x29, x30, [sp, #-16]!
 	bl	bip39_parse
+	/* v0.6.0: wipe m39_bits (40B), m39_idx (96B), and m39_salt[0..31] */
+	adrp	x8, m39_bits@PAGE
+	add	x8, x8, m39_bits@PAGEOFF
+	mov	x9, xzr
+.Lval_zb:
+	strb	wzr, [x8, x9]
+	add	x9, x9, #1
+	cmp	x9, #40
+	b.lo	.Lval_zb
+	adrp	x8, m39_idx@PAGE
+	add	x8, x8, m39_idx@PAGEOFF
+	mov	x9, xzr
+.Lval_zi:
+	strb	wzr, [x8, x9]
+	add	x9, x9, #1
+	cmp	x9, #96
+	b.lo	.Lval_zi
+	adrp	x8, m39_salt@PAGE
+	add	x8, x8, m39_salt@PAGEOFF
+	mov	x9, xzr
+.Lval_zs:
+	strb	wzr, [x8, x9]
+	add	x9, x9, #1
+	cmp	x9, #32
+	b.lo	.Lval_zs
 	ldp	x29, x30, [sp], #16
 	ret
 
@@ -579,6 +621,31 @@ _bip39_mnemonic_to_entropy:
 .Lm2e_bad:
 	mov	x0, #-1
 .Lm2e_ret:
+	/* v0.6.0: wipe m39_bits (40B), m39_idx (96B), and m39_salt[0..31] */
+	adrp	x8, m39_bits@PAGE
+	add	x8, x8, m39_bits@PAGEOFF
+	mov	x9, xzr
+.Lm2e_zb:
+	strb	wzr, [x8, x9]
+	add	x9, x9, #1
+	cmp	x9, #40
+	b.lo	.Lm2e_zb
+	adrp	x8, m39_idx@PAGE
+	add	x8, x8, m39_idx@PAGEOFF
+	mov	x9, xzr
+.Lm2e_zi:
+	strb	wzr, [x8, x9]
+	add	x9, x9, #1
+	cmp	x9, #96
+	b.lo	.Lm2e_zi
+	adrp	x8, m39_salt@PAGE
+	add	x8, x8, m39_salt@PAGEOFF
+	mov	x9, xzr
+.Lm2e_zs:
+	strb	wzr, [x8, x9]
+	add	x9, x9, #1
+	cmp	x9, #32
+	b.lo	.Lm2e_zs
 	add	sp, sp, #32
 	ldp	x23, x24, [sp], #16
 	ldp	x21, x22, [sp], #16

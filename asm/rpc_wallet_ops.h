@@ -101,6 +101,16 @@ int  rpc_wops_own_coin_spk(const void* wseed, const unsigned char txid_wire[32],
                            unsigned long long* value_out, unsigned char spk[34], unsigned long* spklen,
                            unsigned char redeem[22], unsigned long* redeemlen);
 
+/* On-demand private key derivation (avoids deriving hundreds of WIFs per sign call
+ * and scales across dynamic gap limits without a fixed signing-window cap). */
+int  rpc_wops_derive_priv_for_outpoint(const rpc_wallet* w, const unsigned char txid_wire[32],
+                                       unsigned int vout, unsigned char priv_out[32]);
+int  rpc_wops_derive_priv_for_spk(const rpc_wallet* w, const unsigned char* spk,
+                                  unsigned long spklen, unsigned char priv_out[32]);
+int  rpc_wops_derive_priv_for_pubkey(const rpc_wallet* w, const unsigned char pub33[33],
+                                     unsigned char priv_out[32]);
+int  rpc_wops_spk_is_ours(const rpc_wallet* w, const unsigned char* spk, unsigned long spklen);
+
 int rpc_wops_wallet_coins(const void* wallet_seed, rpc_wops_coin* out, int cap);
 /* Unconfirmed incoming balance (satoshis) currently in the shared mempool
  * paying this wallet's keys (excluding outputs already spent in mempool). */
@@ -144,6 +154,24 @@ int  rpc_wops_default_type(int is_change);
 /* 1 if any input spends a coin this wallet holds or any output pays one of
  * its keys (the -walletnotify test); 0 otherwise. */
 int  rpc_wops_tx_touches_wallet(const rpc_wallet* w, const unsigned char* tx, unsigned long len);
+
+/* Live rescan status & cooperative abort (abortrescan / getwalletinfo.scanning). */
+int  rpc_wops_rescan_status(long long* duration_out, double* progress_out);
+int  rpc_wops_abort_rescan(void);
+long rpc_wops_tip_height(void);
+
+/* Unified scan history view for listtransactions / gettransaction. */
+typedef struct {
+    unsigned char txid[32];    /* wire order */
+    unsigned int  vout;
+    unsigned int  height;
+    int           confirmations;
+    long long     amount;      /* +sat for receive, -sat for send */
+    unsigned char is_send;     /* 0 = receive, 1 = send */
+    unsigned char abandoned;   /* 1 if in abandoned.dat */
+    char          address[96];
+} rpc_wops_hist_entry;
+long rpc_wops_scan_history(const rpc_wallet* w, rpc_wops_hist_entry** out_ptr);
 
 /* ---- Core's answer when no wallet is loaded ------------------------------
  * RPC_WALLET_NOT_FOUND (-18), with this exact text -- Core builds it in

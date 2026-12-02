@@ -13,6 +13,9 @@
 #include "rpc_wallet_ops.h"
 #include "rpc_help.h"
 #include "bmc_cursor.h"
+#include "bmc_csprng.h"
+#include "bmc_secmem.h"
+#include "daemon/secure_zero.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -591,7 +594,8 @@ static int cmd_getbalance(const rj_val* params, const rpc_wallet* w, long* ec, c
                   "a wallet that genuinely holds nothing";
             return 0;
         }
-        long tip = rpc_chain_tip_height();
+        long tip = rpc_wops_tip_height();
+        if (tip < 0) tip = rpc_chain_tip_height();
         unsigned long long sum = 0;
         for (int i = 0; i < n; i++)
             if (wallet_coin_mature(&coins[i], tip)) sum += coins[i].value;
@@ -614,13 +618,73 @@ static int cmd_getbalance(const rj_val* params, const rpc_wallet* w, long* ec, c
     return 1;
 }
 
-/* ---- listunspent: every address-index entry for the resolved address
- * (param, or the wallet's own default address if omitted). ---- */
+/* ---- listunspent: Core signature (minconf, maxconf, [addresses], include_unsafe,
+ * query_options), plus backward-compatible single-string address lookup against
+ * the address index when arg 0 is a string. ---- */
 static int cmd_listunspent(const rj_val* params, const rpc_wallet* w, long* ec, const char** em, rj_val** result) {
     const char* addr_param = NULL;
+    int minconf = 1, maxconf = 9999999, include_unsafe = 1;
+    const rj_val* addr_arr = NULL;
+    long long min_amt = 0, max_amt = 2100000000000000LL, min_sum = -1;
+    long max_cnt = 0;
+
     if (params && params->typ == RJ_ARR && params->nitems > 0) {
-        addr_param = rpc_param_str(params, 0, ec, em);
-        if (!addr_param) return 0;
+        const rj_val* a0 = params->items[0];
+        if (a0 && a0->typ == RJ_STR && a0->str) {
+            /* Legacy single-address lookup mode against addr_idx. */
+            addr_param = a0->str;
+        } else {
+            if (a0 && a0->typ == RJ_NUM && a0->str) {
+                minconf = (int)strtol(a0->str, NULL, 10);
+                if (minconf < 0) { *ec = -8; *em = "Invalid minconf"; return 0; }
+            } else if (a0 && a0->typ != RJ_NULL) {
+                *ec = -3; *em = "minconf must be an integer"; return 0;
+            }
+            if (params->nitems >= 2 && params->items[1] && params->items[1]->typ != RJ_NULL) {
+                if (params->items[1]->typ != RJ_NUM || !params->items[1]->str) {
+                    *ec = -3; *em = "maxconf must be an integer"; return 0;
+                }
+                maxconf = (int)strtol(params->items[1]->str, NULL, 10);
+                if (maxconf < 0) { *ec = -8; *em = "Invalid maxconf"; return 0; }
+            }
+            if (params->nitems >= 3 && params->items[2] && params->items[2]->typ != RJ_NULL) {
+                if (params->items[2]->typ != RJ_ARR) {
+                    *ec = -3; *em = "addresses must be an array"; return 0;
+                }
+                addr_arr = params->items[2];
+                for (size_t i = 0; i < addr_arr->nitems; i++) {
+                    if (!addr_arr->items[i] || addr_arr->items[i]->typ != RJ_STR || !addr_arr->items[i]->str) {
+                        *ec = -3; *em = "addresses entries must be strings"; return 0;
+                    }
+                    int t; unsigned char v, h[20], p32[32];
+                    if (!wallet_validate_address(addr_arr->items[i]->str, &t, &v, h, p32)) {
+                        *ec = -5; *em = "Invalid Bitcoin address"; return 0;
+                    }
+                }
+            }
+            if (params->nitems >= 4 && params->items[3] && params->items[3]->typ != RJ_NULL) {
+                if (params->items[3]->typ != RJ_BOOL || !params->items[3]->str) {
+                    *ec = -3; *em = "include_unsafe must be a boolean"; return 0;
+                }
+                include_unsafe = (params->items[3]->str[0] == '1');
+            }
+            if (params->nitems >= 5 && params->items[4] && params->items[4]->typ == RJ_OBJ) {
+                rj_val* q = params->items[4];
+                rj_val* v;
+                if ((v = rj_obj_get(q, "minimumAmount")) && v->str) {
+                    long long s = rpc_amount_to_sat(v->str);
+                    if (s >= 0) min_amt = s;
+                }
+                if ((v = rj_obj_get(q, "maximumAmount")) && v->str) {
+                    long long s = rpc_amount_to_sat(v->str);
+                    if (s >= 0) max_amt = s;
+                }
+                if ((v = rj_obj_get(q, "maximumCount")) && v->typ == RJ_NUM && v->str)
+                    max_cnt = strtol(v->str, NULL, 10);
+                if ((v = rj_obj_get(q, "minimumSumAmount")) && v->str)
+                    min_sum = rpc_amount_to_sat(v->str);
+            }
+        }
     }
     rj_val* arr = rj_arr();
     if (!addr_param) {
@@ -634,19 +698,34 @@ static int cmd_listunspent(const rj_val* params, const rpc_wallet* w, long* ec, 
                   "what this wallet holds. Run rescanblockchain first";
             return 0;
         }
-        long tip = rpc_chain_tip_height();
+        extern int rpc_wops_watchonly(void);
+        int is_wo = rpc_wops_watchonly() || !w || !w->seed;
+        long tip = rpc_wops_tip_height();
+        if (tip < 0) tip = rpc_chain_tip_height();
+        long long running_sum = 0;
+        long emitted = 0;
         for (int i = 0; i < n; i++) {
+            int confs = tip >= 0 ? (int)(tip - (long)coins[i].height + 1) : 0;
+            if (confs < minconf || confs > maxconf) continue;
+            int mature = wallet_coin_mature(&coins[i], tip);
+            if (!include_unsafe && !mature) continue;
+            if ((long long)coins[i].value < min_amt || (long long)coins[i].value > max_amt) continue;
             unsigned char spk[34]; unsigned long spkl = coins[i].spklen;
             if (spkl) memcpy(spk, coins[i].spk, spkl); else { spk[0]=0x00; spk[1]=0x14; memcpy(spk+2, coins[i].h160, 20); spkl = 22; }
+            char addr[96]; addr[0] = 0;
+            wallet_script_to_address(addr, sizeof addr, spk, (long)spkl);
+            if (addr_arr && addr_arr->nitems > 0) {
+                int match = 0;
+                for (size_t a = 0; a < addr_arr->nitems; a++) {
+                    if (addr[0] && !strcmp(addr, addr_arr->items[a]->str)) { match = 1; break; }
+                }
+                if (!match) continue;
+            }
             char txidhex[65]; unsigned char disp[32];
             for (int k = 0; k < 32; k++) disp[k] = coins[i].txid[31-k];
             bin_to_hex(txidhex, disp, 32);
             char scripthex[70]; bin_to_hex(scripthex, spk, spkl);
-            char addr[96]; addr[0] = 0;
-            wallet_script_to_address(addr, sizeof addr, spk, (long)spkl);
             char amt[24]; rpc_amounts((long long)coins[i].value, amt, sizeof amt);
-            int confs = tip >= 0 ? (int)(tip - (long)coins[i].height + 1) : 0;
-            int mature = wallet_coin_mature(&coins[i], tip);
             rj_val* o = rj_obj();
             rj_obj_set(o, "txid", rj_str(txidhex));
             rj_obj_set(o, "vout", rj_numf("%u", coins[i].vout));
@@ -655,12 +734,15 @@ static int cmd_listunspent(const rj_val* params, const rpc_wallet* w, long* ec, 
             rj_obj_set(o, "scriptPubKey", rj_str(scripthex));
             rj_obj_set(o, "amount", rj_numf("%s", amt));
             rj_obj_set(o, "confirmations", rj_numf("%d", confs));
-            /* an immature coinbase is listed but NOT spendable, which is what
-             * Core reports; dropping it entirely would hide a real coin. */
-            rj_obj_set(o, "spendable", rj_bool(mature));
+            /* Watch-only wallets and immature coinbases MUST report spendable:false. */
+            rj_obj_set(o, "spendable", rj_bool(mature && !is_wo));
             rj_obj_set(o, "solvable", rj_bool(1));
             rj_obj_set(o, "safe", rj_bool(mature));
             rj_arr_push(arr, o);
+            running_sum += (long long)coins[i].value;
+            emitted++;
+            if (max_cnt > 0 && emitted >= max_cnt) break;
+            if (min_sum >= 0 && running_sum >= min_sum) break;
         }
         free(coins);
         *result = arr;
@@ -1251,37 +1333,61 @@ static int cmd_converttopsbt(const rj_val* params, long* ec, const char** em, rj
     static unsigned char raw[200000];
     if (!hex_to_bytes(raw,hex,hl)){ *ec=-22; *em="TX decode failed"; return 0; }
     int permitsig = (params->nitems>=2 && params->items[1]->typ==RJ_BOOL && params->items[1]->str[0]=='1');
-    /* parse: version(4) [00 flag] n_in [outpoint(36) ssvarint ss seq(4)]... n_out ... locktime(4) */
-    unsigned long p=4, cc; int segwit=0;
-    if (raw[4]==0x00 && txlen>6 && raw[5]!=0x00){ segwit=1; p=6; }
-    unsigned long n_in=srw_varint(raw+p,&cc); p+=cc;
-    /* n_in == 0 is NOT a decode failure. A zero-input transaction cannot go
-     * on the network, but Core accepts one here (verified against v31.1),
-     * and wrapping one is how an empty PSBT template is built. Same root
-     * cause as crt_walk's guard (2026-09-14). Only the upper bound is real.
-     * simulaterawtransaction keeps its n_in == 0 refusal: it needs a loaded
-     * wallet, so Core's behaviour there could not be verified, and changing
-     * unverified behaviour is how a fix becomes a defect. */
-    if (n_in>10000){ *ec=-22; *em="TX decode failed"; return 0; }
-    /* build stripped unsigned tx */
-    static unsigned char utx[200000]; long u=0; int had_sig=segwit;
-    utx[u++]=raw[0];utx[u++]=raw[1];utx[u++]=raw[2];utx[u++]=raw[3];   /* version */
-    u+=crt_varint(utx+u,(unsigned long long)n_in);
-    for (unsigned long i=0;i<n_in;i++){
-        memcpy(utx+u, raw+p, 36); u+=36; p+=36;                        /* outpoint */
-        unsigned long ssl=srw_varint(raw+p,&cc); p+=cc;
-        if (ssl>0) had_sig=1;
-        p+=ssl;                                                        /* skip scriptSig */
-        utx[u++]=0x00;                                                 /* empty scriptSig */
-        memcpy(utx+u, raw+p, 4); u+=4; p+=4;                           /* sequence */
+    /* parse with bmc_cur_t: version(4) [00 flag] n_in [outpoint(36) ssvarint ss seq(4)]... n_out ... [witness] locktime(4) */
+    bmc_cur_t cur;
+    bmc_cur_init(&cur, raw, (size_t)txlen);
+    if (!bmc_cur_skip(&cur, 4)){ *ec=-22; *em="TX decode failed"; return 0; }
+    int segwit = 0;
+    if (bmc_cur_rem(&cur) >= 2 && cur.p[0] == 0x00 && cur.p[1] != 0x00){
+        if (cur.p[1] != 0x01){ *ec=-22; *em="TX decode failed"; return 0; }
+        segwit = 1;
+        bmc_cur_skip(&cur, 2);
     }
-    unsigned long nout_pos=p; unsigned long n_out=srw_varint(raw+p,&cc);
-    /* copy outputs region (n_out varint + outputs) verbatim */
-    unsigned long op=p; op+=cc;
-    for (unsigned long i=0;i<n_out;i++){ op+=8; unsigned long sl=srw_varint(raw+op,&cc); op+=cc+sl; }
-    memcpy(utx+u, raw+nout_pos, op-nout_pos); u+=(long)(op-nout_pos);
-    /* locktime: last 4 bytes of the tx (witness, if any, sits before locktime) */
-    utx[u++]=raw[txlen-4];utx[u++]=raw[txlen-3];utx[u++]=raw[txlen-2];utx[u++]=raw[txlen-1];
+    uint64_t n_in = 0;
+    if (!bmc_cur_cs_relaxed(&cur, &n_in) || n_in > 10000){ *ec=-22; *em="TX decode failed"; return 0; }
+    /* build stripped unsigned tx */
+    static unsigned char utx[200000]; long u = 0; int had_sig = segwit;
+    utx[u++]=raw[0];utx[u++]=raw[1];utx[u++]=raw[2];utx[u++]=raw[3];   /* version */
+    u += crt_varint(utx + u, (unsigned long long)n_in);
+    for (uint64_t i = 0; i < n_in; i++){
+        if (bmc_cur_rem(&cur) < 36 || u + 41 > (long)sizeof utx){ *ec=-22; *em="TX decode failed"; return 0; }
+        memcpy(utx + u, cur.p, 36); u += 36;
+        bmc_cur_skip(&cur, 36);
+        uint64_t ssl = 0;
+        if (!bmc_cur_cs_relaxed(&cur, &ssl) || ssl > bmc_cur_rem(&cur)){ *ec=-22; *em="TX decode failed"; return 0; }
+        if (ssl > 0) had_sig = 1;
+        bmc_cur_skip(&cur, (size_t)ssl);                               /* skip scriptSig */
+        utx[u++] = 0x00;                                               /* empty scriptSig */
+        if (bmc_cur_rem(&cur) < 4){ *ec=-22; *em="TX decode failed"; return 0; }
+        memcpy(utx + u, cur.p, 4); u += 4;                             /* sequence */
+        bmc_cur_skip(&cur, 4);
+    }
+    const unsigned char* outs_start = cur.p;
+    uint64_t n_out = 0;
+    if (!bmc_cur_cs_relaxed(&cur, &n_out) || n_out > 100000){ *ec=-22; *em="TX decode failed"; return 0; }
+    for (uint64_t i = 0; i < n_out; i++){
+        uint64_t sl = 0;
+        if (!bmc_cur_skip(&cur, 8) || !bmc_cur_cs_relaxed(&cur, &sl) ||
+            sl > bmc_cur_rem(&cur) || !bmc_cur_skip(&cur, (size_t)sl)){
+            *ec=-22; *em="TX decode failed"; return 0;
+        }
+    }
+    size_t outs_len = (size_t)(cur.p - outs_start);
+    if (segwit){
+        for (uint64_t i = 0; i < n_in; i++){
+            uint64_t wc = 0;
+            if (!bmc_cur_cs_relaxed(&cur, &wc) || wc > 100000){ *ec=-22; *em="TX decode failed"; return 0; }
+            for (uint64_t j = 0; j < wc; j++){
+                uint64_t wl = 0;
+                if (!bmc_cur_cs_relaxed(&cur, &wl) || wl > bmc_cur_rem(&cur)){ *ec=-22; *em="TX decode failed"; return 0; }
+                bmc_cur_skip(&cur, (size_t)wl);
+            }
+        }
+    }
+    if (bmc_cur_rem(&cur) != 4){ *ec=-22; *em="TX decode failed"; return 0; }
+    if ((size_t)u + outs_len + 4 > sizeof utx){ *ec=-22; *em="TX decode failed"; return 0; }
+    memcpy(utx + u, outs_start, outs_len); u += (long)outs_len;
+    memcpy(utx + u, cur.p, 4); u += 4;
     if (had_sig && !permitsig){ *ec=-22; *em="Inputs must not have scriptSigs and scriptWitnesses"; return 0; }
     int ver; if (!psbt_version_arg(params, 3, &ver, ec, em)) return 0;
     char* b64=psbt_wrap_version(utx,u,(size_t)n_in,(size_t)n_out,ver); if (!b64){ *ec=-7; *em="oom"; return 0; }
@@ -1369,11 +1475,156 @@ static int psbt_union(psbt_kv* dst, int dn, int dcap, const psbt_kv* src, int sn
     }
     return dn;
 }
-static long psbt_ser_map(unsigned char* out, const psbt_kv* kvs, int n){
-    long o=0;
-    for(int i=0;i<n;i++){ o+=crt_varint(out+o,(unsigned long long)kvs[i].kl); memcpy(out+o,kvs[i].k,kvs[i].kl); o+=kvs[i].kl;
-        o+=crt_varint(out+o,(unsigned long long)kvs[i].vl); memcpy(out+o,kvs[i].v,kvs[i].vl); o+=kvs[i].vl; }
-    out[o++]=0x00; return o;
+static long psbt_vilen_u64(unsigned long long v){
+    return v < 0xfd ? 1 : v <= 0xffff ? 3 : v <= 0xffffffffULL ? 5 : 9;
+}
+static long psbt_ser_map_b(unsigned char* out, long cap, const psbt_kv* kvs, int n){
+    long o = 0;
+    for (int i = 0; i < n; i++){
+        long klv = psbt_vilen_u64((unsigned long long)kvs[i].kl);
+        long vlv = psbt_vilen_u64((unsigned long long)kvs[i].vl);
+        if (o + klv > cap || (unsigned long)(cap - (o + klv)) < kvs[i].kl) return -1;
+        o += crt_varint(out + o, (unsigned long long)kvs[i].kl);
+        memcpy(out + o, kvs[i].k, kvs[i].kl); o += (long)kvs[i].kl;
+        if (o + vlv > cap || (unsigned long)(cap - (o + vlv)) < kvs[i].vl) return -1;
+        o += crt_varint(out + o, (unsigned long long)kvs[i].vl);
+        if (kvs[i].vl){ memcpy(out + o, kvs[i].v, kvs[i].vl); o += (long)kvs[i].vl; }
+    }
+    if (o + 1 > cap) return -1;
+    out[o++] = 0x00;
+    return o;
+}
+
+/* BIP174 PSBT_IN_NON_WITNESS_UTXO verifier: strictly parse parent tx (including
+ * SegWit framing), compute canonical non-witness txid = sha256d(ver||vin||vout||locktime),
+ * assert txid == op[0..31] and vout < n_out, and extract output[vout]. */
+extern void sha256_full(unsigned char out[32], const void* msg, unsigned long len);
+static int psbt_verify_nwu(const unsigned char* tx, unsigned long len,
+                           const unsigned char op[36],
+                           unsigned long long* val_out,
+                           const unsigned char** spk_out, unsigned long* spklen_out){
+    if (!tx || len < 10) return 0;
+    unsigned long vout = (unsigned long)op[32] | ((unsigned long)op[33] << 8) |
+                         ((unsigned long)op[34] << 16) | ((unsigned long)op[35] << 24);
+    bmc_cur_t cur;
+    bmc_cur_init(&cur, tx, (size_t)len);
+    if (!bmc_cur_skip(&cur, 4)) return 0;
+    int is_sw = 0;
+    if (bmc_cur_rem(&cur) >= 2 && cur.p[0] == 0x00 && cur.p[1] == 0x01){
+        is_sw = 1;
+        bmc_cur_skip(&cur, 2);
+    }
+    size_t body_start = (size_t)(cur.p - tx);
+    uint64_t ni = 0;
+    if (!bmc_cur_cs_relaxed(&cur, &ni) || ni == 0 || ni > 100000) return 0;
+    for (uint64_t i = 0; i < ni; i++){
+        uint64_t sl = 0;
+        if (!bmc_cur_skip(&cur, 36) || !bmc_cur_cs_relaxed(&cur, &sl) ||
+            sl > bmc_cur_rem(&cur) || !bmc_cur_skip(&cur, (size_t)sl) ||
+            !bmc_cur_skip(&cur, 4)) return 0;
+    }
+    uint64_t no = 0;
+    if (!bmc_cur_cs_relaxed(&cur, &no) || vout >= no || no > 100000) return 0;
+    unsigned long long ov = 0; const unsigned char* os = NULL; unsigned long osl = 0;
+    for (uint64_t i = 0; i < no; i++){
+        if (bmc_cur_rem(&cur) < 9) return 0;
+        unsigned long long v = 0;
+        for (int b = 0; b < 8; b++) v |= ((unsigned long long)cur.p[b]) << (8*b);
+        bmc_cur_skip(&cur, 8);
+        uint64_t sl = 0;
+        if (!bmc_cur_cs_relaxed(&cur, &sl) || sl > bmc_cur_rem(&cur)) return 0;
+        if (i == vout){ ov = v; os = cur.p; osl = (unsigned long)sl; }
+        bmc_cur_skip(&cur, (size_t)sl);
+    }
+    size_t body_end = (size_t)(cur.p - tx);
+    if (is_sw){
+        for (uint64_t i = 0; i < ni; i++){
+            uint64_t wc = 0;
+            if (!bmc_cur_cs_relaxed(&cur, &wc) || wc > 100000) return 0;
+            for (uint64_t j = 0; j < wc; j++){
+                uint64_t wl = 0;
+                if (!bmc_cur_cs_relaxed(&cur, &wl) || wl > bmc_cur_rem(&cur)) return 0;
+                bmc_cur_skip(&cur, (size_t)wl);
+            }
+        }
+    }
+    if (bmc_cur_rem(&cur) != 4) return 0;
+    size_t body_len = body_end - body_start;
+    size_t ser_len = 4 + body_len + 4;
+    unsigned char sbuf[4096];
+    unsigned char* ser = ser_len <= sizeof sbuf ? sbuf : (unsigned char*)malloc(ser_len);
+    if (!ser) return 0;
+    memcpy(ser, tx, 4);
+    memcpy(ser + 4, tx + body_start, body_len);
+    memcpy(ser + 4 + body_len, cur.p, 4);
+    unsigned char h1[32], tid[32];
+    sha256_full(h1, ser, (unsigned long)ser_len);
+    sha256_full(tid, h1, 32);
+    if (ser != sbuf) free(ser);
+    if (memcmp(tid, op, 32) != 0) return 0;
+    if (val_out) *val_out = ov;
+    if (spk_out) *spk_out = os;
+    if (spklen_out) *spklen_out = osl;
+    return 1;
+}
+
+/* Resolve input UTXO from PSBT input map with full BIP174 validation:
+ * - if non_witness_utxo (0x00) is present, its txid MUST equal op[0..31];
+ * - if both witness_utxo (0x01) and non_witness_utxo (0x00) are present,
+ *   their value and scriptPubKey MUST be byte-identical.
+ * Returns 1 if a valid UTXO was resolved, 0 if absent or invalid (*invalid_out=1). */
+static int psbt_resolve_utxo(const psbt_kv* kv, int n, const unsigned char op[36],
+                             unsigned long long* val_out,
+                             const unsigned char** spk_out, unsigned long* spklen_out,
+                             int* invalid_out){
+    if (invalid_out) *invalid_out = 0;
+    const psbt_kv* wu = NULL;
+    const psbt_kv* nw = NULL;
+    for (int i = 0; i < n; i++){
+        if (kv[i].kl == 1 && kv[i].k[0] == 0x01) wu = &kv[i];
+        else if (kv[i].kl == 1 && kv[i].k[0] == 0x00) nw = &kv[i];
+    }
+    unsigned long long w_val = 0, n_val = 0;
+    const unsigned char* w_spk = NULL; unsigned long w_sl = 0;
+    const unsigned char* n_spk = NULL; unsigned long n_sl = 0;
+    int have_wu = 0, have_nw = 0;
+    if (wu){
+        if (wu->vl < 9){ if (invalid_out) *invalid_out = 1; return 0; }
+        bmc_cur_t cur; bmc_cur_init(&cur, wu->v, (size_t)wu->vl);
+        for (int b = 0; b < 8; b++) w_val |= ((unsigned long long)cur.p[b]) << (8*b);
+        uint64_t sl = 0;
+        if (!bmc_cur_skip(&cur, 8) || !bmc_cur_cs_relaxed(&cur, &sl) || sl != bmc_cur_rem(&cur)){
+            if (invalid_out) *invalid_out = 1;
+            return 0;
+        }
+        w_spk = cur.p; w_sl = (unsigned long)sl; have_wu = 1;
+    }
+    if (nw){
+        if (!psbt_verify_nwu(nw->v, nw->vl, op, &n_val, &n_spk, &n_sl)){
+            if (invalid_out) *invalid_out = 1;
+            return 0;
+        }
+        have_nw = 1;
+    }
+    if (have_wu && have_nw){
+        if (w_val != n_val || w_sl != n_sl || memcmp(w_spk, n_spk, w_sl) != 0){
+            if (invalid_out) *invalid_out = 1;
+            return 0;
+        }
+    }
+    if (have_wu){
+        if (val_out) *val_out = w_val;
+        if (spk_out) *spk_out = w_spk;
+        if (spklen_out) *spklen_out = w_sl;
+        return 1;
+    }
+    if (have_nw){
+        if (val_out) *val_out = n_val;
+        if (spk_out) *spk_out = n_spk;
+        if (spklen_out) *spklen_out = n_sl;
+        return 1;
+    }
+    return 0;
 }
 #define PSBT_MAXP 16
 #define PSBT_MAXKV 128
@@ -1449,7 +1700,7 @@ static int wsl_read(wsl_rec_t* recs, int cap){
     return n;
 }
 #define WSL_MAX 4096
-static rj_val* wsl_entry(const wsl_rec_t* r){
+static rj_val* wsl_entry(const wsl_rec_t* r, int confs, long blockheight){
     rj_val* e = rj_obj();
     /* dest h160 -> its P2PKH address via the same helper every other RPC uses */
     { unsigned char spk[25];
@@ -1458,40 +1709,54 @@ static rj_val* wsl_entry(const wsl_rec_t* r){
       if (wallet_script_to_address(addr, sizeof addr, spk, 25) > 0 && addr[0])
           rj_obj_set(e, "address", rj_str(addr)); }
     rj_obj_set(e, "category", rj_str("send"));
-    /* Core emits `vout` on every entry. The journal records a destination
-     * but not which output index it landed at, so this is 0 -- the honest
-     * value for "not recorded", and the same convention getpeerinfo uses
-     * for counters this node does not track. */
     rj_obj_set(e, "vout", rj_numf("%d", 0));
     { char am[32]; rpc_amounts(-r->amount, am, sizeof am); rj_obj_set(e, "amount", rj_numf("%s", am)); }
     { char fe[32]; rpc_amounts(-r->fee, fe, sizeof fe); rj_obj_set(e, "fee", rj_numf("%s", fe)); }
-    rj_obj_set(e, "confirmations", rj_numf("%d", 0));   /* journal tracks none */
-    { char hx[65]; static const char* HD="0123456789abcdef";
-      for (int k=0;k<32;k++){ unsigned char b=r->txid[31-k]; hx[k*2]=HD[b>>4]; hx[k*2+1]=HD[b&15]; }
-      hx[64]=0; rj_obj_set(e, "txid", rj_str(hx)); }
+    rj_obj_set(e, "confirmations", rj_numf("%d", confs));
+    if (blockheight >= 0) rj_obj_set(e, "blockheight", rj_numf("%ld", blockheight));
+    char hx[65]; static const char* HD="0123456789abcdef";
+    for (int k=0;k<32;k++){ unsigned char b=r->txid[31-k]; hx[k*2]=HD[b>>4]; hx[k*2+1]=HD[b&15]; }
+    hx[64]=0;
+    rj_obj_set(e, "txid", rj_str(hx));
     rj_obj_set(e, "time", rj_numf("%llu", r->ts));
     rj_obj_set(e, "timereceived", rj_numf("%llu", r->ts));
     { rj_val* wc = rj_arr(); rj_obj_set(e, "walletconflicts", wc); }
     { rj_val* mc = rj_arr(); rj_obj_set(e, "mempoolconflicts", mc); }
-    rj_obj_set(e, "abandoned", rj_bool(0));
-    /* NOT emitted, because the journal does not record them and inventing
-     * them would be worse than their absence (oracle-diffed 2026-08-25
-     * against a wallet-enabled Core):
-     *   blockhash/blockheight/blockindex/blocktime -- the journal stores no
-     *     confirmation data at all, which is the same reason confirmations
-     *     is 0 above;
-     *   wtxid -- the journal stores the txid only, and for a segwit send
-     *     the wtxid is NOT derivable from it;
-     *   label / parent_descs -- this store has no labels and no descriptor
-     *     provenance.
-     * Each becomes emittable if the journal format grows the field; that is
-     * a store-format change, deliberately not smuggled in here. */
+    rj_obj_set(e, "abandoned", rj_bool(rpc_wops_is_abandoned(hx) ? 1 : 0));
     return e;
 }
+
+static rj_val* wsl_scan_entry(const rpc_wops_hist_entry* h, const wsl_rec_t* jrec){
+    rj_val* e = rj_obj();
+    if (h->address[0]) rj_obj_set(e, "address", rj_str(h->address));
+    rj_obj_set(e, "category", rj_str(h->is_send ? "send" : "receive"));
+    rj_obj_set(e, "vout", rj_numf("%u", h->vout));
+    { char am[32]; rpc_amounts(h->amount, am, sizeof am); rj_obj_set(e, "amount", rj_numf("%s", am)); }
+    if (h->is_send && jrec){
+        char fe[32]; rpc_amounts(-jrec->fee, fe, sizeof fe);
+        rj_obj_set(e, "fee", rj_numf("%s", fe));
+    }
+    rj_obj_set(e, "confirmations", rj_numf("%d", h->confirmations));
+    rj_obj_set(e, "blockheight", rj_numf("%u", h->height));
+    char hx[65]; static const char* HD="0123456789abcdef";
+    for (int k=0;k<32;k++){ unsigned char b=h->txid[31-k]; hx[k*2]=HD[b>>4]; hx[k*2+1]=HD[b&15]; }
+    hx[64]=0;
+    rj_obj_set(e, "txid", rj_str(hx));
+    if (jrec){
+        rj_obj_set(e, "time", rj_numf("%llu", jrec->ts));
+        rj_obj_set(e, "timereceived", rj_numf("%llu", jrec->ts));
+    }
+    { rj_val* wc = rj_arr(); rj_obj_set(e, "walletconflicts", wc); }
+    { rj_val* mc = rj_arr(); rj_obj_set(e, "mempoolconflicts", mc); }
+    rj_obj_set(e, "abandoned", rj_bool(h->abandoned ? 1 : 0));
+    return e;
+}
+
 /* listtransactions ("label" count skip): newest LAST like Core; count default
  * 10, skip from the end (Core semantics: the last `count` after skipping
- * `skip` most recent). */
-static int cmd_listtransactions(const rj_val* params, long* ec, const char** em, rj_val** result){
+ * `skip` most recent). Merges confirmed walletscan.dat receives/spends with
+ * unconfirmed txlog journal sends. */
+static int cmd_listtransactions(const rj_val* params, const rpc_wallet* w, long* ec, const char** em, rj_val** result){
     (void)ec; (void)em;
     long count = 10, skip = 0;
     if (params && params->typ==RJ_ARR){
@@ -1501,16 +1766,51 @@ static int cmd_listtransactions(const rj_val* params, long* ec, const char** em,
     if (count < 0){ *ec=-8; *em="Negative count"; return 0; }
     if (skip < 0){ *ec=-8; *em="Negative from"; return 0; }
     static wsl_rec_t recs[WSL_MAX];
-    int n = wsl_read(recs, WSL_MAX);
-    long hi = n - skip;            /* exclusive end after skipping most recent */
+    int nj = wsl_read(recs, WSL_MAX);
+    rpc_wops_hist_entry* shist = NULL;
+    long ns = rpc_wops_scan_history(w, &shist);
+    if (ns < 0) ns = 0;
+
+    /* Count total merged entries: all confirmed scan entries + unconfirmed txlog entries. */
+    unsigned char j_in_scan[WSL_MAX];
+    long unconf_j = 0;
+    for (int j = 0; j < nj; j++){
+        j_in_scan[j] = 0;
+        for (long s = 0; s < ns; s++){
+            if (shist[s].is_send && memcmp(shist[s].txid, recs[j].txid, 32) == 0){
+                j_in_scan[j] = 1;
+                break;
+            }
+        }
+        if (!j_in_scan[j]) unconf_j++;
+    }
+    long total = ns + unconf_j;
+    long hi = total - skip;
     long lo = hi - count;
     if (lo < 0) lo = 0;
+    if (hi > total) hi = total;
     rj_val* arr = rj_arr();
-    for (long i = lo; i < hi; i++) rj_arr_push(arr, wsl_entry(&recs[i]));
+    long idx = 0;
+    for (long s = 0; s < ns; s++, idx++){
+        if (idx < lo || idx >= hi) continue;
+        const wsl_rec_t* jmatch = NULL;
+        if (shist[s].is_send){
+            for (int j = nj - 1; j >= 0; j--){
+                if (memcmp(recs[j].txid, shist[s].txid, 32) == 0){ jmatch = &recs[j]; break; }
+            }
+        }
+        rj_arr_push(arr, wsl_scan_entry(&shist[s], jmatch));
+    }
+    for (int j = 0; j < nj; j++){
+        if (j_in_scan[j]) continue;
+        if (idx >= lo && idx < hi) rj_arr_push(arr, wsl_entry(&recs[j], 0, -1));
+        idx++;
+    }
+    free(shist);
     *result = arr;
     return 1;
 }
-static int cmd_gettransaction(const rj_val* params, long* ec, const char** em, rj_val** result){
+static int cmd_gettransaction(const rj_val* params, const rpc_wallet* w, long* ec, const char** em, rj_val** result){
     if (!params || params->typ!=RJ_ARR || params->nitems<1 || params->items[0]->typ!=RJ_STR ||
         strlen(params->items[0]->str)!=64){
         *ec=-8; *em="Invalid txid"; return 0; }
@@ -1518,6 +1818,20 @@ static int cmd_gettransaction(const rj_val* params, long* ec, const char** em, r
     { unsigned char disp[32];
       if (!wsl_hexb(params->items[0]->str, disp, 32)){ *ec=-8; *em="Invalid txid"; return 0; }
       for (int i=0;i<32;i++) want[i] = disp[31-i]; }         /* display -> internal */
+    int ab = rpc_wops_is_abandoned(params->items[0]->str) ? 1 : 0;
+    rpc_wops_hist_entry* shist = NULL;
+    long ns = rpc_wops_scan_history(w, &shist);
+    if (ns < 0) ns = 0;
+    int scan_confs = 0;
+    long scan_height = -1;
+    int scan_hits = 0;
+    for (long s = 0; s < ns; s++){
+        if (memcmp(shist[s].txid, want, 32) == 0){
+            scan_hits++;
+            scan_confs = shist[s].confirmations;
+            scan_height = (long)shist[s].height;
+        }
+    }
     static wsl_rec_t recs[WSL_MAX];
     int n = wsl_read(recs, WSL_MAX);
     for (int i = n-1; i >= 0; i--){
@@ -1525,20 +1839,13 @@ static int cmd_gettransaction(const rj_val* params, long* ec, const char** em, r
         rj_val* o = rj_obj();
         { char am[32]; rpc_amounts(-recs[i].amount, am, sizeof am); rj_obj_set(o, "amount", rj_numf("%s", am)); }
         { char fe[32]; rpc_amounts(-recs[i].fee, fe, sizeof fe); rj_obj_set(o, "fee", rj_numf("%s", fe)); }
-        rj_obj_set(o, "confirmations", rj_numf("%d", 0));
+        rj_obj_set(o, "confirmations", rj_numf("%d", scan_hits ? scan_confs : 0));
+        if (scan_hits && scan_height >= 0) rj_obj_set(o, "blockheight", rj_numf("%ld", scan_height));
         rj_obj_set(o, "txid", rj_str(params->items[0]->str));
         { rj_val* wc = rj_arr(); rj_obj_set(o, "walletconflicts", wc); }
         { rj_val* mc = rj_arr(); rj_obj_set(o, "mempoolconflicts", mc); }
         rj_obj_set(o, "time", rj_numf("%llu", recs[i].ts));
         rj_obj_set(o, "timereceived", rj_numf("%llu", recs[i].ts));
-        /* ORACLE-DIFFED 2026-08-25: Core's gettransaction.details[] entries
-         * are a REDUCED shape -- {address, category, amount, vout, label,
-         * parent_descs, abandoned} -- NOT a copy of a listtransactions
-         * entry. We had been pushing the full entry, which meant details[0]
-         * carried six fields Core never puts there (txid, time,
-         * timereceived, confirmations, walletconflicts, fee): those belong
-         * to the top-level object, and repeating them there is a shape
-         * Core consumers do not expect. */
         { rj_val* det = rj_arr();
           rj_val* d = rj_obj();
           { unsigned char spk[25];
@@ -1553,13 +1860,9 @@ static int cmd_gettransaction(const rj_val* params, long* ec, const char** em, r
           rj_obj_set(d, "vout", rj_numf("%d", 0));
           { char fe[32]; rpc_amounts(-(long long)recs[i].fee, fe, sizeof fe);
             rj_obj_set(d, "fee", rj_numf("%s", fe)); }   /* Core: sends only */
-          rj_obj_set(d, "abandoned", rj_bool(0));
+          rj_obj_set(d, "abandoned", rj_bool(ab));
           rj_arr_push(det, d);
           rj_obj_set(o, "details", det); }
-        /* bumpfee linkage (rpc_wallet_ops.c's bumped.dat sidecar): Core
-         * reports replaced_by_txid / replaces_txid from mapWallet; ours
-         * come from the sidecar the bump wrote. Absent = no field, like
-         * Core omitting them for an unreplaced tx. */
         { extern int rpc_wops_bump_link(const char*, char*, size_t, char*, size_t);
           char rb[80], rp[80];
           if (rpc_wops_bump_link(params->items[0]->str, rb, sizeof rb, rp, sizeof rp)){
@@ -1567,9 +1870,45 @@ static int cmd_gettransaction(const rj_val* params, long* ec, const char** em, r
               if (rp[0]) rj_obj_set(o, "replaces_txid", rj_str(rp));
           } }
         wsl_add_lastprocessedblock(o);
+        free(shist);
         *result = o;
         return 1;
     }
+    if (scan_hits > 0){
+        long long net = 0;
+        rj_val* det = rj_arr();
+        for (long s = 0; s < ns; s++){
+            if (memcmp(shist[s].txid, want, 32) != 0) continue;
+            net += shist[s].amount;
+            rj_val* d = rj_obj();
+            if (shist[s].address[0]) rj_obj_set(d, "address", rj_str(shist[s].address));
+            rj_obj_set(d, "category", rj_str(shist[s].is_send ? "send" : "receive"));
+            { char am[32]; rpc_amounts(shist[s].amount, am, sizeof am);
+              rj_obj_set(d, "amount", rj_numf("%s", am)); }
+            rj_obj_set(d, "vout", rj_numf("%u", shist[s].vout));
+            rj_obj_set(d, "abandoned", rj_bool(ab));
+            rj_arr_push(det, d);
+        }
+        rj_val* o = rj_obj();
+        { char am[32]; rpc_amounts(net, am, sizeof am); rj_obj_set(o, "amount", rj_numf("%s", am)); }
+        rj_obj_set(o, "confirmations", rj_numf("%d", scan_confs));
+        if (scan_height >= 0) rj_obj_set(o, "blockheight", rj_numf("%ld", scan_height));
+        rj_obj_set(o, "txid", rj_str(params->items[0]->str));
+        { rj_val* wc = rj_arr(); rj_obj_set(o, "walletconflicts", wc); }
+        { rj_val* mc = rj_arr(); rj_obj_set(o, "mempoolconflicts", mc); }
+        rj_obj_set(o, "details", det);
+        { extern int rpc_wops_bump_link(const char*, char*, size_t, char*, size_t);
+          char rb[80], rp[80];
+          if (rpc_wops_bump_link(params->items[0]->str, rb, sizeof rb, rp, sizeof rp)){
+              if (rb[0]) rj_obj_set(o, "replaced_by_txid", rj_str(rb));
+              if (rp[0]) rj_obj_set(o, "replaces_txid", rj_str(rp));
+          } }
+        wsl_add_lastprocessedblock(o);
+        free(shist);
+        *result = o;
+        return 1;
+    }
+    free(shist);
     *ec = -5; *em = "Invalid or non-wallet transaction id";
     return 0;
 }
@@ -1637,7 +1976,15 @@ static int cmd_getwalletinfo(const rpc_wallet* w, rj_val** result){
     rj_obj_set(o, "private_keys_enabled", rj_bool(w && w->seed ? 1 : 0));
     { extern int rpc_wops_avoid_reuse(void);
       rj_obj_set(o, "avoid_reuse", rj_bool(rpc_wops_avoid_reuse() ? 1 : 0)); }
-    rj_obj_set(o, "scanning", rj_bool(0));
+    { long long sdur = 0; double sprog = 0.0;
+      if (rpc_wops_rescan_status(&sdur, &sprog)){
+          rj_val* sc = rj_obj();
+          rj_obj_set(sc, "duration", rj_numf("%lld", sdur));
+          rj_obj_set(sc, "progress", rj_numf("%.6f", sprog));
+          rj_obj_set(o, "scanning", sc);
+      } else {
+          rj_obj_set(o, "scanning", rj_bool(0));
+      } }
     { extern int rpc_wops_watchonly(void);
       rj_obj_set(o, "descriptors", rj_bool(rpc_wops_watchonly() ? 1 : 0)); }
     rj_obj_set(o, "external_signer", rj_bool(0));
@@ -1658,7 +2005,8 @@ static int cmd_getbalances(const rpc_wallet* w, rj_val** result){
     rpc_wops_coin* coins = (rpc_wops_coin*)malloc(WOP_COIN_CAP * sizeof *coins);
     int n = coins ? rpc_wops_wallet_coins(w ? w->seed : NULL, coins, WOP_COIN_CAP) : -1;
     if (n >= 0){
-        long tip = rpc_chain_tip_height();
+        long tip = rpc_wops_tip_height();
+        if (tip < 0) tip = rpc_chain_tip_height();
         for (int i = 0; i < n; i++){
             if (wallet_coin_mature(&coins[i], tip)) trusted += coins[i].value;
             else immature += coins[i].value;
@@ -1699,12 +2047,56 @@ static int cmd_getbalances(const rpc_wallet* w, rj_val** result){
  * An input funded beyond that window is NOT silently skipped -- it lands in
  * the `errors` array with complete:false, which is Core's own shape for an
  * input it could not sign. */
-#define SRWW_WINDOW 100
-
+/* On-demand signing helper: encode compressed WIF, deduplicate into `keys`,
+ * and scrub stack key material immediately. */
 static void srww_wif(char out[64], const unsigned char priv[32]){
     unsigned char pay[34];
     pay[0] = 0x80; memcpy(pay + 1, priv, 32); pay[33] = 0x01;   /* compressed */
     base58check_encode(out, pay, 34);
+    secure_zero(pay, sizeof pay);
+}
+
+static void srww_push_priv(rj_val* keys, const unsigned char priv[32]){
+    char wif[64];
+    srww_wif(wif, priv);
+    int dup = 0;
+    for (size_t i = 0; i < keys->nitems; i++){
+        if (keys->items[i] && keys->items[i]->typ == RJ_STR && keys->items[i]->str &&
+            !strcmp(keys->items[i]->str, wif)){ dup = 1; break; }
+    }
+    if (!dup) rj_arr_push(keys, rj_str(wif));
+    secure_zero(wif, sizeof wif);
+}
+
+/* Scan pushdata ops in a redeemScript / witnessScript for any 33-byte compressed
+ * pubkey belonging to the wallet, deriving its private key on demand. */
+static void srww_scan_script_keys(rj_val* keys, const rpc_wallet* w,
+                                  const unsigned char* sc, size_t sclen){
+    unsigned char priv[32];
+    if (rpc_wops_derive_priv_for_spk(w, sc, (unsigned long)sclen, priv)){
+        srww_push_priv(keys, priv);
+        secure_zero(priv, sizeof priv);
+    }
+    size_t p = 0;
+    while (p < sclen){
+        unsigned char op = sc[p++];
+        size_t push = 0;
+        if (op >= 1 && op <= 75) push = op;
+        else if (op == 0x4c && p + 1 <= sclen){ push = sc[p]; p += 1; }
+        else if (op == 0x4d && p + 2 <= sclen){ push = (size_t)sc[p] | ((size_t)sc[p+1] << 8); p += 2; }
+        else if (op == 0x4e && p + 4 <= sclen){
+            push = (size_t)sc[p] | ((size_t)sc[p+1] << 8) | ((size_t)sc[p+2] << 16) | ((size_t)sc[p+3] << 24);
+            p += 4;
+        } else continue;
+        if (push > sclen - p) break;
+        if (push == 33 && (sc[p] == 0x02 || sc[p] == 0x03)){
+            if (rpc_wops_derive_priv_for_pubkey(w, sc + p, priv)){
+                srww_push_priv(keys, priv);
+                secure_zero(priv, sizeof priv);
+            }
+        }
+        p += push;
+    }
 }
 
 static int cmd_signrawtransactionwithwallet(const rj_val* params, const rpc_wallet* w,
@@ -1714,70 +2106,15 @@ static int cmd_signrawtransactionwithwallet(const rj_val* params, const rpc_wall
         *ec = -8; *em = "Invalid parameters, expected a raw transaction hex string"; return 0; }
     if (!w || !w->seed){ *ec = RPC_NO_WALLET_CODE; *em = RPC_NO_WALLET_MSG; return 0; }
 
-    /* [hexstring, [wif...], prevtxs, sighashtype] -- the delegate's shape.
-     * Core's signrawtransactionwithwallet takes (hexstring, prevtxs,
-     * sighashtype), so the caller's arg 1 is prevtxs and arg 2 is the
-     * sighash type; they shift by one here. */
+    /* Build prevtxs first (caller-provided + synthesized from wallet scan),
+     * then derive ONLY the private keys actually referenced by this transaction's
+     * inputs, prevtx scripts, and BIP32 origins (scales to arbitrary dynamic gap
+     * limits with zero 800-WIF heap spray). */
     rj_val* keys = rj_arr();
-    { int mask = rpc_wops_active_types();
-      for (unsigned i = 0; i < SRWW_WINDOW; i++){
-        for (int t = 0; t < 4; t++){
-            if (!(mask & (1 << t))) continue;
-            for (int chain = 0; chain <= 1; chain++){
-                unsigned idx[5]; rpc_wops_type_path(t, i, chain, idx);
-                unsigned char k[32], c[32]; char wif[64];
-                if (bip32_derive_path(k, c, w->seed, 64, idx, 5) != 1) continue;
-                srww_wif(wif, k);
-                rj_arr_push(keys, rj_str(wif));
-            }
-        }
-      } }
-    /* ...and every key addhdkey contributed. A wallet that WATCHES an added
-     * key's outputs (they are in the rescan window) but cannot sign for them
-     * would report coins as spendable and then fail at signing -- worse than
-     * never having had the key. */
-    { extern int rpc_wops_hdkey_privkeys(unsigned char (*out)[32], int cap, unsigned window);
-      static unsigned char hk[8 * SRWW_WINDOW * 2][32];
-      int nh = rpc_wops_hdkey_privkeys(hk, (int)(sizeof hk / sizeof hk[0]), SRWW_WINDOW);
-      for (int i = 0; i < nh; i++){ char wif[64]; srww_wif(wif, hk[i]); rj_arr_push(keys, rj_str(wif)); }
-      memset(hk, 0, sizeof hk); }
-    /* ...and every key a PSBT's taproot bip32 origin names under OUR master
-     * fingerprint (walletprocesspsbt forwards them as prevtx.tapBip32): a
-     * script-path leaf key at an arbitrary path that no rescan window covers. */
-    if (params->nitems >= 2 && params->items[1]->typ == RJ_ARR){
-        extern int rpc_wops_master_fp(const void* seed, char out[9]);
-        extern int bip32_derive_path(unsigned char k[32], unsigned char c[32], const unsigned char* seed, long seedlen, const unsigned* indexes, long n);
-        char myfp[9]; if (!rpc_wops_master_fp(w->seed, myfp)) myfp[0] = 0;
-        const rj_val* pv = params->items[1]; int added = 0;
-        for (unsigned long i = 0; i < pv->nitems && added < 64; i++){
-            const rj_val* e = pv->items[i]; if (e->typ != RJ_OBJ) continue;
-            rj_val* tb = rj_obj_get(e, "tapBip32"); if (!tb || tb->typ != RJ_ARR) continue;
-            for (unsigned long q = 0; q < tb->nitems && added < 64; q++){
-                rj_val* d = tb->items[q]; if (d->typ != RJ_OBJ) continue;
-                rj_val* fp = rj_obj_get(d, "fingerprint"); rj_val* pa = rj_obj_get(d, "path");
-                if (!fp || fp->typ != RJ_STR || !myfp[0] || strcmp(fp->str, myfp) || !pa || pa->typ != RJ_ARR || pa->nitems > 32) continue;
-                unsigned path[32]; int n = 0;
-                for (unsigned long z = 0; z < pa->nitems; z++){ if (pa->items[z]->typ != RJ_NUM) break; path[n++] = (unsigned)strtoul(pa->items[z]->str, 0, 10); }
-                if ((unsigned long)n != pa->nitems) continue;
-                unsigned char k[32], c[32];
-                if (bip32_derive_path(k, c, w->seed, 64, path, n) != 1) continue;
-                char wif[64]; srww_wif(wif, k); rj_arr_push(keys, rj_str(wif)); added++;
-                memset(k, 0, 32); memset(c, 0, 32);
-            }
-        }
-    }
-    rj_val* fwd = rj_arr();
-    rj_arr_push(fwd, rj_str(params->items[0]->str));
-    rj_arr_push(fwd, keys);
-    /* prevtxs: the caller's, PLUS entries synthesized from the wallet's own
-     * rescan records for any input outpoint the wallet owns. Core's wallet
-     * knows its own outputs when signing; without this, signing a
-     * fundrawtransaction result would demand the caller re-supply data the
-     * wallet already has. Caller-provided entries come first, so an explicit
-     * prevtx always wins over a synthesized one. */
+    rj_val* pv = (params->nitems >= 2 && params->items[1]->typ == RJ_ARR)
+                 ? rj_clone(params->items[1]) : rj_arr();
+
     {
-        rj_val* pv = (params->nitems >= 2 && params->items[1]->typ == RJ_ARR)
-                     ? rj_clone(params->items[1]) : rj_arr();
         const char* hx = params->items[0]->str;
         size_t hl2 = strlen(hx);
         if (!(hl2 & 1) && hl2/2 >= 10 && hl2/2 <= 200000){
@@ -1791,6 +2128,12 @@ static int cmd_signrawtransactionwithwallet(const rj_val* params, const rpc_wall
                     const unsigned char* op = txb + q;
                     unsigned int vo = (unsigned int)op[32] | ((unsigned int)op[33]<<8) |
                                       ((unsigned int)op[34]<<16) | ((unsigned int)op[35]<<24);
+                    /* Derive exact key for any wallet-owned outpoint directly from scan metadata. */
+                    unsigned char priv[32];
+                    if (rpc_wops_derive_priv_for_outpoint(w, op, vo, priv)){
+                        srww_push_priv(keys, priv);
+                        secure_zero(priv, sizeof priv);
+                    }
                     unsigned long long val; unsigned char cspk[34], crd[22]; unsigned long cspkl = 0, crdl = 0;
                     if (rpc_wops_own_coin_spk(w->seed, op, vo, &val, cspk, &cspkl, crd, &crdl)){
                         /* skip if the caller already supplied this outpoint */
@@ -1826,8 +2169,70 @@ static int cmd_signrawtransactionwithwallet(const rj_val* params, const rpc_wall
                 }
             }
         }
-        rj_arr_push(fwd, pv);
     }
+
+    /* Resolve private keys on demand for every prevtx scriptPubKey, redeemScript,
+     * witnessScript, and matching BIP32/Taproot key origin. */
+    {
+        extern int rpc_wops_master_fp(const void* seed, char out[9]);
+        extern int bip32_derive_path(unsigned char k[32], unsigned char c[32], const unsigned char* seed, long seedlen, const unsigned* indexes, long n);
+        char myfp[9]; if (!rpc_wops_master_fp(w->seed, myfp)) myfp[0] = 0;
+        int added_orig = 0;
+        for (unsigned long i = 0; i < pv->nitems; i++){
+            const rj_val* e = pv->items[i]; if (!e || e->typ != RJ_OBJ) continue;
+            rj_val* spk = rj_obj_get(e, "scriptPubKey");
+            if (spk && spk->typ == RJ_STR && spk->str){
+                size_t hl = strlen(spk->str);
+                if (!(hl & 1) && hl > 0 && hl/2 <= 128){
+                    unsigned char sb[128], priv[32];
+                    if (hex_to_bytes(sb, spk->str, hl) &&
+                        rpc_wops_derive_priv_for_spk(w, sb, (unsigned long)(hl/2), priv)){
+                        srww_push_priv(keys, priv);
+                        secure_zero(priv, sizeof priv);
+                    }
+                }
+            }
+            const char* sf[2] = { "redeemScript", "witnessScript" };
+            for (int f = 0; f < 2; f++){
+                rj_val* rs = rj_obj_get(e, sf[f]);
+                if (rs && rs->typ == RJ_STR && rs->str){
+                    size_t hl = strlen(rs->str);
+                    if (!(hl & 1) && hl > 0 && hl/2 <= 4096){
+                        unsigned char* rb = malloc(hl/2);
+                        if (rb){
+                            if (hex_to_bytes(rb, rs->str, hl))
+                                srww_scan_script_keys(keys, w, rb, hl/2);
+                            free(rb);
+                        }
+                    }
+                }
+            }
+            const char* of[2] = { "tapBip32", "bip32Deriv" };
+            for (int f = 0; f < 2; f++){
+                rj_val* tb = rj_obj_get(e, of[f]); if (!tb || tb->typ != RJ_ARR) continue;
+                for (unsigned long q = 0; q < tb->nitems && added_orig < 64; q++){
+                    rj_val* d = tb->items[q]; if (!d || d->typ != RJ_OBJ) continue;
+                    rj_val* fp = rj_obj_get(d, "fingerprint"); rj_val* pa = rj_obj_get(d, "path");
+                    if (!fp || fp->typ != RJ_STR || !myfp[0] || strcmp(fp->str, myfp) || !pa || pa->typ != RJ_ARR || pa->nitems > 32) continue;
+                    unsigned path[32]; int n = 0;
+                    for (unsigned long z = 0; z < pa->nitems; z++){ if (pa->items[z]->typ != RJ_NUM) break; path[n++] = (unsigned)strtoul(pa->items[z]->str, 0, 10); }
+                    if ((unsigned long)n != pa->nitems) continue;
+                    unsigned char k[32], c[32];
+                    if (bip32_derive_path(k, c, w->seed, 64, path, n) == 1){
+                        srww_push_priv(keys, k);
+                        added_orig++;
+                    }
+                    secure_zero(k, sizeof k);
+                    secure_zero(c, sizeof c);
+                }
+            }
+        }
+    }
+
+    rj_val* fwd = rj_arr();
+    rj_arr_push(fwd, rj_str(params->items[0]->str));
+    rj_arr_push(fwd, keys);
+    rj_arr_push(fwd, pv);
     if (params->nitems >= 3 && params->items[2]->typ == RJ_STR)
         rj_arr_push(fwd, rj_str(params->items[2]->str));
 
@@ -1838,31 +2243,10 @@ static int cmd_signrawtransactionwithwallet(const rj_val* params, const rpc_wall
 
 /* ==== simulaterawtransaction =============================================
  * Core: the net balance change these transactions would cause for THIS
- * wallet. Computable here without any funding machinery, because both
- * halves are already known:
- *   - an input is ours if its outpoint is in the wallet's own UTXO list
- *     (rpc_wallet carries txid/vout/value), so its value leaves;
- *   - an output is ours if its scriptPubKey is one of our derived P2WPKH
- *     scripts, so its value arrives.
- * An input whose outpoint we do not hold contributes nothing -- it is not
- * our money either way -- which is the same treatment Core gives a
- * not-ours input. */
+ * wallet. Uses the wallet's sorted public keyset (no private key derivation). */
 
 static int simraw_is_ours_spk(const rpc_wallet* w, const unsigned char* spk, unsigned long spklen){
-    int mask = rpc_wops_active_types();
-    for (int t = 0; t < 4; t++){
-        if (!(mask & (1 << t))) continue;
-        for (unsigned i = 0; i < SRWW_WINDOW; i++){
-            for (int chain = 0; chain <= 1; chain++){
-                unsigned idx[5]; rpc_wops_type_path(t, i, chain, idx);
-                unsigned char k[32], c[32], pub[33], ospk[34], h20[20]; unsigned long ol;
-                if (bip32_derive_path(k, c, w->seed, 64, idx, 5) != 1) continue;
-                scalar_to_pubkey(pub, k);
-                if (rpc_wops_type_spk(t, pub, ospk, &ol, h20) && ol == spklen && !memcmp(ospk, spk, ol)) return 1;
-            }
-        }
-    }
-    return 0;
+    return rpc_wops_spk_is_ours(w, spk, spklen);
 }
 
 static int cmd_simulaterawtransaction(const rj_val* params, const rpc_wallet* w,
@@ -2111,117 +2495,330 @@ static int fin_count(const psbt_kv* kv, int n, unsigned char type){
     return c;
 }
 
-/* The scriptPubKey this input spends: from PSBT_IN_WITNESS_UTXO (value ||
- * script) or, for a legacy input, by indexing PSBT_IN_NON_WITNESS_UTXO's
- * outputs at the outpoint's vout. Returns 0 if neither is present. */
-static int fin_spk(const psbt_kv* kv, int n, unsigned long vout,
-                   const unsigned char** spk, unsigned long* spklen){
-    const psbt_kv* w = fin_find(kv, n, 0x01);
-    if (w && w->vl >= 9){
-        bmc_cur_t cur;
-        bmc_cur_init(&cur, w->v, (size_t)w->vl);
-        uint64_t sl = 0;
-        if (bmc_cur_skip(&cur, 8) && bmc_cur_cs_relaxed(&cur, &sl) && sl <= bmc_cur_rem(&cur)){
-            *spk = cur.p; *spklen = (unsigned long)sl; return 1;
+/* The scriptPubKey this input spends: verified via psbt_resolve_utxo (BIP174
+ * non_witness_utxo txid check + witness_utxo consistency check). */
+static int fin_spk(const psbt_kv* kv, int n, const unsigned char op[36],
+                   const unsigned char** spk, unsigned long* spklen, int* invalid_out){
+    return psbt_resolve_utxo(kv, n, op, NULL, spk, spklen, invalid_out);
+}
+
+static int fin_push_data(unsigned char* dst, unsigned long cap, unsigned long* pos,
+                         const unsigned char* data, unsigned long len){
+    unsigned long o = *pos;
+    if (len == 0){
+        if (o + 1 > cap) return 0;
+        dst[o++] = 0x00;
+    } else if (len <= 75){
+        if (o + 1 + len > cap) return 0;
+        dst[o++] = (unsigned char)len;
+        memcpy(dst + o, data, len); o += len;
+    } else if (len <= 255){
+        if (o + 2 + len > cap) return 0;
+        dst[o++] = 0x4c; dst[o++] = (unsigned char)len;
+        memcpy(dst + o, data, len); o += len;
+    } else if (len <= 65535){
+        if (o + 3 + len > cap) return 0;
+        dst[o++] = 0x4d; dst[o++] = (unsigned char)len; dst[o++] = (unsigned char)(len >> 8);
+        memcpy(dst + o, data, len); o += len;
+    } else return 0;
+    *pos = o;
+    return 1;
+}
+
+static int fin_try_multisig(const psbt_kv* kv, int n,
+                            const unsigned char* ms, unsigned long mslen,
+                            const unsigned char* sigs[16], unsigned long siglens[16],
+                            int* k_out){
+    if (mslen < 37 || ms[mslen - 1] != 0xae) return 0;
+    if (ms[0] < 0x51 || ms[0] > 0x60) return 0;
+    int req = (int)(ms[0] - 0x50);
+    if (ms[mslen - 2] < 0x51 || ms[mslen - 2] > 0x60) return 0;
+    int total = (int)(ms[mslen - 2] - 0x50);
+    if (req < 1 || req > total || total > 16) return 0;
+    const unsigned char* pubs[16]; unsigned long publens[16];
+    int np = 0;
+    unsigned long p = 1;
+    while (p < mslen - 2 && np < total){
+        unsigned long pl = ms[p++];
+        if ((pl != 33 && pl != 65) || p + pl > mslen - 2) return 0;
+        pubs[np] = ms + p; publens[np] = pl; np++;
+        p += pl;
+    }
+    if (np != total || p != mslen - 2) return 0;
+    int got = 0;
+    for (int j = 0; j < np && got < req; j++){
+        for (int i = 0; i < n; i++){
+            if (kv[i].kl == 1 + publens[j] && kv[i].k[0] == 0x02 &&
+                kv[i].vl >= 9 && kv[i].vl <= 73 &&
+                !memcmp(kv[i].k + 1, pubs[j], publens[j])){
+                sigs[got] = kv[i].v; siglens[got] = kv[i].vl; got++;
+                break;
+            }
         }
     }
-    const psbt_kv* nw = fin_find(kv, n, 0x00);
-    if (nw && nw->vl >= 10){
-        bmc_cur_t cur;
-        bmc_cur_init(&cur, nw->v, (size_t)nw->vl);
-        if (!bmc_cur_skip(&cur, 4)) return 0;
-        if (bmc_cur_rem(&cur) >= 2 && cur.p[0] == 0x00 && cur.p[1] == 0x01) bmc_cur_skip(&cur, 2);
-        uint64_t n_in = 0;
-        if (!bmc_cur_cs_relaxed(&cur, &n_in)) return 0;
-        for (uint64_t i = 0; i < n_in; i++){
-            uint64_t sl = 0;
-            if (!bmc_cur_skip(&cur, 36) || !bmc_cur_cs_relaxed(&cur, &sl) ||
-                sl > bmc_cur_rem(&cur) || !bmc_cur_skip(&cur, (size_t)sl) ||
-                !bmc_cur_skip(&cur, 4)) return 0;
+    if (got != req) return 0;
+    *k_out = got;
+    return 1;
+}
+
+static void fin_collect_ms_ctx(const psbt_kv* kv, int n,
+                               unsigned char pubs[32][33], int* npubs_out,
+                               ms_psig_t psigs[32], int* npsigs_out,
+                               ms_preimages_t* pre){
+    int np = 0, ns = 0;
+    memset(pre, 0, sizeof *pre);
+    for (int i = 0; i < n; i++){
+        if (!kv[i].kl) continue;
+        unsigned char t = kv[i].k[0];
+        if (t == 0x02 && kv[i].kl == 34 && kv[i].vl >= 9 && kv[i].vl <= 73 && ns < 32){
+            psigs[ns].x = kv[i].k + 1; psigs[ns].sig = kv[i].v; psigs[ns].sl = (int)kv[i].vl; ns++;
+            if (np < 32){ memcpy(pubs[np], kv[i].k + 1, 33); np++; }
+        } else if (t == 0x06 && kv[i].kl == 34 && np < 32){
+            memcpy(pubs[np], kv[i].k + 1, 33); np++;
+        } else if (t >= 0x0a && t <= 0x0d && pre->n < MS_PRE_MAX){
+            unsigned long hl = kv[i].kl - 1;
+            if ((hl == 20 || hl == 32) && kv[i].vl == 32){
+                memcpy(pre->hash[pre->n], kv[i].k + 1, hl);
+                pre->hlen[pre->n] = (int)hl;
+                memcpy(pre->pre[pre->n], kv[i].v, 32);
+                pre->n++;
+            }
         }
-        uint64_t n_out = 0;
-        if (!bmc_cur_cs_relaxed(&cur, &n_out) || vout >= n_out) return 0;
-        for (uint64_t i = 0; i < n_out; i++){
-            uint64_t sl = 0;
-            if (!bmc_cur_skip(&cur, 8) || !bmc_cur_cs_relaxed(&cur, &sl) ||
-                sl > bmc_cur_rem(&cur)) return 0;
-            if (i == vout){ *spk = cur.p; *spklen = (unsigned long)sl; return 1; }
-            bmc_cur_skip(&cur, (size_t)sl);
+    }
+    *npubs_out = np; *npsigs_out = ns;
+}
+
+static int fin_build_wsh_wit(const psbt_kv* kv, int n,
+                             const unsigned char* ws, unsigned long wsl,
+                             unsigned seq, unsigned long locktime,
+                             unsigned char* wit, unsigned long* witlen, unsigned long witcap){
+    const unsigned char* sigs[16]; unsigned long siglens[16]; int k = 0;
+    if (fin_try_multisig(kv, n, ws, wsl, sigs, siglens, &k)){
+        unsigned long o = 0;
+        if (o + 2 > witcap) return 0;
+        wit[o++] = (unsigned char)(k + 2);
+        wit[o++] = 0x00; /* CHECKMULTISIG dummy */
+        for (int i = 0; i < k; i++){
+            long vl = psbt_vilen_u64(siglens[i]);
+            if (o + (unsigned long)vl + siglens[i] > witcap) return 0;
+            o += (unsigned long)crt_varint(wit + o, (unsigned long long)siglens[i]);
+            memcpy(wit + o, sigs[i], siglens[i]); o += siglens[i];
         }
+        long wvl = psbt_vilen_u64(wsl);
+        if (o + (unsigned long)wvl + wsl > witcap) return 0;
+        o += (unsigned long)crt_varint(wit + o, (unsigned long long)wsl);
+        memcpy(wit + o, ws, wsl); o += wsl;
+        *witlen = o;
+        return 1;
+    }
+    /* General P2WSH Miniscript finalization using only PSBT partial sigs + preimages */
+    unsigned char pubs[32][33]; int npubs = 0, npsigs = 0;
+    ms_psig_t psigs[32]; ms_preimages_t pre;
+    fin_collect_ms_ctx(kv, n, pubs, &npubs, psigs, &npsigs, &pre);
+    unsigned char items[3800]; unsigned long items_len = 0; int nitems = 0;
+    const char* merr = NULL;
+    unsigned char z0[32] = {0};
+    int mrc = ms_sign_witness_v0(ws, (size_t)wsl, z0, 0x01, seq, locktime,
+                                 NULL, NULL, NULL, 0, pubs, npubs, psigs, npsigs, &pre,
+                                 NULL, 0, NULL, items, sizeof items, &items_len, &nitems, &merr);
+    if (mrc == 1){
+        unsigned long o = 0;
+        long cvl = psbt_vilen_u64((unsigned long long)(nitems + 1));
+        long wvl = psbt_vilen_u64(wsl);
+        if (o + (unsigned long)cvl + items_len + (unsigned long)wvl + wsl > witcap) return 0;
+        o += (unsigned long)crt_varint(wit + o, (unsigned long long)(nitems + 1));
+        memcpy(wit + o, items, items_len); o += items_len;
+        o += (unsigned long)crt_varint(wit + o, (unsigned long long)wsl);
+        memcpy(wit + o, ws, wsl); o += wsl;
+        *witlen = o;
+        return 1;
     }
     return 0;
 }
 
 /* Build the final scriptSig/witness for one input. Returns 1 when it could,
  * filling ss/sslen and wit/witlen (witness = serialized stack incl. count).
- * Returns 0 when the form is not one this node can finalize -- the caller
- * then leaves the input untouched. */
+ * Supports P2TR (key path, single-sig and Miniscript script path), P2PKH,
+ * P2WPKH, P2SH-P2WPKH, P2SH/P2WSH/P2SH-P2WSH multisig, bare multisig, and
+ * P2WSH/P2SH-P2WSH Miniscript. */
 static int fin_build(const psbt_kv* kv, int n, const unsigned char* spk, unsigned long spklen,
-                     unsigned char* ss, unsigned long* sslen,
-                     unsigned char* wit, unsigned long* witlen){
+                     unsigned seq, unsigned long locktime,
+                     unsigned char* ss, unsigned long* sslen, unsigned long sscap,
+                     unsigned char* wit, unsigned long* witlen, unsigned long witcap){
     *sslen = 0; *witlen = 0;
-    /* P2TR key path with PSBT_IN_TAP_KEY_SIG (a MuSig2 aggregate lands here): witness = [sig] */
+    /* P2TR key path & script path (single-sig + Miniscript) */
     if (spklen == 34 && spk[0] == 0x51 && spk[1] == 0x20){
         const psbt_kv* ks = fin_find(kv, n, 0x13);
         if (ks && (ks->vl == 64 || ks->vl == 65)){
+            if (2 + ks->vl > witcap) return 0;
             wit[0] = 0x01; wit[1] = (unsigned char)ks->vl; memcpy(wit + 2, ks->v, ks->vl); *witlen = 2 + ks->vl;
             return 1;
         }
-        /* ---- P2TR SCRIPT path (BIP371), 2026-09-06 --------------------------
-         * PSBT_IN_TAP_SCRIPT_SIG  (0x14): key = 0x14 || xonly32 || leafhash32,
-         *                                 value = the 64- or 65-byte signature
-         * PSBT_IN_TAP_LEAF_SCRIPT (0x15): key = 0x15 || control block,
-         *                                 value = script || leaf_version
-         * The witness Core builds is exactly [sig, leaf script, control block]
-         * (verified against a regtest spend Core signed and finalized:
-         *  64-byte sig, 34-byte script, 65-byte control block, and
-         *  testmempoolaccept says allowed).
-         *
-         * We take the leaf whose hash the signature names, so a tree with
-         * several leaves finalizes on the one that was actually signed rather
-         * than on whichever entry happens to come first. Exactly one
-         * script-path signature is required: two would mean a multi-leaf
-         * policy this cannot assemble, and guessing there would produce an
-         * invalid witness rather than an honest refusal. */
-        /* A wallet that holds several leaf keys signs SEVERAL leaves: Core's own
-         * fixture carries two 0x14 signatures and two 0x15 leaves. Only ONE
-         * leaf is spent, so pick deterministically -- the CHEAPEST witness,
-         * i.e. the shortest control block (fewest merkle steps), and among
-         * equals the first in map order, which is PSBT's sorted key order and
-         * therefore the same on any implementation. */
+        /* Try single-sig taproot script leaf first (cheapest control block). */
         const psbt_kv* sg = 0; const psbt_kv* leaf = 0; unsigned long best_ctrl = 0;
         for (int a = 0; a < n; a++){
             if (kv[a].k[0] != 0x14 || kv[a].kl != 1 + 32 + 32) continue;
             if (kv[a].vl != 64 && kv[a].vl != 65) continue;
             const unsigned char* want_leaf = kv[a].k + 1 + 32;
+            /* Check if this leaf has >1 sig (multi-key / miniscript leaf -> handle below) */
+            int sigs_for_leaf = 0;
+            for (int b = 0; b < n; b++)
+                if (kv[b].kl == 65 && kv[b].k[0] == 0x14 && !memcmp(kv[b].k + 33, want_leaf, 32)) sigs_for_leaf++;
+            if (sigs_for_leaf != 1) continue;
             for (int q = 0; q < n; q++){
-                if (kv[q].kl < 1 + 33 || kv[q].k[0] != 0x15) continue;   /* control block is 33 + 32k */
+                if (kv[q].kl < 1 + 33 || kv[q].k[0] != 0x15) continue;
                 if (kv[q].vl < 1) continue;
-                unsigned long sl2 = kv[q].vl - 1;                        /* value = script || leaf_ver */
+                unsigned long sl2 = kv[q].vl - 1;
                 unsigned char lh[32];
                 srw_tapleaf_hash(lh, kv[q].v[sl2], kv[q].v, sl2);
                 if (memcmp(lh, want_leaf, 32) != 0) continue;
                 unsigned long cl2 = kv[q].kl - 1;
-                if (cl2 < 33 || ((cl2 - 33) % 32) != 0) continue;        /* BIP341 control block shape */
+                if (cl2 < 33 || ((cl2 - 33) % 32) != 0) continue;
+                /* Check simple single-key script (<32-byte xonly> OP_CHECKSIG) or non-multisig leaf */
                 if (!leaf || cl2 < best_ctrl){ sg = &kv[a]; leaf = &kv[q]; best_ctrl = cl2; }
                 break;
             }
         }
-        if (!sg || !leaf) return 0;                /* no signature with a matching leaf */
-        unsigned long clen = leaf->kl - 1;         /* the control block is the KEY tail */
-        unsigned long slen = leaf->vl - 1;         /* the script is the VALUE head */
-        if (clen < 33 || ((clen - 33) % 32) != 0) return 0;   /* BIP341 control block shape */
-        unsigned long o = 0;
-        wit[o++] = 0x03;                                    /* three witness items */
-        o += crt_varint(wit + o, (unsigned long long)sg->vl);   memcpy(wit + o, sg->v, sg->vl);       o += sg->vl;
-        o += crt_varint(wit + o, (unsigned long long)slen);     memcpy(wit + o, leaf->v, slen);       o += slen;
-        o += crt_varint(wit + o, (unsigned long long)clen);     memcpy(wit + o, leaf->k + 1, clen);   o += clen;
-        *witlen = o;
-        return 1;
+        if (sg && leaf){
+            unsigned long clen = leaf->kl - 1, slen = leaf->vl - 1;
+            /* Only use 1-sig shortcut if leaf is simple single-sig (34B: 0x20 <32> 0xac);
+             * otherwise fall through to Tapscript Miniscript satisfier so multi-branch/preimage leaves work! */
+            if (slen == 34 && leaf->v[0] == 0x20 && leaf->v[33] == 0xac){
+                unsigned long o = 0;
+                if (1 + 1 + sg->vl + 9 + slen + 9 + clen > witcap) return 0;
+                wit[o++] = 0x03;
+                o += (unsigned long)crt_varint(wit + o, (unsigned long long)sg->vl); memcpy(wit + o, sg->v, sg->vl); o += sg->vl;
+                o += (unsigned long)crt_varint(wit + o, (unsigned long long)slen);   memcpy(wit + o, leaf->v, slen); o += slen;
+                o += (unsigned long)crt_varint(wit + o, (unsigned long long)clen);   memcpy(wit + o, leaf->k + 1, clen); o += clen;
+                *witlen = o;
+                return 1;
+            }
+        }
+        /* Tapscript Miniscript / multi-key leaf finalization */
+        unsigned char best_wit[4200]; unsigned long best_wlen = 0;
+        ms_preimages_t pre; unsigned char dummy_pubs[32][33]; ms_psig_t dummy_ps[32]; int dp = 0, ds = 0;
+        fin_collect_ms_ctx(kv, n, dummy_pubs, &dp, dummy_ps, &ds, &pre);
+        for (int q = 0; q < n; q++){
+            if (kv[q].kl < 34 || kv[q].k[0] != 0x15 || kv[q].vl < 2) continue;
+            unsigned long clen = kv[q].kl - 1, slen = kv[q].vl - 1;
+            if (((clen - 33) % 32) != 0) continue;
+            unsigned char lh[32];
+            srw_tapleaf_hash(lh, kv[q].v[slen], kv[q].v, slen);
+            ms_psig_t tps[32]; int ntps = 0;
+            for (int a = 0; a < n && ntps < 32; a++){
+                if (kv[a].kl == 65 && kv[a].k[0] == 0x14 &&
+                    (kv[a].vl == 64 || kv[a].vl == 65) &&
+                    !memcmp(kv[a].k + 33, lh, 32)){
+                    tps[ntps].x = kv[a].k + 1; tps[ntps].sig = kv[a].v; tps[ntps].sl = (int)kv[a].vl; ntps++;
+                }
+            }
+            unsigned char items[3800]; unsigned long items_len = 0; int nitems = 0;
+            const char* merr = NULL; unsigned char z0[32] = {0};
+            if (ms_sign_witness_tapleaf(kv[q].v, (size_t)slen, z0, 0, seq, locktime,
+                                        NULL, NULL, 0, NULL, 0, tps, ntps, &pre,
+                                        NULL, 0, NULL, items, sizeof items, &items_len, &nitems, &merr) == 1){
+                unsigned long o = 0;
+                long cvl = psbt_vilen_u64((unsigned long long)(nitems + 2));
+                long svl = psbt_vilen_u64(slen), kvl = psbt_vilen_u64(clen);
+                if (o + (unsigned long)cvl + items_len + (unsigned long)svl + slen + (unsigned long)kvl + clen <= sizeof best_wit){
+                    o += (unsigned long)crt_varint(best_wit + o, (unsigned long long)(nitems + 2));
+                    memcpy(best_wit + o, items, items_len); o += items_len;
+                    o += (unsigned long)crt_varint(best_wit + o, (unsigned long long)slen); memcpy(best_wit + o, kv[q].v, slen); o += slen;
+                    o += (unsigned long)crt_varint(best_wit + o, (unsigned long long)clen); memcpy(best_wit + o, kv[q].k + 1, clen); o += clen;
+                    if (!best_wlen || o < best_wlen){
+                        if (o <= witcap){ memcpy(wit, best_wit, o); best_wlen = o; }
+                    }
+                }
+            }
+        }
+        if (best_wlen){ *witlen = best_wlen; return 1; }
+        /* Fallback for non-miniscript single-sig custom tapleaf */
+        if (sg && leaf){
+            unsigned long clen = leaf->kl - 1, slen = leaf->vl - 1, o = 0;
+            if (1 + 1 + sg->vl + 9 + slen + 9 + clen > witcap) return 0;
+            wit[o++] = 0x03;
+            o += (unsigned long)crt_varint(wit + o, (unsigned long long)sg->vl); memcpy(wit + o, sg->v, sg->vl); o += sg->vl;
+            o += (unsigned long)crt_varint(wit + o, (unsigned long long)slen);   memcpy(wit + o, leaf->v, slen); o += slen;
+            o += (unsigned long)crt_varint(wit + o, (unsigned long long)clen);   memcpy(wit + o, leaf->k + 1, clen); o += clen;
+            *witlen = o;
+            return 1;
+        }
+        return 0;
     }
-    if (fin_count(kv, n, 0x02) != 1) return 0;        /* exactly one partial sig */
+
+    /* P2WSH: OP_0 <32-byte sha256(witnessScript)> (multisig or Miniscript) */
+    if (spklen == 34 && spk[0] == 0x00 && spk[1] == 0x20){
+        const psbt_kv* ws = fin_find(kv, n, 0x05);
+        if (!ws || ws->vl == 0 || ws->vl > 3600) return 0;
+        unsigned char sh[32]; sha256_full(sh, ws->v, ws->vl);
+        if (memcmp(sh, spk + 2, 32) != 0) return 0;
+        return fin_build_wsh_wit(kv, n, ws->v, ws->vl, seq, locktime, wit, witlen, witcap);
+    }
+
+    /* P2SH: OP_HASH160 <20> OP_EQUAL (P2SH-P2WPKH, P2SH-P2WSH, P2SH-multisig) */
+    if (spklen == 23 && spk[0] == 0xa9 && spk[1] == 0x14 && spk[22] == 0x87){
+        const psbt_kv* rs = fin_find(kv, n, 0x04);
+        if (!rs || rs->vl == 0 || rs->vl > 520) return 0;
+        unsigned char rh[20]; hash160(rh, rs->v, (long long)rs->vl);
+        if (memcmp(rh, spk + 2, 20) != 0) return 0;
+        /* P2SH-P2WPKH */
+        if (rs->vl == 22 && rs->v[0] == 0x00 && rs->v[1] == 0x14){
+            if (fin_count(kv, n, 0x02) != 1) return 0;
+            const psbt_kv* ps = fin_find(kv, n, 0x02);
+            if (!ps || ps->kl != 34 || ps->vl < 9 || ps->vl > 73) return 0;
+            const unsigned char* pub = ps->k + 1;
+            unsigned char h[20]; hash160(h, pub, 33);
+            if (memcmp(h, rs->v + 2, 20) != 0) return 0;
+            if (23 > sscap || 3 + ps->vl + 33 > witcap) return 0;
+            ss[0] = 22; memcpy(ss + 1, rs->v, 22); *sslen = 23;
+            unsigned long o = 0;
+            wit[o++] = 0x02;
+            wit[o++] = (unsigned char)ps->vl; memcpy(wit + o, ps->v, ps->vl); o += ps->vl;
+            wit[o++] = 33; memcpy(wit + o, pub, 33); o += 33;
+            *witlen = o;
+            return 1;
+        }
+        /* P2SH-P2WSH (multisig or Miniscript) */
+        if (rs->vl == 34 && rs->v[0] == 0x00 && rs->v[1] == 0x20){
+            const psbt_kv* ws = fin_find(kv, n, 0x05);
+            if (!ws || ws->vl == 0 || ws->vl > 3600) return 0;
+            unsigned char sh[32]; sha256_full(sh, ws->v, ws->vl);
+            if (memcmp(sh, rs->v + 2, 32) != 0) return 0;
+            if (35 > sscap) return 0;
+            if (!fin_build_wsh_wit(kv, n, ws->v, ws->vl, seq, locktime, wit, witlen, witcap)) return 0;
+            ss[0] = 34; memcpy(ss + 1, rs->v, 34); *sslen = 35;
+            return 1;
+        }
+        /* P2SH bare k-of-n multisig */
+        const unsigned char* sigs[16]; unsigned long siglens[16]; int k = 0;
+        if (fin_try_multisig(kv, n, rs->v, rs->vl, sigs, siglens, &k)){
+            unsigned long o = 0;
+            if (o + 1 > sscap) return 0;
+            ss[o++] = 0x00; /* OP_0 CHECKMULTISIG dummy */
+            for (int i = 0; i < k; i++)
+                if (!fin_push_data(ss, sscap, &o, sigs[i], siglens[i])) return 0;
+            if (!fin_push_data(ss, sscap, &o, rs->v, rs->vl)) return 0;
+            *sslen = o;
+            return 1;
+        }
+        return 0;
+    }
+
+    /* Bare k-of-n multisig */
+    { const unsigned char* sigs[16]; unsigned long siglens[16]; int k = 0;
+      if (fin_try_multisig(kv, n, spk, spklen, sigs, siglens, &k)){
+          unsigned long o = 0;
+          if (o + 1 > sscap) return 0;
+          ss[o++] = 0x00;
+          for (int i = 0; i < k; i++)
+              if (!fin_push_data(ss, sscap, &o, sigs[i], siglens[i])) return 0;
+          *sslen = o;
+          return 1;
+      } }
+
+    if (fin_count(kv, n, 0x02) != 1) return 0;        /* single-sig P2PKH / P2WPKH */
     const psbt_kv* ps = fin_find(kv, n, 0x02);
-    if (!ps || ps->kl != 34 || ps->vl < 9 || ps->vl > 73) return 0;  /* 0x02||pub33 */
+    if (!ps || ps->kl != 34 || ps->vl < 9 || ps->vl > 73) return 0;
     const unsigned char* pub = ps->k + 1;
     const unsigned char* sig = ps->v; unsigned long siglen = ps->vl;
 
@@ -2230,6 +2827,7 @@ static int fin_build(const psbt_kv* kv, int n, const unsigned char* spk, unsigne
         spk[23] == 0x88 && spk[24] == 0xac){
         unsigned char h[20]; hash160(h, pub, 33);
         if (memcmp(h, spk + 3, 20)) return 0;
+        if (1 + siglen + 1 + 33 > sscap) return 0;
         unsigned long o = 0;
         ss[o++] = (unsigned char)siglen; memcpy(ss + o, sig, siglen); o += siglen;
         ss[o++] = 33; memcpy(ss + o, pub, 33); o += 33;
@@ -2240,23 +2838,7 @@ static int fin_build(const psbt_kv* kv, int n, const unsigned char* spk, unsigne
     if (spklen == 22 && spk[0] == 0x00 && spk[1] == 0x14){
         unsigned char h[20]; hash160(h, pub, 33);
         if (memcmp(h, spk + 2, 20)) return 0;
-        unsigned long o = 0;
-        wit[o++] = 0x02;
-        wit[o++] = (unsigned char)siglen; memcpy(wit + o, sig, siglen); o += siglen;
-        wit[o++] = 33; memcpy(wit + o, pub, 33); o += 33;
-        *witlen = o;
-        return 1;
-    }
-    /* P2SH-P2WPKH: OP_HASH160 <20> OP_EQUAL, with the redeemScript being the
-     * v0 program. scriptSig is the single push of the redeemScript. */
-    if (spklen == 23 && spk[0] == 0xa9 && spk[1] == 0x14 && spk[22] == 0x87){
-        const psbt_kv* rs = fin_find(kv, n, 0x04);
-        if (!rs || rs->vl != 22 || rs->v[0] != 0x00 || rs->v[1] != 0x14) return 0;
-        unsigned char rh[20]; hash160(rh, rs->v, 22);
-        if (memcmp(rh, spk + 2, 20)) return 0;
-        unsigned char h[20]; hash160(h, pub, 33);
-        if (memcmp(h, rs->v + 2, 20)) return 0;
-        ss[0] = 22; memcpy(ss + 1, rs->v, 22); *sslen = 23;
+        if (1 + 1 + siglen + 1 + 33 > witcap) return 0;
         unsigned long o = 0;
         wit[o++] = 0x02;
         wit[o++] = (unsigned char)siglen; memcpy(wit + o, sig, siglen); o += siglen;
@@ -2286,9 +2868,11 @@ static int cmd_finalizepsbt(const rj_val* params, long* ec, const char** em, rj_
     int n_in, sw; unsigned long ost, oen;
     if (!crt_walk(utx, utxl, uin, FIN_MAXIO, &n_in, &ost, &oen, &sw)){
         *ec = -22; *em = "TX decode failed"; return 0; }
+    unsigned long tx_locktime = (unsigned long)utx[utxl-4] | ((unsigned long)utx[utxl-3]<<8) |
+                                ((unsigned long)utx[utxl-2]<<16) | ((unsigned long)utx[utxl-1]<<24);
 
     static psbt_kv ikv[FIN_MAXIO][FIN_MAXKV]; static int in_n[FIN_MAXIO];
-    static unsigned char fss[FIN_MAXIO][256]; static unsigned long fsslen[FIN_MAXIO];
+    static unsigned char fss[FIN_MAXIO][1650]; static unsigned long fsslen[FIN_MAXIO];
     static unsigned char fwit[FIN_MAXIO][4200]; static unsigned long fwitlen[FIN_MAXIO];   /* items + a witnessScript of up to 3600 bytes */
     for (int i = 0; i < n_in; i++) in_n[i] = psbt_parse_map(buf, blen, &p, ikv[i], FIN_MAXKV);
     unsigned long n_out;
@@ -2304,15 +2888,17 @@ static int cmd_finalizepsbt(const rj_val* params, long* ec, const char** em, rj_
         const psbt_kv* f7 = fin_find(ikv[i], in_n[i], 0x07);
         const psbt_kv* f8 = fin_find(ikv[i], in_n[i], 0x08);
         if (f7 || f8){
-            if (f7){ memcpy(fss[i], f7->v, f7->vl > 256 ? 256 : f7->vl); fsslen[i] = f7->vl > 256 ? 256 : f7->vl; }
-            if (f8){ memcpy(fwit[i], f8->v, f8->vl > 4200 ? 4200 : f8->vl); fwitlen[i] = f8->vl > 4200 ? 4200 : f8->vl; }
+            if (f7){ unsigned long cp = f7->vl > sizeof fss[i] ? sizeof fss[i] : f7->vl; memcpy(fss[i], f7->v, cp); fsslen[i] = cp; }
+            if (f8){ unsigned long cp = f8->vl > sizeof fwit[i] ? sizeof fwit[i] : f8->vl; memcpy(fwit[i], f8->v, cp); fwitlen[i] = cp; }
             continue;
         }
-        const unsigned char* spk; unsigned long spklen;
-        unsigned long vout = (unsigned long)uin[i].op[32] | ((unsigned long)uin[i].op[33]<<8) |
-                             ((unsigned long)uin[i].op[34]<<16) | ((unsigned long)uin[i].op[35]<<24);
-        if (!fin_spk(ikv[i], in_n[i], vout, &spk, &spklen)){ complete = 0; continue; }
-        if (!fin_build(ikv[i], in_n[i], spk, spklen, fss[i], &fsslen[i], fwit[i], &fwitlen[i])){
+        const unsigned char* spk; unsigned long spklen; int inv = 0;
+        if (!fin_spk(ikv[i], in_n[i], uin[i].op, &spk, &spklen, &inv)){
+            if (inv){ *ec = -22; *em = "Invalid non_witness_utxo or witness_utxo mismatch"; return 0; }
+            complete = 0; continue;
+        }
+        if (!fin_build(ikv[i], in_n[i], spk, spklen, uin[i].seq, tx_locktime,
+                       fss[i], &fsslen[i], sizeof fss[i], fwit[i], &fwitlen[i], sizeof fwit[i])){
             fsslen[i] = 0; fwitlen[i] = 0; complete = 0; continue;
         }
     }
@@ -2326,6 +2912,7 @@ static int cmd_finalizepsbt(const rj_val* params, long* ec, const char** em, rj_
         if (any_wit){ out[o++] = 0x00; out[o++] = 0x01; }
         o += crt_varint(out + o, (unsigned long long)n_in);
         for (int i = 0; i < n_in; i++){
+            if (o + 36 + 9 + (long)fsslen[i] + 4 > (long)sizeof out){ *ec = -22; *em = "transaction too large"; return 0; }
             memcpy(out + o, uin[i].op, 36); o += 36;
             o += crt_varint(out + o, (unsigned long long)fsslen[i]);
             memcpy(out + o, fss[i], fsslen[i]); o += (long)fsslen[i];
@@ -2333,12 +2920,15 @@ static int cmd_finalizepsbt(const rj_val* params, long* ec, const char** em, rj_
             out[o++]=(unsigned char)sq; out[o++]=(unsigned char)(sq>>8);
             out[o++]=(unsigned char)(sq>>16); out[o++]=(unsigned char)(sq>>24);
         }
+        if (o + (long)(oen - ost) + 4 > (long)sizeof out){ *ec = -22; *em = "transaction too large"; return 0; }
         memcpy(out + o, utx + ost, oen - ost); o += (long)(oen - ost);
         if (any_wit)
             for (int i = 0; i < n_in; i++){
+                if (o + (long)fwitlen[i] + 1 > (long)sizeof out){ *ec = -22; *em = "transaction too large"; return 0; }
                 if (fwitlen[i]){ memcpy(out + o, fwit[i], fwitlen[i]); o += (long)fwitlen[i]; }
                 else out[o++] = 0x00;
             }
+        if (o + 4 > (long)sizeof out){ *ec = -22; *em = "transaction too large"; return 0; }
         memcpy(out + o, utx + utxl - 4, 4); o += 4;
         char* hx = malloc((size_t)o*2+1); if (!hx){ *ec=-7; *em="oom"; return 0; }
         bin_to_hex(hx, out, (size_t)o);
@@ -2351,17 +2941,17 @@ static int cmd_finalizepsbt(const rj_val* params, long* ec, const char** em, rj_
     }
 
     /* not extracting: re-serialize the PSBT with the final fields set and
-     * the now-forbidden ones dropped (BIP174: a finalized input keeps only
-     * the UTXO, the final scriptSig/witness, and proprietary/unknown keys) */
+     * the now-forbidden ones dropped (BIP174/BIP371). */
     static unsigned char out[220000]; long o = 0;
     out[o++]=0x70; out[o++]=0x73; out[o++]=0x62; out[o++]=0x74; out[o++]=0xff;
-    o += psbt_ser_map(out + o, gkv, gn);
+    { long m = psbt_ser_map_b(out + o, (long)sizeof out - o, gkv, gn);
+      if (m < 0){ *ec=-22; *em="PSBT too large"; return 0; } o += m; }
     for (int i = 0; i < n_in; i++){
         psbt_kv keep[FIN_MAXKV]; int kn = 0;
         int finalized = fsslen[i] || fwitlen[i];
         for (int k = 0; k < in_n[i] && kn < FIN_MAXKV; k++){
             unsigned char t = ikv[i][k].kl ? ikv[i][k].k[0] : 0xff;
-            if (finalized && (t==0x02||t==0x03||t==0x04||t==0x05||t==0x06||t==0x07||t==0x08))
+            if (finalized && (t==0x02||t==0x03||t==0x04||t==0x05||t==0x06||t==0x07||t==0x08||(t>=0x13&&t<=0x1c)))
                 continue;
             keep[kn++] = ikv[i][k];
         }
@@ -2370,10 +2960,15 @@ static int cmd_finalizepsbt(const rj_val* params, long* ec, const char** em, rj_
         if (finalized && fsslen[i]){ extra[en].k=&k7; extra[en].kl=1; extra[en].v=fss[i]; extra[en].vl=fsslen[i]; en++; }
         if (finalized && fwitlen[i]){ extra[en].k=&k8; extra[en].kl=1; extra[en].v=fwit[i]; extra[en].vl=fwitlen[i]; en++; }
         for (int k = 0; k < en && kn < FIN_MAXKV; k++) keep[kn++] = extra[k];
-        o += psbt_ser_map(out + o, keep, kn);
+        long m = psbt_ser_map_b(out + o, (long)sizeof out - o, keep, kn);
+        if (m < 0){ *ec=-22; *em="PSBT too large"; return 0; }
+        o += m;
     }
-    for (unsigned long i = 0; i < n_out && i < FIN_MAXIO; i++)
-        o += psbt_ser_map(out + o, okv[i], out_n[i]);
+    for (unsigned long i = 0; i < n_out && i < FIN_MAXIO; i++){
+        long m = psbt_ser_map_b(out + o, (long)sizeof out - o, okv[i], out_n[i]);
+        if (m < 0){ *ec=-22; *em="PSBT too large"; return 0; }
+        o += m;
+    }
     char* b = psbt_b64_out(out, o, &vm); if (!b){ *ec=-7; *em="oom"; return 0; }
     rj_val* r = rj_obj();
     rj_obj_set(r, "psbt", rj_str(b));
@@ -2449,7 +3044,8 @@ static int cmd_utxoupdatepsbt(const rj_val* params, long* ec, const char** em, r
 
     static unsigned char out[220000]; long o = 0;
     out[o++]=0x70; out[o++]=0x73; out[o++]=0x62; out[o++]=0x74; out[o++]=0xff;
-    o += psbt_ser_map(out + o, gkv, gn);
+    { long m = psbt_ser_map_b(out + o, (long)sizeof out - o, gkv, gn);
+      if (m < 0){ *ec=-22; *em="PSBT too large"; return 0; } o += m; }
     static unsigned char K1 = 0x01;
     for (int i = 0; i < n_in; i++){
         psbt_kv keep[FIN_MAXKV]; int kn = 0;
@@ -2457,10 +3053,15 @@ static int cmd_utxoupdatepsbt(const rj_val* params, long* ec, const char** em, r
         if (wulen[i] && kn < FIN_MAXKV){
             keep[kn].k = &K1; keep[kn].kl = 1; keep[kn].v = wu[i]; keep[kn].vl = wulen[i]; kn++;
         }
-        o += psbt_ser_map(out + o, keep, kn);
+        long m = psbt_ser_map_b(out + o, (long)sizeof out - o, keep, kn);
+        if (m < 0){ *ec=-22; *em="PSBT too large"; return 0; }
+        o += m;
     }
-    for (unsigned long i = 0; i < n_out && i < FIN_MAXIO; i++)
-        o += psbt_ser_map(out + o, okv[i], out_n[i]);
+    for (unsigned long i = 0; i < n_out && i < FIN_MAXIO; i++){
+        long m = psbt_ser_map_b(out + o, (long)sizeof out - o, okv[i], out_n[i]);
+        if (m < 0){ *ec=-22; *em="PSBT too large"; return 0; }
+        o += m;
+    }
     if (und){   /* the Updater (psbt_update.c) works on the v0-shaped buffer, before the caller's version is emitted */
         static unsigned char out2[240000];
         long o2 = psbt_update_bytes_from_descs(out, o, (pu_desc_t*)udv, und, out2, sizeof out2);

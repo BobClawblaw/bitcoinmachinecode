@@ -3275,14 +3275,16 @@ static void serve_start_rpc(const char* dir, const char* cfgpath){
        * unlock path uses -- one seed slot, one way to write it. */
       rpc_wops_set_seed_installer(wenc_install_seed);
       char wd[4200]; snprintf(wd, sizeof wd, "%s", dir ? dir : ".");   /* the datadir path: PATH_MAX-sized like g_cfg's */
-      if (g_cfg.walletdir[0] ? wenc_boot(g_cfg.walletdir) : (wenc_boot(".") || wenc_boot(wd))){
-          /* An encrypted wallet boots LOCKED, as Core's does. If the operator
-           * has configured a passphrase source (walletpassfile= or
-           * $BMC_WALLET_PASS) unlock it here, so moving from the weak v2 store
-           * to this container does not silently turn the wallet RPCs off --
-           * the key still lives outside the datadir either way. With no
-           * passphrase source the wallet simply stays locked until
-           * walletpassphrase, which is the correct default. */
+      int wb_rc = 0;
+      if (g_cfg.walletdir[0]) {
+          wb_rc = wenc_boot(g_cfg.walletdir);
+      } else {
+          wb_rc = wenc_boot(".");
+          if (wb_rc == 0) wb_rc = wenc_boot(wd);
+      }
+      if (wb_rc < 0){
+          fprintf(stderr, "[rpc] FATAL: corrupted encrypted wallet store detected -- wallet disabled until repaired or restored from backup\n");
+      } else if (wb_rc > 0){
           extern int wenc_unlock(const char*, long, long);
           char boot_pass[256];
           if (wallet_pass_load(boot_pass, (int)sizeof boot_pass, 0)
@@ -3303,21 +3305,21 @@ static void serve_start_rpc(const char* dir, const char* cfgpath){
           struct stat wsb;
           if (stat(cand[wi], &wsb) != 0) continue;
           wpass[0] = 0;
-          /* audit finding 2: the passphrase comes from the environment or a
-           * root-owned file OUTSIDE the datadir -- never from <store>.pass,
-           * which put the key in the same directory (and the same backup) as
-           * the ciphertext it protects. */
           wallet_pass_load(wpass, (int)sizeof wpass, 0);
           wallet_pass_warn_legacy(cand[wi]);
           if (wallet_store_load(cand[wi], mn, (int)sizeof mn, wpass, (int)sizeof wpass) == 0){
-              wallet_mnemonic_seed(g_wallet_seed, mn, wpass[0] ? wpass : NULL,
-                                   wpass[0] ? (long)strlen(wpass) : 0);
-              g_rpc_wallet.seed = g_wallet_seed;
-              /* keep the mnemonic available so encryptwallet can seal it */
-              snprintf(g_wallet_mnemonic, sizeof g_wallet_mnemonic, "%s", mn);
-              snprintf(g_wallet_bip39pass, sizeof g_wallet_bip39pass, "%s", wpass);
+              if (wallet_mnemonic_seed(g_wallet_seed, mn, wpass[0] ? wpass : NULL,
+                                       wpass[0] ? (long)strlen(wpass) : 0) <= 0){
+                  secure_zero(g_wallet_seed, sizeof g_wallet_seed);
+                  fprintf(stderr, "[rpc] ERROR: wallet store %s BIP39 seed derivation failed\n", cand[wi]);
+              } else {
+                  g_rpc_wallet.seed = g_wallet_seed;
+                  /* keep the mnemonic available so encryptwallet can seal it */
+                  snprintf(g_wallet_mnemonic, sizeof g_wallet_mnemonic, "%s", mn);
+                  snprintf(g_wallet_bip39pass, sizeof g_wallet_bip39pass, "%s", wpass);
+                  fprintf(stderr, "[rpc] wallet store %s loaded (wallet RPCs live)\n", cand[wi]);
+              }
               secure_zero(mn, sizeof mn);      /* WAL-3 */
-              fprintf(stderr, "[rpc] wallet store %s loaded (wallet RPCs live)\n", cand[wi]);
           } else {
               fprintf(stderr, "[rpc] wallet store %s present but not loadable "
                               "(encrypted? set BMC_WALLET_PASS or walletpassfile=)\n", cand[wi]);

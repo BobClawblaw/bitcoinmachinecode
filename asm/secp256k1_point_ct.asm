@@ -585,6 +585,13 @@ point_scalar_mul_ct:
     mov r8, [rbp-0x100+88]
     mov [r12+88], r8
 
+    ; Wipe secret scalar copy kbuf [rbp-0x1e0..-0x1c1].
+    xor eax, eax
+    mov [rbp-0x1e0+0],  rax
+    mov [rbp-0x1e0+8],  rax
+    mov [rbp-0x1e0+16], rax
+    mov [rbp-0x1e0+24], rax
+
     add rsp, 0x1e8
     pop r15
     pop r14
@@ -816,6 +823,12 @@ point_scalar_mul_gen_ct:
     mov  rdi, r12
     lea  rsi, [rbp-0xa0]
     call pointh_to_jac
+    ; Wipe secret scalar copy kbuf [rbp-0x120..-0x101].
+    xor  eax, eax
+    mov  [rbp-0x120+0],  rax
+    mov  [rbp-0x120+8],  rax
+    mov  [rbp-0x120+16], rax
+    mov  [rbp-0x120+24], rax
     add  rsp, 0xf8
     pop  r15
     pop  r14
@@ -913,6 +926,12 @@ point_scalar_mul_win_ct:
     mov  rdi, r12
     lea  rsi, [rbp-0xa0]
     call pointh_to_jac
+    ; Wipe secret scalar copy kbuf [rbp-0x120..-0x101].
+    xor  eax, eax
+    mov  [rbp-0x120+0],  rax
+    mov  [rbp-0x120+8],  rax
+    mov  [rbp-0x120+16], rax
+    mov  [rbp-0x120+24], rax
     add  rsp, 0x6f8
     pop  r15
     pop  r14

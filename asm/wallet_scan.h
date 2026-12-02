@@ -18,6 +18,7 @@ typedef struct {
                                * resolves to the other's address -- the wallet
                                * would then build a spend against the wrong
                                * scriptPubKey. */
+    unsigned char desc_idx;   /* watch-only descriptor slot (in-memory only, travels with qsort) */
 } wscan_key;
 
 int wscan_key_cmp(const void* a, const void* b);
@@ -86,6 +87,24 @@ long wscan_run(long from, long to,
                void (*progress)(long h, long to, void* ctx), void* ctx,
                char* err, unsigned long errcap);
 
+/* Extended scan with cooperative abort and partial-range preservation:
+ * - if abort_flag is non-NULL and becomes non-zero, returns -2 without
+ *   modifying out_path;
+ * - if preserve_below_from != 0 and from > 0 and an existing scan at out_path
+ *   covers at least (from - 1), surviving records with height < from are
+ *   preserved and their receives seed the owned-outpoint set before scanning
+ *   [from .. to]. */
+long wscan_run_ex(long from, long to,
+                  const wscan_key* keys, int nkeys,
+                  long (*read_block)(long h, unsigned char* buf, long cap),
+                  unsigned char* blockbuf, long bufcap,
+                  const char* out_path,
+                  unsigned long own_slots,
+                  void (*progress)(long h, long to, void* ctx), void* ctx,
+                  const volatile int* abort_flag,
+                  int preserve_below_from,
+                  char* err, unsigned long errcap);
+
 /* Read records back. Returns the count read (0 for an absent, short or
  * magic-less file -- all of which mean "no scan has completed", which is
  * the honest reading). *tip_out gets the highest height the file covers,
@@ -97,6 +116,12 @@ long wscan_read(const char* path, wscan_rec* out, long cap, long* tip_out);
  * file carries it (format 5+), 0 for legacy v2/v3/v4 files. */
 long wscan_read_ex(const char* path, wscan_rec* out, long cap, long* tip_out,
                    unsigned char tip_hash_out[32], int* have_hash_out);
+
+/* Dynamic-allocation reader: reads ALL records from path without a fixed
+ * caller cap. Caller must free(*out_ptr) when non-NULL. Returns count >= 0,
+ * or -1 on allocation/read failure. */
+long wscan_read_alloc(const char* path, wscan_rec** out_ptr, long* tip_out,
+                      unsigned char tip_hash_out[32], int* have_hash_out);
 
 /* Rewrite the whole record file from an array, with the same header-last
  * durability discipline wscan_run uses. Behind importprunedfunds and

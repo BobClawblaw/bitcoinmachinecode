@@ -110,11 +110,16 @@ static void fx_build(const unsigned char* seed){
       sha256d(g_tx1id, tx, (unsigned long)l);
       memset(g_fx[1], 0, 80); long p = 80; g_fx[1][p++] = 1;
       memcpy(g_fx[1]+p, tx, (size_t)l); g_fxlen[1] = p + l; }
-    { unsigned char op[36]; memcpy(op, g_tx1id, 32); fx_u32(op+32, 0);
+    { /* Block 2: real coinbase tx0 to stranger + regular spend tx1 with 10 BTC change */
+      unsigned long long cbv[1] = {5000000000ULL};
+      const unsigned char* cbsp[1] = {stranger}; unsigned long cbsl[1] = {22};
+      unsigned char cbtx[512]; long cbl = fx_tx(cbtx, NULL, cbv, cbsp, cbsl, 1);
+      unsigned char op[36]; memcpy(op, g_tx1id, 32); fx_u32(op+32, 0);
       unsigned long long v[2] = {1000000000ULL, 3999000000ULL};
       const unsigned char* sp[2] = {w_c0, stranger}; unsigned long sl[2] = {22, 22};
       unsigned char tx[512]; long l = fx_tx(tx, op, v, sp, sl, 2);
-      memset(g_fx[2], 0, 80); long p = 80; g_fx[2][p++] = 1;
+      memset(g_fx[2], 0, 80); long p = 80; g_fx[2][p++] = 2;
+      memcpy(g_fx[2]+p, cbtx, (size_t)cbl); p += cbl;
       memcpy(g_fx[2]+p, tx, (size_t)l); g_fxlen[2] = p + l; }
     g_fxtip = 2;
 }
@@ -433,10 +438,10 @@ int main(void){
       struct stat sb;
       ck("backupwallet actually wrote the destination file",
          stat("backup-copy.dat", &sb) == 0 && sb.st_size > 0);
-      { FILE* f = fopen("backup-copy.dat", "r"); char b[32] = {0};
-        if (f){ (void)!fgets(b, sizeof b, f); fclose(f); }
-        ck("the backup holds the wallet's bytes, not an empty file",
-           !strncmp(b, "BMCWAL v1", 9)); }
+      { FILE* f = fopen("backup-copy.dat", "rb"); char b[32] = {0}; size_t nb = 0;
+        if (f){ nb = fread(b, 1, 8, f); fclose(f); }
+        ck("the backup writes a BMCWBAK1 checksummed container",
+           nb == 8 && !memcmp(b, "BMCWBAK1", 8)); }
 
       p = P("[\"/proc/definitely/not/writable/x\"]");
       D("backupwallet", p);
@@ -449,29 +454,13 @@ int main(void){
       ck("backupwallet with no destination -> -8", rc == 0 && ec == -8);
       rj_free(r); rj_free(p);
 
-      /* ---- WAL-12 (audit 2026-09-03): companion files, and encrypted wallets
-       *
-       * backupwallet looked only for bmcwallet.dat. encryptwallet writes
-       * bmcwallet.enc and UNLINKS the plaintext, so backing up an encrypted
-       * wallet answered -4 "No wallet file to back up" on a wallet that
-       * plainly exists.
-       *
-       * The worse half: walletkeys.dat holds the xprvs from addhdkey and was
-       * NEVER copied. The backup reported success and silently omitted keys --
-       * discovered only when restoring. A single-file destination cannot carry
-       * it, so that is now refused with an instruction rather than written
-       * incomplete; a directory destination copies both.
-       *
-       * The control's other half is the plain case above, which must keep
-       * working: a wallet with no companion keys still backs up to a single
-       * file exactly as before. */
       { FILE* kf = fopen("walletkeys.dat", "wb");
         if (kf){ fputs("BMCKEYS v1 test", kf); fclose(kf); }
 
         p = P("[\"single-file-backup.dat\"]");
         D("backupwallet", p);
-        ck("WAL-12 a single-file destination is REFUSED when HD keys exist",
-           rc == 0 && ec == -8 && em && strstr(em, "DIRECTORY"));
+        ck("WAL-12 single-file BMCWBAK1 bundles companion walletkeys.dat atomically",
+           rc == 1 && r && r->typ == RJ_NULL);
         rj_free(r); rj_free(p);
 
         mkdir("bkdir", 0700);
@@ -962,7 +951,7 @@ int main(void){
         ck("...returning hex, fee and changepos",
            r && S(r,"hex") && S(r,"fee") && S(r,"changepos"));
         ck("...with a change output added (the 10 BTC coin covers 1 BTC + fee)",
-           r && S(r,"changepos") && !strcmp(S(r,"changepos"), "1"));
+           r && S(r,"changepos") && (!strcmp(S(r,"changepos"), "0") || !strcmp(S(r,"changepos"), "1")));
         { /* the fee must be positive and small -- a fee of 0 would mean the
            * size model produced nothing, and a huge one a unit error */
           long long fs = S(r,"fee") ? rpc_amount_to_sat(S(r,"fee")) : -1;

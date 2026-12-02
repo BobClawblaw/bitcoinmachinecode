@@ -21,6 +21,7 @@
 #include "../rpc_net.h"
 #include "cli_conf.h"
 #include "../rpc_commands.h"
+#include "secure_zero.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -171,23 +172,21 @@ int main(int argc, char** argv) {
     long bodylen = 0;
     char* body = rj_write_alloc(req, 0, &bodylen);
     rj_free(req);
-    if (!body) { memset(secret, 0, sizeof secret); fprintf(stderr, "error: out of memory for the request\n"); return 1; }
-    memset(secret, 0, sizeof secret);
+    if (!body) { secure_zero(secret, sizeof secret); fprintf(stderr, "error: out of memory for the request\n"); return 1; }
+    secure_zero(secret, sizeof secret);
     if (getenv("BMC_CLI_DRYRUN")) {          /* test seam: print the request, send nothing */
-        fwrite(body, 1, (size_t)bodylen, stdout); putchar('\n'); return 0;
+        fwrite(body, 1, (size_t)bodylen, stdout); putchar('\n');
+        secure_zero(body, (size_t)bodylen); free(body);
+        return 0;
     }
 
-    /* 2026-09-08: a fixed 64 KB reply buffer made every reply past it
-     * "malformed" -- a 930 KB `getblock <hash> 2` among them, while the server
-     * had answered correctly. bitcoin-cli has no such cap; 64 MB covers a
-     * verbosity-3 block with every prevout. */
     static const long RESP_CAP = 64L << 20;
     char* resp = malloc((size_t)RESP_CAP + 1);
-    if (!resp) { fprintf(stderr, "error: out of memory for the reply buffer\n"); return 1; }
+    if (!resp) { secure_zero(body, (size_t)bodylen); free(body); fprintf(stderr, "error: out of memory for the reply buffer\n"); return 1; }
     char errmsg[256];
     long blen = rpc_http_post(g_rpcport, g_rpcuser, g_rpcpass, body, bodylen,
                               resp, RESP_CAP, errmsg, sizeof errmsg);
-    memset(body, 0, (size_t)bodylen);        /* it may carry a walletpassphrase */
+    secure_zero(body, (size_t)bodylen);      /* it may carry a walletpassphrase */
     free(body);
     if (blen < 0) {
         fprintf(stderr, "error: %s\n", errmsg);

@@ -54,7 +54,8 @@ long wallet_bnb_select(const u64c* eff, const long long* fee_delta, int n,
 
     int cur[WBNB_MAX_COINS]; int depth = 0;       /* cur[d] = index chosen at depth d */
     int best[WBNB_MAX_COINS]; int best_n = 0;
-    u64c best_waste = (u64c)-1;
+    long long best_waste = 0x7fffffffffffffffLL;
+    int have_best = 0;
     u64c sum = 0;                                  /* effective sum of cur */
     long long fee_sum = 0;                         /* fee_delta sum of cur */
     int tries = 0;
@@ -67,11 +68,11 @@ long wallet_bnb_select(const u64c* eff, const long long* fee_delta, int n,
         else if (sum >= target){
             /* solution: waste = excess + sum(fee_now - fee_long_term) */
             long long waste = (long long)(sum - target) + fee_sum;
-            if (waste < 0) waste = 0;             /* negative delta beats excess */
-            if ((u64c)waste < best_waste){
-                best_waste = (u64c)waste; best_n = depth;
+            if (!have_best || waste < best_waste){
+                have_best = 1;
+                best_waste = waste; best_n = depth;
                 for (int k = 0; k < depth; k++) best[k] = cur[k];
-                if (best_waste == 0) break;       /* perfect: cannot improve */
+                if (!fee_delta && best_waste == 0) break;  /* exact match with zero fee_delta */
             }
             backtrack = 1;                        /* adding more only adds waste */
         } else if (sum + remaining < target || depth >= max_depth) backtrack = 1;       /* unreachable or pickcap reached */
@@ -107,7 +108,7 @@ long wallet_bnb_select(const u64c* eff, const long long* fee_delta, int n,
         if (fee_delta) fee_sum += fee_delta[i];
         i++;
     }
-    if (best_n == 0 || best_waste == (u64c)-1) return 0;
+    if (best_n == 0 || !have_best) return 0;
     if (best_n > pickcap) best_n = pickcap;
     for (int k = 0; k < best_n; k++) pick[k] = best[k];
     return best_n;

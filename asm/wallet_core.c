@@ -16,11 +16,13 @@
 #include <string.h>
 #include <stdint.h>
 #include "daemon/secure_zero.h"   /* CRY-3: the signer wipes its secrets */
+#include "bmc_csprng.h"           /* v0.6.0: unified fail-closed OS CSPRNG */
 
 /* ---------------- verified asm primitives (declared, resolved at link) ------ */
 extern void scalar_to_pubkey(unsigned char pub[33], const unsigned char k[32]);
 extern void hash160(unsigned char out[20], const void* in, long long len);
 extern void base58check_encode(char* out, const unsigned char* payload, long long paylen);
+extern void sha256_full(unsigned char out[32], const void* msg, unsigned long len);
 extern void sha256d(unsigned char out[32], const void* msg, long len);
 extern int  sighash_all(unsigned char out32[32], const unsigned char* tx,
                         unsigned long txlen, unsigned long input_index,
@@ -93,31 +95,57 @@ static void limbs_to_be32(unsigned char be[32], const uint64_t in[4]) {
         be[31 - i] = (unsigned char)((in[limb] >> sh) & 0xff);
     }
 }
-/* little-endian limb compare: returns -1,0,1 for a vs b (unsigned 256-bit) */
-static int limb_cmp(const uint64_t a[4], const uint64_t b[4]) {
-    for (int i = 3; i >= 0; i--) {
-        if (a[i] < b[i]) return -1;
-        if (a[i] > b[i]) return  1;
+typedef unsigned __int128 wc_u128;
+
+/* Constant-time 4-limb subtraction r = a - b; returns borrow (0 or 1). */
+static uint64_t wc_sub4(uint64_t r[4], const uint64_t a[4], const uint64_t b[4]) {
+    uint64_t c = 0;
+    for (int i = 0; i < 4; i++) {
+        wc_u128 t = (wc_u128)a[i] - b[i] - c;
+        r[i] = (uint64_t)t;
+        c = (uint64_t)(t >> 64) & 1u;
     }
-    return 0;
+    return c;
 }
-/* reduce a 32-byte BE value to [1, n) as limbs; never returns 0 for sane input */
-static void be32_to_scalar(uint64_t out[4], const unsigned char be[32]) {
-    be32_to_limbs(out, be);
-    /* if out >= n, out -= n ; guaranteed < 2n since 2^256 < 2n */
-    if (limb_cmp(out, N_LIMBS) >= 0) {
-        uint64_t a[4]; uint64_t c = 0;
-        memcpy(a, out, 32);
-        for (int i = 0; i < 4; i++) {
-            uint64_t s = a[i] - N_LIMBS[i] - c;
-            c = (a[i] < N_LIMBS[i] + c) ? 1 : 0;
-            out[i] = s;
-        }
+static void wc_sel4(uint64_t r[4], uint64_t mask, const uint64_t a[4], const uint64_t b[4]) {
+    for (int i = 0; i < 4; i++) r[i] = (a[i] & mask) | (b[i] & ~mask);
+}
+/* Constant-time r = a mod n (for a < 2n). */
+static void wc_reduce_n_ct(uint64_t r[4], const uint64_t a[4]) {
+    uint64_t s[4];
+    uint64_t borrow = wc_sub4(s, a, N_LIMBS);
+    wc_sel4(r, borrow - 1u, s, a);
+    secure_zero(s, sizeof s);
+}
+/* Constant-time check: returns 1 iff 1 <= a < n. */
+static int wc_scalar_valid_ct(const uint64_t a[4]) {
+    uint64_t tmp[4];
+    uint64_t borrow = wc_sub4(tmp, a, N_LIMBS); /* 1 iff a < n */
+    uint64_t nz = a[0] | a[1] | a[2] | a[3];
+    uint64_t is_nz = (nz | (0u - nz)) >> 63;
+    secure_zero(tmp, sizeof tmp);
+    return (int)(borrow & is_nz);
+}
+/* HMAC-SHA256 for RFC 6979 DRBG (keylen <= 64, msglen <= 160). */
+static void wc_hmac_sha256(unsigned char out[32],
+                           const unsigned char* key, size_t keylen,
+                           const unsigned char* msg, size_t msglen) {
+    unsigned char kpad[64], buf[64 + 160], inner[32];
+    memset(kpad, 0, sizeof kpad);
+    if (keylen > 64) {
+        sha256_full(kpad, key, (unsigned long)keylen);
+    } else if (keylen) {
+        memcpy(kpad, key, keylen);
     }
-    /* guard against zero */
-    int zero = 1;
-    for (int i = 0; i < 4; i++) if (out[i]) { zero = 0; break; }
-    if (zero) out[0] = 1;
+    for (size_t i = 0; i < 64; i++) buf[i] = (unsigned char)(kpad[i] ^ 0x36u);
+    if (msglen) memcpy(buf + 64, msg, msglen);
+    sha256_full(inner, buf, (unsigned long)(64 + msglen));
+    for (size_t i = 0; i < 64; i++) buf[i] = (unsigned char)(kpad[i] ^ 0x5cu);
+    memcpy(buf + 64, inner, 32);
+    sha256_full(out, buf, 96);
+    secure_zero(kpad, sizeof kpad);
+    secure_zero(buf, sizeof buf);
+    secure_zero(inner, sizeof inner);
 }
 
 /* ---------------- public wallet API ---------------------------------------- */
@@ -188,98 +216,119 @@ int wallet_sighash(unsigned char out32[32], const unsigned char* tx, unsigned lo
                        preimg, sizeof preimg);
 }
 
-/* ECDSA sign: deterministic nonce k = sha256d(z_be || priv_be), then
- *   R = k*G ; r = R.x mod n ; s = k^-1 (z + r*d) mod n  (low-S normalized).
- * On success sets *out_r and *out_s as 4 ascending LE limbs and returns 1. */
-int wallet_ecdsa_sign(uint64_t out_r[4], uint64_t out_s[4],
-                      const unsigned char z_be[32], const unsigned char priv_be[32]) {
-    unsigned char seed[64], kbe[32];
-    uint64_t k[4], d[4], z[4], R[12];
-    uint64_t z2[4], zi[4], px[4], r[4], rd[4], zrd[4];
+/* ECDSA sign with RFC 6979 HMAC-SHA256 DRBG (+ optional 32-byte extra entropy
+ * per libsecp256k1). Enforces 1 <= d < n, rejection loop on k/r/s, constant-time
+ * low-S normalization, and mandatory self-verification before returning 1. */
+int wallet_ecdsa_sign_ex(uint64_t out_r[4], uint64_t out_s[4],
+                         const unsigned char z_be[32], const unsigned char priv_be[32],
+                         const unsigned char* extra_entropy32) {
+    unsigned char V[32], K[32], h1[32], seedbuf[32 + 1 + 32 + 32 + 32];
+    uint64_t k[4], d[4], zraw[4], z[4], R[12], Q[12];
+    uint64_t z2[4], z3[4], zi2[4], zi3[4], px[4], qx[4], qy[4];
+    uint64_t r[4], rd[4], zrd[4], sval[4], negs[4];
     int ok = 0;
 
-    /* deterministic nonce: k = sha256d(z || priv) */
-    memcpy(seed, z_be, 32);
-    memcpy(seed + 32, priv_be, 32);
-    sha256d(kbe, seed, 64);
-    be32_to_scalar(k, kbe);
+    if (!out_r || !out_s || !z_be || !priv_be) return 0;
 
     be32_to_limbs(d, priv_be);
-    be32_to_limbs(z, z_be);
-    /* CRY-7 (audit 2026-09-03): REDUCE z mod n before it reaches sc_add.
-     *
-     * sc_add's contract is that both operands are already < n; z comes
-     * straight from a 32-byte message hash, which exceeds n with probability
-     * ~2^-128. Astronomically unlikely, but the consequence is not a wrong
-     * answer that fails loudly -- it is a signature computed from a
-     * mis-reduced scalar, which simply does not verify, on a path with no
-     * way to tell that from an ordinary failure. One conditional subtract
-     * removes the case. */
-    if (limb_cmp(z, N_LIMBS) >= 0) {
-        uint64_t c = 0;
-        for (int i = 0; i < 4; i++) {
-            uint64_t t = z[i] - N_LIMBS[i] - c;
-            c = (z[i] < N_LIMBS[i] + c) ? 1 : 0;
-            z[i] = t;
+    if (!wc_scalar_valid_ct(d)) goto out;
+
+    be32_to_limbs(zraw, z_be);
+    wc_reduce_n_ct(z, zraw);
+    limbs_to_be32(h1, z);
+
+    /* Precompute public key Q = d*G for mandatory verify-after-sign */
+    point_scalar_mul_gen_ct(Q, d);
+    if ((Q[8] | Q[9] | Q[10] | Q[11]) == 0) goto out;
+    fe_sqr(z2, Q + 8);
+    fe_mul(z3, z2, Q + 8);
+    fe_inv(zi2, z2);
+    fe_inv(zi3, z3);
+    fe_mul(qx, Q, zi2);
+    fe_mul(qy, Q + 4, zi3);
+
+    /* RFC 6979 Section 3.2: initialize V = 0x01^32, K = 0x00^32 */
+    memset(V, 0x01, 32);
+    memset(K, 0x00, 32);
+
+    size_t seedlen = extra_entropy32 ? (32 + 1 + 32 + 32 + 32) : (32 + 1 + 32 + 32);
+    memcpy(seedbuf, V, 32);
+    seedbuf[32] = 0x00;
+    memcpy(seedbuf + 33, priv_be, 32);
+    memcpy(seedbuf + 65, h1, 32);
+    if (extra_entropy32) memcpy(seedbuf + 97, extra_entropy32, 32);
+    wc_hmac_sha256(K, K, 32, seedbuf, seedlen);
+    wc_hmac_sha256(V, K, 32, V, 32);
+
+    memcpy(seedbuf, V, 32);
+    seedbuf[32] = 0x01;
+    wc_hmac_sha256(K, K, 32, seedbuf, seedlen);
+    wc_hmac_sha256(V, K, 32, V, 32);
+
+    for (int tries = 0; tries < 1000; tries++) {
+        wc_hmac_sha256(V, K, 32, V, 32);
+        be32_to_limbs(k, V);
+        if (wc_scalar_valid_ct(k)) {
+            /* R = k*G (Jacobian 12 limbs) - constant time in k */
+            point_scalar_mul_gen_ct(R, k);
+            if ((R[8] | R[9] | R[10] | R[11]) != 0) {
+                fe_sqr(z2, R + 8);
+                fe_inv(zi2, z2);
+                fe_mul(px, R, zi2);
+                wc_reduce_n_ct(r, px);
+                if ((r[0] | r[1] | r[2] | r[3]) != 0) {
+                    sc_mul(rd, r, d);
+                    sc_add(zrd, z, rd);
+                    sc_inv(k, k);
+                    sc_mul(sval, zrd, k);
+                    if ((sval[0] | sval[1] | sval[2] | sval[3]) != 0) {
+                        /* Branchless low-S normalization: if sval > N_HALF then n - sval */
+                        uint64_t tmp[4];
+                        uint64_t hi_borrow = wc_sub4(tmp, N_HALF, sval); /* 1 iff sval > N_HALF */
+                        (void)wc_sub4(negs, N_LIMBS, sval);
+                        wc_sel4(sval, (uint64_t)0 - hi_borrow, negs, sval);
+                        secure_zero(tmp, sizeof tmp);
+
+                        /* Verify-after-sign (fail closed) */
+                        if (ecdsa_verify(z, r, sval, qx, qy) == 1) {
+                            memcpy(out_r, r, 32);
+                            memcpy(out_s, sval, 32);
+                            ok = 1;
+                            break;
+                        }
+                        goto out;
+                    }
+                }
+            }
         }
+        /* RFC 6979 step 3.2.h.3: re-key on rejected candidate */
+        memcpy(seedbuf, V, 32);
+        seedbuf[32] = 0x00;
+        wc_hmac_sha256(K, K, 32, seedbuf, 33);
+        wc_hmac_sha256(V, K, 32, V, 32);
     }
-    /* CRY-7: k == 0 makes k^-1 meaningless and R the point at infinity. The
-     * nonce is sha256d output, so this is ~2^-256 -- but an unchecked zero
-     * would produce a garbage signature rather than a refusal, and refusing
-     * is free. */
-    if ((k[0] | k[1] | k[2] | k[3]) == 0) goto out;
 
-    /* R = k*G (Jacobian 12 limbs) -- CONSTANT TIME in k (FINDING 1) */
-    point_scalar_mul_gen_ct(R, k);
-
-    /* affine x = X * (1/Z^2) mod p */
-    fe_sqr(z2, R + 8);          /* Z^2 */
-    fe_inv(zi, z2);             /* 1/Z^2 */
-    fe_mul(px, R, zi);          /* X / Z^2 */
-
-    /* r = px mod n */
-    if (limb_cmp(px, N_LIMBS) >= 0) {
-        uint64_t c = 0;
-        for (int i = 0; i < 4; i++) {
-            uint64_t s = px[i] - N_LIMBS[i] - c;
-            c = (px[i] < N_LIMBS[i] + c) ? 1 : 0;
-            r[i] = s;
-        }
-    } else memcpy(r, px, 32);
-
-    /* rd = r*d mod n ; zrd = z + rd mod n ; s = k^-1 * zrd mod n */
-    sc_mul(rd, r, d);
-    sc_add(zrd, z, rd);
-    sc_inv(k, k);               /* k^-1 */
-    sc_mul(out_s, zrd, k);
-    memcpy(out_r, r, 32);
-
-    /* CRY-7: r == 0 or s == 0 is not a valid ECDSA signature -- Core's
-     * verifier rejects both, so emitting one would produce a transaction that
-     * cannot be spent. Each is ~2^-256; the check is two ORs. */
-    if ((r[0] | r[1] | r[2] | r[3]) == 0) goto out;
-    if ((out_s[0] | out_s[1] | out_s[2] | out_s[3]) == 0) goto out;
-
-    /* low-S normalization: if s > n/2 then s = n - s */
-    if (limb_cmp(out_s, N_HALF) > 0) {
-        uint64_t c = 0;
-        for (int i = 0; i < 4; i++) {
-            uint64_t s = N_LIMBS[i] - out_s[i] - c;
-            c = (out_s[i] > N_LIMBS[i] - c) ? 1 : 0;
-            out_s[i] = s;
-        }
-    }
-    ok = 1;
 out:
-    /* CRY-3 (audit 2026-10-23): seed holds the private key, kbe/k the nonce
-     * (and k its inverse), d the key, rd and zrd r*d and z + r*d -- any one
-     * of the nonce values with the public signature yields d. All were left
-     * in the dead frame. */
-    secure_zero(seed, sizeof seed); secure_zero(kbe, sizeof kbe);
+    if (!ok) {
+        memset(out_r, 0, 32);
+        memset(out_s, 0, 32);
+    }
+    secure_zero(V, sizeof V); secure_zero(K, sizeof K);
+    secure_zero(h1, sizeof h1); secure_zero(seedbuf, sizeof seedbuf);
     secure_zero(k, sizeof k); secure_zero(d, sizeof d);
-    secure_zero(rd, sizeof rd); secure_zero(zrd, sizeof zrd);
-    secure_zero(R, sizeof R);
+    secure_zero(zraw, sizeof zraw); secure_zero(z, sizeof z);
+    secure_zero(R, sizeof R); secure_zero(Q, sizeof Q);
+    secure_zero(z2, sizeof z2); secure_zero(z3, sizeof z3);
+    secure_zero(zi2, sizeof zi2); secure_zero(zi3, sizeof zi3);
+    secure_zero(px, sizeof px); secure_zero(qx, sizeof qx); secure_zero(qy, sizeof qy);
+    secure_zero(r, sizeof r); secure_zero(rd, sizeof rd);
+    secure_zero(zrd, sizeof zrd); secure_zero(sval, sizeof sval); secure_zero(negs, sizeof negs);
     return ok;
+}
+
+int wallet_ecdsa_sign(uint64_t out_r[4], uint64_t out_s[4],
+                      const unsigned char z_be[32], const unsigned char priv_be[32]) {
+    return wallet_ecdsa_sign_ex(out_r, out_s, z_be, priv_be, NULL);
 }
 
 /* --- DER + tx assembly helpers --- */
@@ -737,62 +786,119 @@ long wallet_listunspent_entry(char* out, long cap,
  * The witness flag is left 0 for a plain legacy decode (segwit handled by
  * tx_parse in the wider validator; here we decode the legacy transaction
  * layout). */
+static int wc_get_varint_b(const unsigned char* tx, unsigned long txlen,
+                           unsigned long* pos, unsigned long* out) {
+    unsigned long p = *pos;
+    if (p >= txlen) return 0;
+    unsigned char b = tx[p];
+    if (b < 0xfd) { *out = b; *pos = p + 1; return 1; }
+    if (b == 0xfd) {
+        if (p + 3 > txlen) return 0;
+        *out = (unsigned long)tx[p+1] | ((unsigned long)tx[p+2] << 8);
+        *pos = p + 3; return 1;
+    }
+    if (b == 0xfe) {
+        if (p + 5 > txlen) return 0;
+        *out = (unsigned long)tx[p+1] | ((unsigned long)tx[p+2] << 8)
+             | ((unsigned long)tx[p+3] << 16) | ((unsigned long)tx[p+4] << 24);
+        *pos = p + 5; return 1;
+    }
+    if (p + 9 > txlen) return 0;
+    unsigned long long v = 0;
+    for (int i = 0; i < 8; i++) v |= ((unsigned long long)tx[p+1+i]) << (8*i);
+    if (v > (unsigned long long)txlen) return 0;
+    *out = (unsigned long)v;
+    *pos = p + 9;
+    return 1;
+}
+
+#define WDEC_APP(...) do { \
+    if (cap > 0 && n < cap - 1) { \
+        int _w = snprintf(out + n, (size_t)(cap - n), __VA_ARGS__); \
+        if (_w < 0) n = cap - 1; \
+        else if ((long)_w >= cap - n) n = cap - 1; \
+        else n += (long)_w; \
+    } \
+} while (0)
+
 long wallet_decoderawtx(char* out, long cap, const unsigned char* tx, unsigned long txlen) {
     unsigned long p = 0;
     long n = 0;
-    unsigned long cc;
-    /* version */
-    if (txlen < 10) return -1;
+    if (!out || cap <= 0 || !tx || txlen < 10) return -1;
+    out[0] = 0;
     unsigned long v = (unsigned long)tx[0] | ((unsigned long)tx[1] << 8)
                     | ((unsigned long)tx[2] << 16) | ((unsigned long)tx[3] << 24);
-    n += snprintf(out + n, (size_t)(cap - n), "version: %lu\n", v);
+    WDEC_APP("version: %lu\n", v);
     p = 4;
-    unsigned long n_in = get_varint(tx + p, &cc); p += cc; if (p > txlen) return -1;
-    n += snprintf(out + n, (size_t)(cap - n), "num_inputs: %lu\n", n_in);
+    int is_segwit = 0;
+    if (p + 2 <= txlen && tx[p] == 0x00 && tx[p+1] == 0x01) {
+        is_segwit = 1;
+        p += 2;
+    }
+    unsigned long n_in = 0;
+    if (!wc_get_varint_b(tx, txlen, &p, &n_in)) return -1;
+    WDEC_APP("num_inputs: %lu\n", n_in);
     for (unsigned long i = 0; i < n_in; i++) {
         if (p + 36 > txlen) return -1;
-        /* prev txid (wire = little-endian display reverse; show as stored) */
-        n += snprintf(out + n, (size_t)(cap - n), "  in[%lu]: prev_txid ", i);
-        for (int j = 31; j >= 0; j--) n += snprintf(out + n, (size_t)(cap - n), "%02x", tx[p + j]);
+        WDEC_APP("  in[%lu]: prev_txid ", i);
+        for (int j = 31; j >= 0; j--) WDEC_APP("%02x", tx[p + j]);
         unsigned long pv = (unsigned long)tx[p+32] | ((unsigned long)tx[p+33] << 8)
                          | ((unsigned long)tx[p+34] << 16) | ((unsigned long)tx[p+35] << 24);
-        n += snprintf(out + n, (size_t)(cap - n), " prev_vout %lu\n", pv);
+        WDEC_APP(" prev_vout %lu\n", pv);
         p += 36;
-        unsigned long sl = get_varint(tx + p, &cc); p += cc; if (p > txlen || sl > txlen - p) return -1;  /* split bound (incident #38) */
-        n += snprintf(out + n, (size_t)(cap - n), "       scriptSig[%lu]: ", sl);
-        for (unsigned long j = 0; j < sl; j++) n += snprintf(out + n, (size_t)(cap - n), "%02x", tx[p + j]);
-        n += snprintf(out + n, (size_t)(cap - n), "\n");
+        unsigned long sl = 0;
+        if (!wc_get_varint_b(tx, txlen, &p, &sl) || sl > txlen - p) return -1;
+        WDEC_APP("       scriptSig[%lu]: ", sl);
+        for (unsigned long j = 0; j < sl; j++) WDEC_APP("%02x", tx[p + j]);
+        WDEC_APP("\n");
         p += sl;
         if (p + 4 > txlen) return -1;
         unsigned long seq = (unsigned long)tx[p] | ((unsigned long)tx[p+1] << 8)
                           | ((unsigned long)tx[p+2] << 16) | ((unsigned long)tx[p+3] << 24);
         p += 4;
-        n += snprintf(out + n, (size_t)(cap - n), "       sequence: %lu\n", seq);
+        WDEC_APP("       sequence: %lu\n", seq);
     }
-    if (p >= txlen) return -1;
-    unsigned long n_out = get_varint(tx + p, &cc); p += cc; if (p > txlen) return -1;
-    n += snprintf(out + n, (size_t)(cap - n), "num_outputs: %lu\n", n_out);
+    unsigned long n_out = 0;
+    if (!wc_get_varint_b(tx, txlen, &p, &n_out)) return -1;
+    WDEC_APP("num_outputs: %lu\n", n_out);
     for (unsigned long i = 0; i < n_out; i++) {
         if (p + 8 > txlen) return -1;
         unsigned long long val = 0;
         for (int j = 0; j < 8; j++) val |= (unsigned long long)tx[p + j] << (8 * j);
         p += 8;
-        unsigned long sl = get_varint(tx + p, &cc); p += cc; if (p > txlen || sl > txlen - p) return -1;  /* split bound (incident #38) */
+        unsigned long sl = 0;
+        if (!wc_get_varint_b(tx, txlen, &p, &sl) || sl > txlen - p) return -1;
         char addr[96]; addr[0] = 0;
         wallet_script_to_address(addr, 96, tx + p, (long)sl);
-        n += snprintf(out + n, (size_t)(cap - n), "  out[%lu]: value %llu\n", i, val);
-        n += snprintf(out + n, (size_t)(cap - n), "       scriptPubKey[%lu]: ", sl);
-        for (unsigned long j = 0; j < sl; j++) n += snprintf(out + n, (size_t)(cap - n), "%02x", tx[p + j]);
-        if (addr[0]) n += snprintf(out + n, (size_t)(cap - n), " (address %s)\n", addr);
-        else         n += snprintf(out + n, (size_t)(cap - n), "\n");
+        WDEC_APP("  out[%lu]: value %llu\n", i, val);
+        WDEC_APP("       scriptPubKey[%lu]: ", sl);
+        for (unsigned long j = 0; j < sl; j++) WDEC_APP("%02x", tx[p + j]);
+        if (addr[0]) WDEC_APP(" (address %s)\n", addr);
+        else         WDEC_APP("\n");
         p += sl;
+    }
+    if (is_segwit) {
+        for (unsigned long i = 0; i < n_in; i++) {
+            unsigned long wc = 0;
+            if (!wc_get_varint_b(tx, txlen, &p, &wc)) return -1;
+            WDEC_APP("  witness[%lu]: %lu item(s)\n", i, wc);
+            for (unsigned long j = 0; j < wc; j++) {
+                unsigned long wl = 0;
+                if (!wc_get_varint_b(tx, txlen, &p, &wl) || wl > txlen - p) return -1;
+                WDEC_APP("       item[%lu][%lu]: ", j, wl);
+                for (unsigned long k = 0; k < wl; k++) WDEC_APP("%02x", tx[p + k]);
+                WDEC_APP("\n");
+                p += wl;
+            }
+        }
     }
     if (p + 4 > txlen) return -1;
     unsigned long lock = (unsigned long)tx[p] | ((unsigned long)tx[p+1] << 8)
                        | ((unsigned long)tx[p+2] << 16) | ((unsigned long)tx[p+3] << 24);
-    n += snprintf(out + n, (size_t)(cap - n), "locktime: %lu\n", lock);
+    WDEC_APP("locktime: %lu\n", lock);
     return n;
 }
+#undef WDEC_APP
 
 
 /* Sign a P2PKH tx: replace the scriptSig of input `input_index` with
@@ -814,7 +920,7 @@ long wallet_sign_tx(unsigned char* out_tx, long cap,
     uint64_t r[4], s[4];
     wallet_p2pkh_script(script, priv_be);
     if (!wallet_sighash(z, tx, txlen, (unsigned long)input_index, script, 25)) { free(tmp0); return -1; }
-    wallet_ecdsa_sign(r, s, z, priv_be);
+    if (wallet_ecdsa_sign(r, s, z, priv_be) != 1) { free(tmp0); return -1; }
 
     /* DER sig + sighash type byte -> scriptSig body */
     unsigned char der[80], sbody[96];
@@ -923,10 +1029,13 @@ long wallet_createrawtx(unsigned char* out_tx, long cap,
                         const unsigned char change_script[25],
                         unsigned long long fee, unsigned long locktime) {
     unsigned long long total_in = 0;
-    for (unsigned long i = 0; i < n; i++) total_in += tval[i];
-    if (fee == 0 || total_in < amount + fee) return -1;      /* underfunded / no-fee */
+    for (unsigned long i = 0; i < n; i++) {
+        if (tval[i] > 2100000000000000ULL - total_in) return -1;
+        total_in += tval[i];
+    }
+    if (fee == 0 || fee > 10000000ULL /* 0.1 BTC sanity cap */) return -1;
+    if (amount > total_in || fee > total_in - amount) return -1; /* overflow-free */
     unsigned long long change = total_in - amount - fee;
-    if (change > 0 && change == (unsigned long long)-1) return -1;
 
     unsigned char* t = out_tx;
     long pos = 0;
@@ -994,7 +1103,9 @@ long wallet_sign_all_inputs(unsigned char* tx, long txlen, long cap,
      * pure-unsigned form (all scriptSigs empty), stashing each resulting
      * scriptSig, then assemble the final signed tx.
      */
-    unsigned char* signedtx = malloc(4096);
+    size_t stx_cap = (size_t)txlen + (size_t)n * 160u + 256u;
+    if (stx_cap < 4096u) stx_cap = 4096u;
+    unsigned char* signedtx = malloc(stx_cap);
     long* sizes = malloc(sizeof(long) * (n + 1));
     unsigned char** bodies = malloc(sizeof(unsigned char*) * (n + 1));
     if (!signedtx || !sizes || !bodies) {
@@ -1011,7 +1122,9 @@ long wallet_sign_all_inputs(unsigned char* tx, long txlen, long cap,
             free(body); for (unsigned long j = 0; j < i; j++) free(bodies[j]); free(signedtx); free(sizes); free(bodies); return -1;
         }
         uint64_t r[4], sval[4];
-        wallet_ecdsa_sign(r, sval, z, priv_be);
+        if (wallet_ecdsa_sign(r, sval, z, priv_be) != 1) {
+            free(body); for (unsigned long j = 0; j < i; j++) free(bodies[j]); free(signedtx); free(sizes); free(bodies); return -1;
+        }
         int dl = der_signature(body, r, sval);
         /* body = <push dl+1> <DER><0x01> <push 33> <pubkey 33> */
         unsigned char tmp[200];
@@ -1215,26 +1328,32 @@ long wallet_signrawtx_withkeys(unsigned char* out_tx, long cap,
                                const unsigned char keys[][32], unsigned long nkeys,
                                const unsigned char prevout[][25], unsigned long n_in,
                                unsigned char* signed_mask_out) {
-    if (n_in == 0 || !prevout) return -1;
-    /* working copy grows to <= cap + 1024 (sigs add ~108 B/input) */
-    unsigned char* work = malloc((size_t)cap + 2048);
-    unsigned char* next = malloc((size_t)cap + 2048);
+    if (n_in == 0 || !prevout || !out_tx || !tx || cap <= 0 || txlen < 10 || txlen > (unsigned long)cap)
+        return -1;
+    size_t bufcap = (size_t)cap + 2048;
+    unsigned char* work = malloc(bufcap);
+    unsigned char* next = malloc(bufcap);
     if (!work || !next) { free(work); free(next); return -1; }
     memcpy(work, tx, (size_t)txlen);
     long wlen = (long)txlen;
 
     for (unsigned long i = 0; i < n_in; i++) {
-        /* locate input i scriptSig len offset in `work` */
-        unsigned long p = 4, cc;
-        unsigned long ni = get_varint(work + p, &cc); p += cc;
-        if (ni != n_in) { free(work); free(next); return -1; }
+        /* locate input i scriptSig len offset in `work` with strict bounds */
+        unsigned long p = 4, ni = 0;
+        if (!wc_get_varint_b(work, (unsigned long)wlen, &p, &ni) || ni != n_in) {
+            free(work); free(next); return -1;
+        }
         unsigned long sig_len = 0;
         for (unsigned long k = 0; k < n_in; k++) {
             if (p + 36 > (unsigned long)wlen) { free(work); free(next); return -1; }
             p += 36;
-            unsigned long sl = get_varint(work + p, &cc);
-            if (k == i) { sig_len = sl; }
-            p += cc + sl + 4;
+            unsigned long sl = 0;
+            if (!wc_get_varint_b(work, (unsigned long)wlen, &p, &sl) ||
+                sl > (unsigned long)wlen - p || (unsigned long)wlen - p - sl < 4) {
+                free(work); free(next); return -1;
+            }
+            if (k == i) sig_len = sl;
+            p += sl + 4;
         }
         /* if already signed (non-empty scriptSig), skip */
         if (sig_len > 0) continue;
@@ -1254,7 +1373,8 @@ long wallet_signrawtx_withkeys(unsigned char* out_tx, long cap,
         if (!wallet_sighash(z, work, (unsigned long)wlen, i, prevout[i], 25))
             { free(work); free(next); return -1; }
         uint64_t r[4], s[4];
-        wallet_ecdsa_sign(r, s, z, key);
+        if (wallet_ecdsa_sign(r, s, z, key) != 1)
+            { free(work); free(next); return -1; }
         unsigned char der[80];
         int dl = der_signature(der, r, s);
         unsigned char body[200];
@@ -1266,20 +1386,26 @@ long wallet_signrawtx_withkeys(unsigned char* out_tx, long cap,
         scalar_to_pubkey(body + bl, key); bl += 33;
 
         /* rebuild tx with input i's scriptSig = <push bl> body */
+        if ((size_t)wlen + (size_t)bl + 16 > bufcap) { free(work); free(next); return -1; }
         unsigned char* np = next;
-        unsigned long rp = 4;
+        unsigned long rp = 4, nv = 0;
         long nn = 0;
         memcpy(np + nn, work, 4); nn += 4;
-        unsigned long nv = get_varint(work + rp, &cc); rp += cc;
+        if (!wc_get_varint_b(work, (unsigned long)wlen, &rp, &nv)) { free(work); free(next); return -1; }
         nn += put_varint(np + nn, nv);
         for (unsigned long k = 0; k < n_in; k++) {
             memcpy(np + nn, work + rp, 36); nn += 36; rp += 36;
-            unsigned long osl = get_varint(work + rp, &cc); rp += cc;
+            unsigned long osl_start = rp, osl = 0;
+            if (!wc_get_varint_b(work, (unsigned long)wlen, &rp, &osl) ||
+                osl > (unsigned long)wlen - rp || (unsigned long)wlen - rp - osl < 4) {
+                free(work); free(next); return -1;
+            }
             if (k == i) {
                 nn += put_varint(np + nn, (unsigned long)bl);
                 memcpy(np + nn, body, (unsigned long)bl); nn += bl;
             } else {
-                memcpy(np + nn, work + rp - cc, cc); nn += cc;
+                unsigned long cc_len = rp - osl_start;
+                memcpy(np + nn, work + osl_start, cc_len); nn += (long)cc_len;
                 memcpy(np + nn, work + rp, osl); nn += (long)osl;
             }
             rp += osl;
@@ -1305,21 +1431,22 @@ long wallet_signrawtx_withkeys(unsigned char* out_tx, long cap,
 /* Generate a fresh 128-bit (12-word) BIP39 mnemonic from /dev/urandom.
  * Returns 1 on success (out receives the mnemonic string), 0 on error. */
 static void wallet_core_wipe(void* p, size_t n){
-    volatile unsigned char* vp = (volatile unsigned char*)p;
-    while (n--) *vp++ = 0;
+    secure_zero(p, n);
 }
-int  wallet_mnemonic_generate(char out[256]) {
-    unsigned char ent[16];
-    FILE* f = fopen("/dev/urandom", "rb");
-    if (!f || fread(ent, 1, 16, f) != 16) {
-        if (f) fclose(f);
+int  wallet_mnemonic_generate_bits(char out[256], int bits) {
+    if (bits != 128 && bits != 160 && bits != 192 && bits != 224 && bits != 256) return 0;
+    size_t nbytes = (size_t)(bits / 8);
+    unsigned char ent[32];
+    if (!bmc_csprng_fill(ent, nbytes)) {
         wallet_core_wipe(ent, sizeof ent);
         return 0;
     }
-    fclose(f);
-    int r = bip39_generate(out, ent, 128);
+    int r = bip39_generate(out, ent, bits);
     wallet_core_wipe(ent, sizeof ent);
     return r;
+}
+int  wallet_mnemonic_generate(char out[256]) {
+    return wallet_mnemonic_generate_bits(out, 128);
 }
 
 /* Derive the 64-byte BIP39 seed from a mnemonic + optional passphrase. */
@@ -1348,9 +1475,13 @@ int  wallet_mnemonic_validate(const char* mn) {
 int  wallet_seed_master_xprv(char xprv[128], const unsigned char seed[64]) {
     unsigned char k[32], c[32], ser[78];
     unsigned char zero4[4] = {0, 0, 0, 0};
-    if (bip32_master(k, c, seed, 64) != 1) return 0;
+    if (bip32_master(k, c, seed, 64) != 1) {
+        secure_zero(k, sizeof k); secure_zero(c, sizeof c);
+        return 0;
+    }
     bip32_extkey_serialize(ser, 1, 0, zero4, 0, c, k, 32);
     base58check_encode(xprv, ser, 78);
+    secure_zero(k, sizeof k); secure_zero(c, sizeof c); secure_zero(ser, sizeof ser);
     return 1;
 }
 
@@ -1359,8 +1490,12 @@ int  wallet_seed_bip44_address(char addr[64], const unsigned char seed[64]) {
     unsigned indexes[5] = {0x80000000u | 44u, 0x80000000u, 0x80000000u, 0, 0};
     unsigned char k[32], c[32], pub[33], h[20], payload[21];
     char b58[128];
-    if (bip32_derive_path(k, c, seed, 64, indexes, 5) != 1) return 0;
+    if (bip32_derive_path(k, c, seed, 64, indexes, 5) != 1) {
+        secure_zero(k, sizeof k); secure_zero(c, sizeof c);
+        return 0;
+    }
     scalar_to_pubkey(pub, k);
+    secure_zero(k, sizeof k); secure_zero(c, sizeof c);
     hash160(h, pub, 33);
     payload[0] = 0x00; memcpy(payload + 1, h, 20);
     base58check_encode(b58, payload, 21);

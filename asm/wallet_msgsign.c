@@ -300,7 +300,7 @@ static int ecdsa_recover(const uint64_t r[4], const uint64_t s[4],
             sx[i] = s2;
         }
         if (c) return -1;                    /* r+n >= 2^256 > p -> no point */
-        int ge = 0;
+        int ge = 1; /* assume >= until a limb is strictly less (catches sx == P_FE too) */
         for (int i = 3; i >= 0; i--)
             if (sx[i] != P_FE[i]) { ge = sx[i] > P_FE[i]; break; }
         if (ge) return -1;
@@ -339,15 +339,15 @@ static int ecdsa_recover(const uint64_t r[4], const uint64_t s[4],
             }
             (void)c2;
         }
-        int ge = 0;
+        int ge = 1; /* catches s7 == P_FE as well as s7 > P_FE */
         for (int i = 3; i >= 0; i--)
             if (s7[i] != P_FE[i]) { ge = s7[i] > P_FE[i]; break; }
         if (ge) {
             uint64_t borrow = 0;
             for (int i = 0; i < 4; i++) {
-                uint64_t cur = s7[i], sub = P_FE[i] + borrow;
-                s7[i] = cur - sub;
-                borrow = (cur < sub) ? 1 : 0;
+                unsigned __int128 t = (unsigned __int128)s7[i] - P_FE[i] - borrow;
+                s7[i] = (uint64_t)t;
+                borrow = (uint64_t)(t >> 64) & 1u;
             }
         }
         fe_cpy(alpha, s7);
@@ -524,6 +524,18 @@ int msg_verify_core(const char* address, const char* message, const char* sig_b6
     uint64_t r[4], ss[4], z[4];
     be_to_limbs(r, rbe, 32);
     be_to_limbs(ss, sbe, 32);
+    /* Validate 0 < r < n and 0 < s < n before ECDSA recovery. */
+    if ((r[0] | r[1] | r[2] | r[3]) == 0 || (ss[0] | ss[1] | ss[2] | ss[3]) == 0) return -1;
+    {
+        static const uint64_t N_ORD[4] = {
+            0xBFD25E8CD0364141ULL, 0xBAAEDCE6AF48A03BULL,
+            0xFFFFFFFFFFFFFFFEULL, 0xFFFFFFFFFFFFFFFFULL
+        };
+        int r_lt = 0, s_lt = 0;
+        for (int i = 3; i >= 0; i--) if (r[i] != N_ORD[i]) { r_lt = r[i] < N_ORD[i]; break; }
+        for (int i = 3; i >= 0; i--) if (ss[i] != N_ORD[i]) { s_lt = ss[i] < N_ORD[i]; break; }
+        if (!r_lt || !s_lt) return -1;
+    }
     unsigned char zbe[32];
     if (msg_digest(zbe, message) != 0) return -1;
     be_to_limbs(z, zbe, 32);

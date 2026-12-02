@@ -17,14 +17,29 @@ static unsigned long srw_varint(const unsigned char* p, unsigned long* consumed)
     if (p[0]==0xfe){ *consumed=5; return (unsigned long)p[1]|((unsigned long)p[2]<<8)|((unsigned long)p[3]<<16)|((unsigned long)p[4]<<24); }
     *consumed=9; unsigned long v=0; for(int i=0;i<8;i++) v|=((unsigned long)p[1+i])<<(8*i); return v;
 }
-/* WIF -> 32-byte priv; *comp=1 if compressed. returns 1 ok. */
+/* WIF -> 32-byte priv; *comp=1 if compressed. Accepts mainnet (0x80) and
+ * testnet/signet/regtest (0xEF) WIFs, validates 1 <= priv < n, wipes decode buf. */
+static int srw_priv_valid(const unsigned char k[32]){
+    static const unsigned char N_BE[32] = {
+        0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFE,
+        0xBA,0xAE,0xDC,0xE6,0xAF,0x48,0xA0,0x3B,0xBF,0xD2,0x5E,0x8C,0xD0,0x36,0x41,0x41
+    };
+    unsigned char nz = 0;
+    for (int i = 0; i < 32; i++) nz |= k[i];
+    return nz != 0 && memcmp(k, N_BE, 32) < 0;
+}
 static int srw_wif(const char* wif, unsigned char priv[32], int* comp){
     unsigned char pay[64]; long pl=0;
-    if (!wallet_base58check_decode(pay,(long)sizeof pay,&pl,wif) || pl<33 || pay[0]!=0x80) return 0;
-    if (pl==34){ if (pay[33]!=0x01) return 0; *comp=1; }
+    if (!wallet_base58check_decode(pay,(long)sizeof pay,&pl,wif) || pl<33 ||
+        (pay[0]!=0x80 && pay[0]!=0xEF)){
+        secure_zero(pay, sizeof pay); return 0;
+    }
+    if (pl==34){ if (pay[33]!=0x01){ secure_zero(pay, sizeof pay); return 0; } *comp=1; }
     else if (pl==33){ *comp=0; }
-    else return 0;
+    else { secure_zero(pay, sizeof pay); return 0; }
+    if (!srw_priv_valid(pay + 1)){ secure_zero(pay, sizeof pay); return 0; }
     memcpy(priv, pay+1, 32);
+    secure_zero(pay, sizeof pay);
     return 1;
 }
 /* parse SIGHASH type string -> byte; default ALL. -1 on error. */
@@ -193,8 +208,11 @@ static const char* srw_sign_tap_script(const srw_prev_t* P, const unsigned char*
         if (got >= kth) continue;
         for (int b = 0; b < nkeys; b++){
             if (!ncomp[b] || memcmp(kpub[b] + 1, keys[a], 32)) continue;
-            unsigned char aux[32], ab[64]; memcpy(ab, z, 32); memcpy(ab+32, kpriv[b], 32); sha256d(aux, ab, 64);
-            if (!bip340_sign(sigs[a], z, 32, kpriv[b], aux)) return "schnorr signing failed";
+            unsigned char aux[32];
+            if (!bmc_csprng_fill(aux, sizeof aux)) return "csprng failed";
+            int sok = bip340_sign(sigs[a], z, 32, kpriv[b], aux);
+            secure_zero(aux, sizeof aux);
+            if (!sok) return "schnorr signing failed";
             sl[a] = 64; if (tht != 0){ sigs[a][64] = (unsigned char)tht; sl[a] = 65; }
             got++; break;
         }
@@ -226,9 +244,10 @@ static int srw_key_index(const unsigned char* key, int klen, unsigned char (*kpu
     }
     return -1;
 }
-/* DER signature + hashtype byte for sighash z under held key h */
+/* DER signature + hashtype byte for sighash z under held key h; 0 on failure */
 static int srw_ecdsa(unsigned char* der, const unsigned char z[32], const unsigned char priv[32], int hashtype){
-    unsigned long long r[4], sv[4]; wallet_ecdsa_sign(r, sv, z, priv);
+    unsigned long long r[4], sv[4];
+    if (wallet_ecdsa_sign(r, sv, z, priv) != 1) return 0;
     int dl = der_signature_export(der, r, sv); der[dl++] = (unsigned char)hashtype; return dl;
 }
 /* the signatures we can produce for a multisig script (key order, at most k); returns how many */
@@ -240,7 +259,11 @@ static int srw_multisig_sigs2(unsigned char (*sigs)[80], int* siglens, int k, co
     int got = 0;
     for (int i = 0; i < n && got < k; i++){
         int h = srw_key_index(keys[i], keylen[i], kpub, ncomp, nkeys);
-        if (h >= 0){ siglens[got] = srw_ecdsa(sigs[got], z, kpriv[h], hashtype); }
+        if (h >= 0){
+            int dl = srw_ecdsa(sigs[got], z, kpriv[h], hashtype);
+            if (dl <= 0) continue;
+            siglens[got] = dl;
+        }
         else {
             int found = -1;
             if (keylen[i] == 33) for (int q = 0; q < P->n_v0_psig; q++) if (!memcmp(P->v0_psig[q].pub, keys[i], 33)){ found = q; break; }
@@ -420,11 +443,15 @@ static int cmd_signrawtransactionwithkey(const rj_val* params, long* ec, const c
      * 64 silently dropped the 49'/86' keys. Static: the RPC thread's stack
      * is small (see project_tls_thread_stacks). */
     #define SRW_MAX_KEYS 1024
-    int nk=(int)pk->nitems; if (nk>SRW_MAX_KEYS) nk=SRW_MAX_KEYS;
-    static unsigned char kpriv[SRW_MAX_KEYS][32]; static unsigned char kpub[SRW_MAX_KEYS][33]; static unsigned char kh[SRW_MAX_KEYS][20]; static int ncomp[SRW_MAX_KEYS]; int nkeys=0;
+    unsigned char (*kpriv)[32] = (unsigned char (*)[32])bmc_secmem_alloc(SRW_MAX_KEYS * 32u);
+    if (!kpriv){ *ec=-7; *em="out of memory"; return 0; }
+    static unsigned char kpub[SRW_MAX_KEYS][33]; static unsigned char kh[SRW_MAX_KEYS][20]; static int ncomp[SRW_MAX_KEYS]; int nkeys=0;
+    rj_val* errors = NULL;
+    unsigned char* pre = NULL;
+    #define SRW_FAIL(code, msg) do { *ec=(code); *em=(msg); goto srw_fail; } while(0)
     for (int i=0;i<(int)pk->nitems && nkeys<SRW_MAX_KEYS;i++){
         if (pk->items[i]->typ!=RJ_STR) continue;
-        int comp=1; if (!srw_wif(pk->items[i]->str,kpriv[nkeys],&comp)){ *ec=-8; *em="Invalid private key"; return 0; }
+        int comp=1; if (!srw_wif(pk->items[i]->str,kpriv[nkeys],&comp)){ SRW_FAIL(-8, "Invalid private key"); }
         scalar_to_pubkey(kpub[nkeys],kpriv[nkeys]); wallet_key_h160(kh[nkeys],kpriv[nkeys]); ncomp[nkeys]=comp; nkeys++;
     }
     /* --- prevtxs --- */
@@ -493,57 +520,44 @@ static int cmd_signrawtransactionwithkey(const rj_val* params, long* ec, const c
     }
     int hashtype = (params->nitems>=4 && params->items[3]->typ==RJ_STR) ? srw_hashtype(params->items[3]->str) : 0x01;
     int ht_explicit = (params->nitems>=4 && params->items[3]->typ==RJ_STR);   /* taproot signs SIGHASH_DEFAULT unless one was asked for */
-    if (hashtype<0){ *ec=-8; *em="Invalid sighash param"; return 0; }
+    if (hashtype<0){ SRW_FAIL(-8, "Invalid sighash param"); }
     if (hashtype==0x100){ hashtype=0x01; ht_explicit=0; }                     /* "DEFAULT": ALL for ECDSA, no hashtype byte for taproot */
 
-    /* --- parse the unsigned tx into inputs (outpoint,seq) + outputs region + locktime --- */
-    /* THE SEGWIT MARKER. This read the input count at offset 4 unconditionally.
-     * A segwit transaction carries 0x00 0x01 there, so srw_varint read 0x00 and
-     * n_in came out ZERO: the signing loop never ran, `complete` stayed true and
-     * `errors` stayed empty -- the node answered "fully signed" for a
-     * transaction it had not looked at. converttopsbt in this same file has
-     * always skipped the marker; this function never did.
-     *
-     * Found 2026-09-15. It was MASKED until the same day by the n_in == 0 guard
-     * below, which rejected such a transaction as "TX decode failed" -- wrong,
-     * but safe. Relaxing that guard (correctly, for empty PSBT templates)
-     * removed the accident that was hiding this, and turned a wrong error into
-     * a wrong success. That is the more dangerous of the two. */
     unsigned long p=4, cc;
     if (txlen > 6 && tx[4] == 0x00 && tx[5] != 0x00) p = 6;
     /* CRIT-05: bounds-checked varint & slice reads across the entire tx parse. */
     #define SRW_VARINT_CHECK(val_out) do { \
-        if (p >= txlen){ *ec=-22; *em="TX decode failed"; return 0; } \
+        if (p >= txlen){ SRW_FAIL(-22, "TX decode failed"); } \
         unsigned char _fb = tx[p]; \
         unsigned long _need = (_fb < 0xfd) ? 1UL : (_fb == 0xfd ? 3UL : (_fb == 0xfe ? 5UL : 9UL)); \
-        if (txlen - p < _need){ *ec=-22; *em="TX decode failed"; return 0; } \
+        if (txlen - p < _need){ SRW_FAIL(-22, "TX decode failed"); } \
         (val_out) = srw_varint(tx+p, &cc); p += cc; \
     } while(0)
     unsigned long n_in = 0;
     SRW_VARINT_CHECK(n_in);
-    if (n_in>10000){ *ec=-22; *em="TX decode failed"; return 0; }
+    if (n_in>10000){ SRW_FAIL(-22, "TX decode failed"); }
     const unsigned char* in_outpoint[10000]; unsigned in_seq[10000];
     const unsigned char* orig_ss[10000]; unsigned long orig_sslen[10000];
     const unsigned char* orig_wit[10000]; unsigned long orig_witlen[10000]; unsigned long orig_witn[10000];
     for (unsigned long i=0;i<n_in;i++){
         orig_wit[i]=NULL; orig_witlen[i]=0; orig_witn[i]=0;
-        if (txlen - p < 36){ *ec=-22; *em="TX decode failed"; return 0; }
+        if (txlen - p < 36){ SRW_FAIL(-22, "TX decode failed"); }
         in_outpoint[i]=tx+p; p+=36;
         unsigned long ssl = 0;
         SRW_VARINT_CHECK(ssl);
-        if (ssl > txlen - p){ *ec=-22; *em="TX decode failed"; return 0; }
+        if (ssl > txlen - p){ SRW_FAIL(-22, "TX decode failed"); }
         orig_ss[i]=tx+p; orig_sslen[i]=ssl; p+=ssl;
-        if (txlen - p < 4){ *ec=-22; *em="TX decode failed"; return 0; }
+        if (txlen - p < 4){ SRW_FAIL(-22, "TX decode failed"); }
         in_seq[i]=(unsigned)tx[p]|((unsigned)tx[p+1]<<8)|((unsigned)tx[p+2]<<16)|((unsigned)tx[p+3]<<24); p+=4;
     }
     unsigned long out_start=p; unsigned long n_out = 0;
     SRW_VARINT_CHECK(n_out);
     for (unsigned long i=0;i<n_out;i++){
-        if (txlen - p < 8){ *ec=-22; *em="TX decode failed"; return 0; }
+        if (txlen - p < 8){ SRW_FAIL(-22, "TX decode failed"); }
         p+=8;
         unsigned long sl = 0;
         SRW_VARINT_CHECK(sl);
-        if (sl > txlen - p){ *ec=-22; *em="TX decode failed"; return 0; }
+        if (sl > txlen - p){ SRW_FAIL(-22, "TX decode failed"); }
         p+=sl;
     }
     unsigned long out_end=p;
@@ -557,14 +571,14 @@ static int cmd_signrawtransactionwithkey(const rj_val* params, long* ec, const c
             for (unsigned long k=0;k<items;k++){
                 unsigned long il = 0;
                 SRW_VARINT_CHECK(il);
-                if (il > txlen - p){ *ec=-22; *em="TX decode failed"; return 0; }
+                if (il > txlen - p){ SRW_FAIL(-22, "TX decode failed"); }
                 p+=il;
             }
             orig_witlen[i]=(unsigned long)((tx+p)-orig_wit[i]);
         }
     }
     #undef SRW_VARINT_CHECK
-    if (txlen - p != 4){ *ec=-22; *em="TX decode failed"; return 0; }
+    if (txlen - p != 4){ SRW_FAIL(-22, "TX decode failed"); }
     unsigned long locktime=(unsigned long)tx[p]|((unsigned long)tx[p+1]<<8)|((unsigned long)tx[p+2]<<16)|((unsigned long)tx[p+3]<<24);
 
     /* --- BIP143 mid-hashes (SIGHASH_ALL, non-ACP baseline) --- */
@@ -609,8 +623,8 @@ static int cmd_signrawtransactionwithkey(const rj_val* params, long* ec, const c
     /* the marker is needed if we PRODUCE a witness or if one ARRIVED: dropping
      * it would serialize a transaction whose witnesses are silently discarded */
     int any_segwit=in_segwit, complete=1;
-    rj_val* errors=rj_arr();
-    unsigned char* pre=malloc((size_t)txlen+8192); if (!pre){ *ec=-7; *em="oom"; return 0; }
+    errors=rj_arr();
+    pre=malloc((size_t)txlen+8192); if (!pre){ SRW_FAIL(-7, "oom"); }
     for (unsigned long i=0;i<n_in;i++){
         g_srw_rec=srec[i]; g_srw_nrec=&nsrec[i];   /* signature records for this input (PSBT partials) */
         sslen[i]=0; witlen[i]=0; wititems[i]=0;
@@ -633,7 +647,8 @@ static int cmd_signrawtransactionwithkey(const rj_val* params, long* ec, const c
                 for (int k=0;k<nkeys;k++) if (!memcmp(kh[k],spk+3,20)){ found=k; break; }
                 if (found<0){ err="Keys not provided for this input"; }
                 else if (!legacy_sighash(z,tx,txlen,i,spk,25,hashtype,pre,(unsigned long)txlen+8192)){ err="sighash failed"; }
-                else { wallet_ecdsa_sign(r,s,z,kpriv[found]); dl=der_signature_export(der,r,s); der[dl]=(unsigned char)hashtype; dl++;
+                else if (wallet_ecdsa_sign(r,s,z,kpriv[found])!=1){ err="ecdsa signing failed"; }
+                else { dl=der_signature_export(der,r,s); der[dl]=(unsigned char)hashtype; dl++;
                     unsigned long o=0; ss[i][o++]=(unsigned char)dl; memcpy(ss[i]+o,der,dl); o+=dl;
                     ss[i][o++]=(unsigned char)33; memcpy(ss[i]+o,kpub[found],33); o+=33; sslen[i]=o; }
             } else if (sl==22 && spk[0]==0x00&&spk[1]==0x14){                                             /* P2WPKH */
@@ -641,9 +656,10 @@ static int cmd_signrawtransactionwithkey(const rj_val* params, long* ec, const c
                 if (found<0){ err="Keys not provided for this input"; }
                 else { unsigned char scode[25]={0x76,0xa9,0x14}; memcpy(scode+3,spk+2,20); scode[23]=0x88; scode[24]=0xac;
                     srw_bip143(z, tx, bip_hp, bip_hs, in_outpoint[i], scode, 25, P->amount, in_seq[i], bip_ho, locktime, hashtype);
-                    wallet_ecdsa_sign(r,s,z,kpriv[found]); dl=der_signature_export(der,r,s); der[dl]=(unsigned char)hashtype; dl++;
-                    unsigned long o=0; witbuf[i][o++]=(unsigned char)dl; memcpy(witbuf[i]+o,der,dl); o+=dl;
-                    witbuf[i][o++]=33; memcpy(witbuf[i]+o,kpub[found],33); o+=33; witlen[i]=o; wititems[i]=2; any_segwit=1; }
+                    if (wallet_ecdsa_sign(r,s,z,kpriv[found])!=1){ err="ecdsa signing failed"; }
+                    else { dl=der_signature_export(der,r,s); der[dl]=(unsigned char)hashtype; dl++;
+                        unsigned long o=0; witbuf[i][o++]=(unsigned char)dl; memcpy(witbuf[i]+o,der,dl); o+=dl;
+                        witbuf[i][o++]=33; memcpy(witbuf[i]+o,kpub[found],33); o+=33; witlen[i]=o; wititems[i]=2; any_segwit=1; } }
             } else if (sl==23 && spk[0]==0xa9&&spk[1]==0x14&&spk[22]==0x87 && P->redeemlen==22 && P->redeem[0]==0x00 && P->redeem[1]==0x14){ /* P2SH-P2WPKH */
                 unsigned char rh[20]; hash160(rh,P->redeem,22);
                 if (memcmp(rh,spk+2,20)){ err="redeemScript does not match scriptPubKey"; }
@@ -651,11 +667,12 @@ static int cmd_signrawtransactionwithkey(const rj_val* params, long* ec, const c
                     if (found<0){ err="Keys not provided for this input"; }
                     else { unsigned char scode[25]={0x76,0xa9,0x14}; memcpy(scode+3,P->redeem+2,20); scode[23]=0x88; scode[24]=0xac;
                         srw_bip143(z, tx, bip_hp, bip_hs, in_outpoint[i], scode, 25, P->amount, in_seq[i], bip_ho, locktime, hashtype);
-                        wallet_ecdsa_sign(r,s,z,kpriv[found]); dl=der_signature_export(der,r,s); der[dl]=(unsigned char)hashtype; dl++;
-                        unsigned long o=0; witbuf[i][o++]=(unsigned char)dl; memcpy(witbuf[i]+o,der,dl); o+=dl;
-                        witbuf[i][o++]=33; memcpy(witbuf[i]+o,kpub[found],33); o+=33; witlen[i]=o; wititems[i]=2; any_segwit=1;
-                        /* scriptSig = push(redeemScript) */
-                        ss[i][0]=(unsigned char)P->redeemlen; memcpy(ss[i]+1,P->redeem,P->redeemlen); sslen[i]=1+P->redeemlen; } }
+                        if (wallet_ecdsa_sign(r,s,z,kpriv[found])!=1){ err="ecdsa signing failed"; }
+                        else { dl=der_signature_export(der,r,s); der[dl]=(unsigned char)hashtype; dl++;
+                            unsigned long o=0; witbuf[i][o++]=(unsigned char)dl; memcpy(witbuf[i]+o,der,dl); o+=dl;
+                            witbuf[i][o++]=33; memcpy(witbuf[i]+o,kpub[found],33); o+=33; witlen[i]=o; wititems[i]=2; any_segwit=1;
+                            /* scriptSig = push(redeemScript) */
+                            ss[i][0]=(unsigned char)P->redeemlen; memcpy(ss[i]+1,P->redeem,P->redeemlen); sslen[i]=1+P->redeemlen; } } }
             } else if (sl==23 && spk[0]==0xa9&&spk[1]==0x14&&spk[22]==0x87 && P->redeemlen>0){     /* P2SH: P2SH-P2WSH or legacy multisig */
                 unsigned char rh[20]; hash160(rh,P->redeem,P->redeemlen);
                 if (memcmp(rh,spk+2,20)){ err="redeemScript does not match scriptPubKey"; }
@@ -704,10 +721,13 @@ static int cmd_signrawtransactionwithkey(const rj_val* params, long* ec, const c
                         err="P2TR sighash needs scriptPubKey and amount for every input";
                     else { unsigned char dq[32], aux[32], sig[65];
                         if (!bip340_tweak_privkey(dq,kpriv[found],tweak)) err="taproot tweak failed";
-                        else { unsigned char ab[64]; memcpy(ab,z,32); memcpy(ab+32,dq,32); sha256d(aux,ab,64);   /* deterministic aux, as the ECDSA nonce is */
+                        else if (!bmc_csprng_fill(aux, sizeof aux)) err="csprng failed";
+                        else {
                             if (!bip340_sign(sig,z,32,dq,aux)) err="schnorr signing failed";
                             else { int sl2=64; if (tht!=0){ sig[64]=(unsigned char)tht; sl2=65; }
-                                unsigned long o=0; witbuf[i][o++]=(unsigned char)sl2; memcpy(witbuf[i]+o,sig,(size_t)sl2); o+=sl2; witlen[i]=o; wititems[i]=1; any_segwit=1; } } } }
+                                unsigned long o=0; witbuf[i][o++]=(unsigned char)sl2; memcpy(witbuf[i]+o,sig,(size_t)sl2); o+=sl2; witlen[i]=o; wititems[i]=1; any_segwit=1; }
+                        }
+                        secure_zero(dq, sizeof dq); secure_zero(aux, sizeof aux); } }
             } else {
                 err="Unsupported script type (bare multisig / P2TR script-path signing not implemented)";
             }
@@ -725,7 +745,7 @@ static int cmd_signrawtransactionwithkey(const rj_val* params, long* ec, const c
             { const unsigned char* sp = sslen[i] ? ss[i] : orig_ss[i];
               unsigned long sl2 = sslen[i] ? sslen[i] : orig_sslen[i];
               char* h=malloc((size_t)sl2*2+1);
-              if (!h){ rj_free(eo); rj_free(errors); free(pre); *ec=-7; *em="out of memory"; return 0; }
+              if (!h){ rj_free(eo); SRW_FAIL(-7, "out of memory"); }
               bin_to_hex(h,sp,(size_t)sl2);
               rj_obj_set(eo,"scriptSig",rj_str(h)); free(h); }
             rj_obj_set(eo,"sequence",rj_numf("%u",in_seq[i]));
@@ -733,41 +753,48 @@ static int cmd_signrawtransactionwithkey(const rj_val* params, long* ec, const c
             rj_arr_push(errors,eo);
         }
     }
-    free(pre);
+    free(pre); pre = NULL;
 
-    /* --- serialize signed tx --- */
+    /* --- serialize signed tx with explicit capacity check --- */
     static unsigned char out[400000]; unsigned long n=0;
+    const unsigned long out_cap = sizeof out;
+    #define SRW_NEED(bytes) do { if ((unsigned long)(bytes) > out_cap - n){ SRW_FAIL(-22, "Signed transaction exceeds maximum serialized size"); } } while(0)
+    SRW_NEED(4 + 2 + 9);
     out[n++]=tx[0];out[n++]=tx[1];out[n++]=tx[2];out[n++]=tx[3];        /* version */
     if (any_segwit){ out[n++]=0x00; out[n++]=0x01; }
     n+=crt_varint(out+n,(unsigned long long)n_in);
     for (unsigned long i=0;i<n_in;i++){
+        const unsigned char* sp = sslen[i] ? ss[i] : orig_ss[i];
+        unsigned long sl2 = sslen[i] ? sslen[i] : orig_sslen[i];
+        SRW_NEED(36 + 9 + sl2 + 4);
         memcpy(out+n,in_outpoint[i],36); n+=36;
-        /* an input this function did not re-sign keeps the scriptSig it arrived
-         * with, rather than being emitted bare (2026-09-15) */
-        { const unsigned char* sp = sslen[i] ? ss[i] : orig_ss[i];
-          unsigned long sl2 = sslen[i] ? sslen[i] : orig_sslen[i];
-          n+=crt_varint(out+n,(unsigned long long)sl2); memcpy(out+n,sp,sl2); n+=sl2; }
+        n+=crt_varint(out+n,(unsigned long long)sl2); memcpy(out+n,sp,sl2); n+=sl2;
         out[n++]=(unsigned char)in_seq[i];out[n++]=(unsigned char)(in_seq[i]>>8);out[n++]=(unsigned char)(in_seq[i]>>16);out[n++]=(unsigned char)(in_seq[i]>>24);
     }
+    SRW_NEED(out_end - out_start);
     memcpy(out+n,tx+out_start,out_end-out_start); n+=out_end-out_start;    /* outputs region verbatim */
     if (any_segwit){
         for (unsigned long i=0;i<n_in;i++){
-            if (wititems[i]){ n+=crt_varint(out+n,(unsigned long long)wititems[i]); memcpy(out+n,witbuf[i],witlen[i]); n+=witlen[i]; }
+            if (wititems[i]){ SRW_NEED(9 + witlen[i]); n+=crt_varint(out+n,(unsigned long long)wititems[i]); memcpy(out+n,witbuf[i],witlen[i]); n+=witlen[i]; }
             else if (orig_witn[i]){                                        /* keep what arrived */
+                SRW_NEED(9 + orig_witlen[i]);
                 n+=crt_varint(out+n,(unsigned long long)orig_witn[i]);
                 memcpy(out+n,orig_wit[i],orig_witlen[i]); n+=orig_witlen[i];
             }
-            else { out[n++]=0x00; }                                        /* empty stack */
+            else { SRW_NEED(1); out[n++]=0x00; }                           /* empty stack */
         }
     }
+    SRW_NEED(4);
     out[n++]=(unsigned char)locktime;out[n++]=(unsigned char)(locktime>>8);out[n++]=(unsigned char)(locktime>>16);out[n++]=(unsigned char)(locktime>>24);
+    #undef SRW_NEED
 
-    char* hex=malloc((size_t)n*2+1); if (!hex){ rj_free(errors); *ec=-7; *em="oom"; return 0; }
+    char* hex=malloc((size_t)n*2+1); if (!hex){ SRW_FAIL(-7, "oom"); }
     bin_to_hex(hex,out,(size_t)n);
     rj_val* o=rj_obj();
     rj_obj_set(o,"hex",rj_str(hex)); free(hex);
     rj_obj_set(o,"complete",rj_bool(complete));
     if (errors->nitems>0) rj_obj_set(o,"errors",errors); else rj_free(errors);
+    errors = NULL;
     /* "_sigs" (internal, consumed by the PSBT layer): every signature placed per input, keyed by
      * pubkey (33-byte for ECDSA, x-only + leaf_hash for tapscript) -- the PARTIAL_SIG / TAP_SCRIPT_SIG fields */
     { rj_val* sa=rj_arr(); int any=0;
@@ -780,7 +807,15 @@ static int cmd_signrawtransactionwithkey(const rj_val* params, long* ec, const c
           if (srec[i][q].has_lh){ char lh[65]; bin_to_hex(lh,srec[i][q].lh,32); rj_obj_set(e,"leaf_hash",rj_str(lh)); }
           rj_arr_push(sa,e); any=1; }
       if (any) rj_obj_set(o,"_sigs",sa); else rj_free(sa); }
+    bmc_secmem_free(kpriv, SRW_MAX_KEYS * 32u);
+    #undef SRW_FAIL
     *result=o;
     return 1;
+
+srw_fail:
+    if (errors) rj_free(errors);
+    if (pre) free(pre);
+    bmc_secmem_free(kpriv, SRW_MAX_KEYS * 32u);
+    return 0;
 }
 

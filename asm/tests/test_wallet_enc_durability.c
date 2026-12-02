@@ -19,6 +19,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <sys/stat.h>
 
 typedef unsigned char u8;
@@ -40,6 +41,7 @@ static void ev(const char* kind, const char* what){
 }
 int __real_rename(const char* a, const char* b);
 int __real_fsync(int fd);
+int __real_fcntl(int fd, int cmd, ...);
 int __real_unlink(const char* p);
 int __wrap_rename(const char* a, const char* b){
     const char* base = strrchr(b, '/'); ev("rename", base ? base + 1 : b);
@@ -48,6 +50,18 @@ int __wrap_rename(const char* a, const char* b){
 int __wrap_fsync(int fd){
     struct stat sb; ev("fsync", fstat(fd, &sb) == 0 && S_ISDIR(sb.st_mode) ? "dir" : "file");
     return __real_fsync(fd);
+}
+int __wrap_fcntl(int fd, int cmd, ...){
+#ifdef F_FULLFSYNC
+    if (cmd == F_FULLFSYNC){
+        struct stat sb; ev("fsync", fstat(fd, &sb) == 0 && S_ISDIR(sb.st_mode) ? "dir" : "file");
+        return __real_fcntl(fd, cmd);
+    }
+#endif
+    va_list ap; va_start(ap, cmd);
+    unsigned long arg = va_arg(ap, unsigned long);
+    va_end(ap);
+    return __real_fcntl(fd, cmd, arg);
 }
 int __wrap_unlink(const char* p){
     const char* base = strrchr(p, '/'); ev("unlink", base ? base + 1 : p);

@@ -115,10 +115,10 @@ int main(void){
       snprintf(cmd, sizeof cmd, "cd %s && printf 'pw7\\n' | BMC_WALLET_PASS= %s getaddress 2>&1", d3, WCLI);
       rc = run_sh(cmd, out, sizeof out);
       ck("...under the passphrase given, \"pw7\"", rc == 0 && strstr(out, "bc1q") != NULL);
-      /* CRY-6: the .pass file is 0600 and a symlink at its name is refused */
+      /* CRY-6 (hardened v0.6.0): wallet_cli init NEVER creates a plaintext .pass file at all */
       snprintf(path, sizeof path, "%s/data/bmcwallet.dat.pass", d3);
       struct stat psb;
-      ck("CRY-6 the .pass file is mode 0600", stat(path, &psb) == 0 && (psb.st_mode & 0777) == 0600);
+      ck("CRY-6 (v0.6.0) no plaintext .pass file is ever created", stat(path, &psb) != 0);
       char d4[900]; snprintf(d4, sizeof d4, "%s/link", DIR); mkdir(d4, 0700); snprintf(path, sizeof path, "%s/data", d4); mkdir(path, 0700);
       char victim[1000]; snprintf(victim, sizeof victim, "%s/victim.txt", d4);
       FILE* vf = fopen(victim, "w"); if (vf){ fputs("untouched\n", vf); fclose(vf); }
@@ -128,7 +128,6 @@ int main(void){
       snprintf(cmd, sizeof cmd, "cd %s && %s init pw-cry6-secret </dev/null 2>&1", d4, WCLI);
       rc = run_sh(cmd, out, sizeof out);
       ck("CRY-6 init still creates the wallet", rc == 0 && strstr(out, "mnemonic:") != NULL);
-      ck("CRY-6 ...and says the .pass file was not written", strstr(out, "could not write") != NULL);
       snprintf(cmd, sizeof cmd, "cat %s", victim); run_sh(cmd, out, sizeof out);
       ck("CRY-6 the symlink's target did NOT receive the passphrase", strstr(out, "pw-cry6-secret") == NULL && strstr(out, "untouched") != NULL); }
     printf("== bmc_cli: -stdinwalletpassphrase / -stdin (Core semantics) ==\n");

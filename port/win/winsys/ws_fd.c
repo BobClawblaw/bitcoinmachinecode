@@ -1375,21 +1375,43 @@ static i64 do_rwv(int fd, const struct l_iovec *iov, int cnt, i64 pos, int write
 	return total;
 }
 
+typedef long (WINAPI *bcrypt_gen_random_fn)(PVOID, PUCHAR, ULONG, ULONG);
 typedef BOOLEAN (WINAPI *rtlgenrandom_fn)(PVOID, ULONG);
 static i64 fill_random(void *buf, size_t n)
 {
-	static rtlgenrandom_fn fn;
-	if (!fn) {
-		HMODULE m = LoadLibraryW(L"advapi32.dll");
-		fn = m ? (rtlgenrandom_fn)(void *)GetProcAddress(m, "SystemFunction036") : NULL;
-		if (!fn)
-			return -L_EIO;
+	static volatile PVOID bc_fn_ptr;
+	static volatile PVOID rtl_fn_ptr;
+	static volatile LONG rng_init_state; /* 0=uninit, 1=initing, 2=done */
+	if (InterlockedCompareExchange(&rng_init_state, 0, 0) != 2) {
+		while (InterlockedCompareExchange(&rng_init_state, 1, 0) == 1)
+			Sleep(0);
+		if (InterlockedCompareExchange(&rng_init_state, 1, 1) == 1) {
+			HMODULE bm = LoadLibraryW(L"bcrypt.dll");
+			PVOID bf = bm ? (PVOID)GetProcAddress(bm, "BCryptGenRandom") : NULL;
+			InterlockedExchangePointer(&bc_fn_ptr, bf);
+			if (!bf) {
+				HMODULE am = LoadLibraryW(L"advapi32.dll");
+				PVOID af = am ? (PVOID)GetProcAddress(am, "SystemFunction036") : NULL;
+				InterlockedExchangePointer(&rtl_fn_ptr, af);
+			}
+			InterlockedExchange(&rng_init_state, 2);
+		}
 	}
+	bcrypt_gen_random_fn bc = (bcrypt_gen_random_fn)InterlockedCompareExchangePointer(&bc_fn_ptr, NULL, NULL);
+	rtlgenrandom_fn rtl = bc ? NULL : (rtlgenrandom_fn)InterlockedCompareExchangePointer(&rtl_fn_ptr, NULL, NULL);
+	if (!bc && !rtl)
+		return -L_EIO;
 	size_t done = 0;
 	while (done < n) {
 		ULONG chunk = (n - done) > 0x10000000 ? 0x10000000 : (ULONG)(n - done);
-		if (!fn((char *)buf + done, chunk))
-			return -L_EIO;
+		if (bc) {
+			/* 0x00000002 = BCRYPT_USE_SYSTEM_PREFERRED_RNG */
+			if (bc(NULL, (PUCHAR)buf + done, chunk, 0x00000002u) < 0)
+				return -L_EIO;
+		} else {
+			if (!rtl((char *)buf + done, chunk))
+				return -L_EIO;
+		}
 		done += chunk;
 	}
 	return (i64)n;

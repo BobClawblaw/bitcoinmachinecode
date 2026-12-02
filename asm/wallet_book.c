@@ -30,6 +30,15 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include "bmc_fsync.h"
+
+static void book_fsync_dir(const char* path) {
+    char dir[1024]; snprintf(dir, sizeof dir, "%s", path);
+    char* sl = strrchr(dir, '/');
+    if (sl) { if (sl == dir) sl[1] = 0; else *sl = 0; } else { dir[0] = '.'; dir[1] = 0; }
+    int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dfd >= 0) { bmc_fsync_durable(dfd); close(dfd); }
+}
 
 #define BMCABK_MAGIC "BMCABK v1"
 
@@ -128,10 +137,13 @@ int book_set(const char* path, const char* label, const char* addr, int overwrit
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE* f = fopen_0600(tmp, 0);
     if (!f) { free(arr); return -1; }
-    fprintf(f, BMCABK_MAGIC "\n");
-    for (int i = 0; i < n; i++) fprintf(f, "%s %s\n", arr[i].label, arr[i].addr);
-    fclose(f);
-    if (rename(tmp, path) != 0) { remove(tmp); free(arr); return -1; }
+    int bad = fprintf(f, BMCABK_MAGIC "\n") < 0;
+    for (int i = 0; i < n && !bad; i++)
+        if (fprintf(f, "%s %s\n", arr[i].label, arr[i].addr) < 0) bad = 1;
+    if (!bad && (fflush(f) != 0 || bmc_fsync_durable(fileno(f)) != 0)) bad = 1;
+    if (fclose(f) != 0) bad = 1;
+    if (bad || rename(tmp, path) != 0) { remove(tmp); free(arr); return -1; }
+    book_fsync_dir(path);
     free(arr);
     return 0;
 }
@@ -148,10 +160,13 @@ int book_rm(const char* path, const char* label) {
     char tmp[1024]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE* f = fopen_0600(tmp, 0);
     if (!f) { free(arr); return -1; }
-    fprintf(f, BMCABK_MAGIC "\n");
-    for (int i = 0; i < n; i++) fprintf(f, "%s %s\n", arr[i].label, arr[i].addr);
-    fclose(f);
-    if (rename(tmp, path) != 0) { remove(tmp); free(arr); return -1; }
+    int bad = fprintf(f, BMCABK_MAGIC "\n") < 0;
+    for (int i = 0; i < n && !bad; i++)
+        if (fprintf(f, "%s %s\n", arr[i].label, arr[i].addr) < 0) bad = 1;
+    if (!bad && (fflush(f) != 0 || bmc_fsync_durable(fileno(f)) != 0)) bad = 1;
+    if (fclose(f) != 0) bad = 1;
+    if (bad || rename(tmp, path) != 0) { remove(tmp); free(arr); return -1; }
+    book_fsync_dir(path);
     free(arr);
     return 0;
 }

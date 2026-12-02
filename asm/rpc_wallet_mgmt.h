@@ -117,19 +117,23 @@ static int cmd_listwallets(rj_val** res){
 
 static int cmd_listwalletdir(rj_val** res){
     rj_val* arr = rj_arr();
-    /* the default wallet at the legacy root path... */
+    /* the default wallet at the legacy root path (plaintext or encrypted)... */
     { char b[512]; struct stat sb;
-      if (g_walletdir[0]) snprintf(b, sizeof b, "%s/%s", g_walletdir, WOP_WALLET_REL);
-      else snprintf(b, sizeof b, "data/%s", WOP_WALLET_REL);
-      int have = stat(b, &sb) == 0;
-      if (!have && !g_walletdir[0]){ snprintf(b, sizeof b, "%s", WOP_WALLET_REL); have = stat(b, &sb) == 0; }
+      const char* rels[2] = { "bmcwallet.enc", WOP_WALLET_REL };
+      int have = 0;
+      for (int k = 0; k < 2 && !have; k++){
+          if (g_walletdir[0]) snprintf(b, sizeof b, "%s/%s", g_walletdir, rels[k]);
+          else snprintf(b, sizeof b, "data/%s", rels[k]);
+          have = stat(b, &sb) == 0;
+          if (!have && !g_walletdir[0]){ snprintf(b, sizeof b, "%s", rels[k]); have = stat(b, &sb) == 0; }
+      }
       if (have){
           rj_val* e = rj_obj();
           rj_obj_set(e, "name", rj_str(WOP_WALLET_NAME));
           rj_obj_set(e, "warnings", rj_arr());
           rj_arr_push(arr, e);
       } }
-    /* ...plus every named wallet under wallets/ (key store or watch shell) */
+    /* ...plus every named wallet under wallets/ (encrypted, key store, or watch shell) */
     { char wdr[600]; snprintf(wdr, sizeof wdr, "%s/wallets", g_walletdir[0] ? g_walletdir : "data");
       const char* roots[2] = { g_walletdir[0] ? wdr : "data/wallets", g_walletdir[0] ? wdr : "wallets" };
       for (int r = 0; r < (g_walletdir[0] ? 1 : 2); r++){
@@ -138,8 +142,10 @@ static int cmd_listwalletdir(rj_val** res){
           while ((de = readdir(d))){
               if (de->d_name[0] == '.') continue;
               char b[600]; struct stat sb;
-              snprintf(b, sizeof b, "%s/%s/%s", roots[r], de->d_name, WOP_WALLET_REL);
+              snprintf(b, sizeof b, "%s/%s/bmcwallet.enc", roots[r], de->d_name);
               int have = stat(b, &sb) == 0;
+              if (!have){ snprintf(b, sizeof b, "%s/%s/%s", roots[r], de->d_name, WOP_WALLET_REL);
+                          have = stat(b, &sb) == 0; }
               if (!have){ snprintf(b, sizeof b, "%s/%s/%s", roots[r], de->d_name, WOP_WATCH_REL);
                           have = stat(b, &sb) == 0; }
               if (!have) continue;
@@ -201,59 +207,92 @@ static int wop_named_store_path(const char* name, const char* rel, char* buf, si
     return 0;
 }
 
-/* Switch the active wallet, deriving + installing the seed (or clearing it
- * for a watch-only shell). Resets every per-wallet cache. Returns 1, or 0
- * with ec/em set. */
+extern int  wenc_reset_dir(const char* dir);
+extern int  wenc_encrypt(const char* mn, const char* mn_pass, const char* wpass, long wplen);
+extern const unsigned char* wenc_seed(void);
+extern int  wcrypt_is_encrypted(const unsigned char* blob, long len);
+extern void sha256_full(unsigned char out[32], const void* msg, unsigned long len);
+
+static void wop_dirname_of(const char* path, char* out, size_t cap){
+    snprintf(out, cap, "%s", path);
+    char* sl = strrchr(out, '/');
+    if (sl){ if (sl == out) sl[1] = 0; else *sl = 0; }
+    else { out[0] = '.'; out[1] = 0; }
+}
+
+/* Switch the active wallet, deriving + installing the seed (or adopting its
+ * encrypted BMCWENC container locked, or clearing seed for watch-only).
+ * Resets and scrubs every per-wallet session cache. Returns 1, or 0 on error. */
 static int wop_activate(const char* name, long* ec, const char** em){
     static char perr[256];
     int is_default = (!name || !*name || !strcmp(name, WOP_WALLET_NAME));
-    char store[640]; int watch = 0;
+    char store[640], wdir[640]; int watch = 0, enc = 0;
     if (is_default){
         char b[512]; struct stat sb;
-        snprintf(b, sizeof b, "data/%s", WOP_WALLET_REL);
-        if (stat(b, &sb) != 0){ snprintf(b, sizeof b, "%s", WOP_WALLET_REL);
-                                 if (stat(b, &sb) != 0){
-            *ec = -18; *em = "Requested wallet does not exist or is not loaded"; return 0; } }
-        snprintf(store, sizeof store, "%s", b);
+        const char* root = g_walletdir[0] ? g_walletdir
+                         : (stat("data", &sb) == 0 && S_ISDIR(sb.st_mode)) ? "data" : ".";
+        snprintf(b, sizeof b, "%s/bmcwallet.enc", root);
+        if (stat(b, &sb) == 0){ snprintf(store, sizeof store, "%s", b); enc = 1; }
+        else if (!g_walletdir[0] && stat("bmcwallet.enc", &sb) == 0){ snprintf(store, sizeof store, "bmcwallet.enc"); enc = 1; }
+        else {
+            snprintf(b, sizeof b, "%s/%s", root, WOP_WALLET_REL);
+            if (stat(b, &sb) == 0) snprintf(store, sizeof store, "%s", b);
+            else if (!g_walletdir[0] && stat(WOP_WALLET_REL, &sb) == 0) snprintf(store, sizeof store, "%s", WOP_WALLET_REL);
+            else { *ec = -18; *em = "Requested wallet does not exist or is not loaded"; return 0; }
+        }
     } else {
         if (!wop_name_ok(name)) { *ec = -8; *em = "Invalid wallet name"; return 0; }
-        if (wop_named_store_path(name, WOP_WALLET_REL, store, sizeof store)) watch = 0;
+        if (wop_named_store_path(name, "bmcwallet.enc", store, sizeof store)) enc = 1;
+        else if (wop_named_store_path(name, WOP_WALLET_REL, store, sizeof store)) watch = 0;
         else if (wop_named_store_path(name, WOP_WATCH_REL, store, sizeof store)) watch = 1;
         else { *ec = -18; *em = "Requested wallet does not exist or is not loaded"; return 0; }
     }
+    wop_dirname_of(store, wdir, sizeof wdir);
     if (!g_aw_install_seed){
         *ec = -4; *em = "wallet switching is unavailable: no seed installer registered "
                         "(the standalone RPC daemon serves the boot wallet only)"; return 0; }
-    if (!watch){
-        static char mn[768], pass[256];
-        pass[0] = 0;
-        /* audit finding 2 -- see daemon/wallet_pass.c */
+    if (enc){
+        int wrc = wenc_reset_dir(wdir);
+        if (wrc != 1){
+            *ec = -18; *em = "Encrypted wallet file verification failed (corrupted or unreadable)";
+            return 0;
+        }
+        g_aw_install_seed(NULL);       /* locked until walletpassphrase */
+        g_aw_watchonly = 0;
+    } else if (!watch){
+        if (wenc_reset_dir(wdir) < 0){
+            *ec = -18; *em = "Encrypted wallet file verification failed (corrupted or unreadable)";
+            return 0;
+        }
+        char mn[768], pass[256];
+        memset(mn, 0, sizeof mn); memset(pass, 0, sizeof pass);
+        /* audit finding 2 -- file-encryption password ONLY, NEVER conflated with BIP39 passphrase */
         wallet_pass_load(pass, (int)sizeof pass, 0);
         if (wallet_store_load(store, mn, (int)sizeof mn, pass, (int)sizeof pass) != 0){
-            memset(mn, 0, sizeof mn); memset(pass, 0, sizeof pass);
+            secure_zero(mn, sizeof mn); secure_zero(pass, sizeof pass);
             snprintf(perr, sizeof perr, "Wallet file verification failed. Failed to load "
                      "wallet store %.120s (encrypted? set BMC_WALLET_PASS or walletpassfile=)", store);
             *ec = -18; *em = perr; return 0;
         }
-        static unsigned char seed[64];
-        wallet_mnemonic_seed(seed, mn, pass[0] ? pass : NULL, pass[0] ? (long)strlen(pass) : 0);
-        memset(mn, 0, sizeof mn); memset(pass, 0, sizeof pass);
+        secure_zero(pass, sizeof pass);
+        unsigned char seed[64];
+        long srok = wallet_mnemonic_seed(seed, mn, NULL, 0);
+        secure_zero(mn, sizeof mn);
+        if (srok <= 0){
+            secure_zero(seed, sizeof seed);
+            *ec = -18; *em = "Wallet seed derivation failed"; return 0;
+        }
         g_aw_install_seed(seed);
-        memset(seed, 0, sizeof seed);
+        secure_zero(seed, sizeof seed);
         g_aw_watchonly = 0;
     } else {
+        (void)wenc_reset_dir("");
         g_aw_install_seed(NULL);       /* no keys: watch-only */
         g_aw_watchonly = 1;
     }
     if (is_default){ g_aw_state = 0; g_aw_name[0] = 0; }
     else { g_aw_state = 1; snprintf(g_aw_name, sizeof g_aw_name, "%s", name); }
-    /* H-18: wipe added HD xprvs before switching wallets so keys never bleed across wallets. */
-    { volatile unsigned char* vp = (volatile unsigned char*)g_hdk;
-      for (size_t zi = 0; zi < sizeof g_hdk; zi++) vp[zi] = 0;
-      g_hdk_n = 0; }
-    wop_records_invalidate();
-    wop_watch_keys_invalidate();
-    wop_idx_invalidate();
+    wop_session_reset();
     return 1;
 }
 
@@ -273,21 +312,17 @@ static int cmd_loadwallet(const rj_val* params, long* ec, const char** em, rj_va
 
 static int cmd_unloadwallet(const rj_val* params, long* ec, const char** em, rj_val** res){
     const char* cur = rpc_wops_active_wallet_name();
-    if (!cur || (g_aw_state == 0 && !wop_exists(WOP_WALLET_REL)))
+    if (!cur || (g_aw_state == 0 && !wop_exists(WOP_WALLET_REL) && !wop_exists("bmcwallet.enc")))
         return wop_err(ec, em, -18, "Requested wallet does not exist or is not loaded");
     const char* name = wop_str_arg(params, 0);
     if (name && *name && strcmp(name, cur))
         return wop_err(ec, em, -18, "Requested wallet does not exist or is not loaded");
     if (!g_aw_install_seed)
         return wop_err(ec, em, -4, "wallet switching is unavailable: no seed installer registered");
+    (void)wenc_reset_dir("");
     g_aw_install_seed(NULL);
     g_aw_state = 2; g_aw_name[0] = 0; g_aw_watchonly = 0;
-    { volatile unsigned char* vp = (volatile unsigned char*)g_hdk;
-      for (size_t zi = 0; zi < sizeof g_hdk; zi++) vp[zi] = 0;
-      g_hdk_n = 0; }
-    wop_records_invalidate();
-    wop_watch_keys_invalidate();
-    wop_idx_invalidate();
+    wop_session_reset();
     rj_val* o = rj_obj();
     rj_obj_set(o, "warnings", rj_arr());
     *res = o;
@@ -306,12 +341,14 @@ static int cmd_createwallet(const rj_val* params, long* ec, const char** em, rj_
     int disable_priv = 0, blank = 0;
     if (params->nitems >= 2 && params->items[1]->typ == RJ_BOOL && !strcmp(params->items[1]->str,"1")) disable_priv = 1;
     if (params->nitems >= 3 && params->items[2]->typ == RJ_BOOL && !strcmp(params->items[2]->str,"1")) blank = 1;
+    const char* pass = NULL;
     if (params->nitems >= 4 && params->items[3]->typ == RJ_STR && params->items[3]->str[0])
-        return wop_err(ec, em, -4,
-            "wallet creation with a passphrase is not supported for named wallets on "
-            "this node; at-rest encryption serves the default wallet (encryptwallet)");
+        pass = params->items[3]->str;
+    if (pass && (disable_priv || blank))
+        return wop_err(ec, em, -8, "Passphrase cannot be set on a watch-only or blank wallet");
     char st[640];
-    if (wop_named_store_path(name, WOP_WALLET_REL, st, sizeof st) ||
+    if (wop_named_store_path(name, "bmcwallet.enc", st, sizeof st) ||
+        wop_named_store_path(name, WOP_WALLET_REL, st, sizeof st) ||
         wop_named_store_path(name, WOP_WATCH_REL, st, sizeof st)){
         snprintf(perr, sizeof perr, "Wallet \"%s\" already exists.", name);
         return wop_err(ec, em, -4, perr);
@@ -321,16 +358,24 @@ static int cmd_createwallet(const rj_val* params, long* ec, const char** em, rj_
         return wop_err(ec, em, -4, "could not create the wallet directory");
     if (disable_priv || blank){
         char b[720]; snprintf(b, sizeof b, "%s/%s", dir, WOP_WATCH_REL);
-        FILE* f = fopen(b, "w");
-        if (!f) return wop_err(ec, em, -4, "could not write the wallet");
-        fputs("BMCWATCH v1\n", f); fclose(f);
+        const char* body = "BMCWATCH v1\n";
+        if (!wop_write_file_durable(b, body, strlen(body)))
+            return wop_err(ec, em, -4, "could not write the wallet");
+    } else if (pass){
+        char mn[256];
+        if (!wallet_mnemonic_generate(mn))
+            return wop_err(ec, em, -4, "mnemonic generation failed");
+        (void)wenc_reset_dir(dir);
+        int ok = wenc_encrypt(mn, NULL, pass, (long)strlen(pass));
+        secure_zero(mn, sizeof mn);
+        if (ok != 1) return wop_err(ec, em, -4, "could not encrypt the new wallet");
     } else {
         char mn[256];
         if (!wallet_mnemonic_generate(mn))
             return wop_err(ec, em, -4, "mnemonic generation failed");
         char b[720]; snprintf(b, sizeof b, "%s/%s", dir, WOP_WALLET_REL);
         int rc = wallet_store_create(b, mn, "");
-        memset(mn, 0, sizeof mn);
+        secure_zero(mn, sizeof mn);
         if (rc != 0) return wop_err(ec, em, -4, "could not write the wallet store");
     }
     if (!wop_activate(name, ec, em)) return 0;   /* Core loads on create */
@@ -340,9 +385,47 @@ static int cmd_createwallet(const rj_val* params, long* ec, const char** em, rj_
     if (disable_priv || blank)
         rj_arr_push(w, rj_str("watch-only wallet: import descriptors with "
                               "importdescriptors, then rescanblockchain"));
+    else if (pass)
+        rj_arr_push(w, rj_str("encrypted wallet created locked; use walletpassphrase to unlock"));
     rj_obj_set(o, "warnings", w);
     *res = o;
     return 1;
+}
+
+#define WOP_BAK_MAGIC "BMCWBAK1"
+static int wop_bak_name_ok(const char* name){
+    static const char* const ALLOW[] = {
+        "bmcwallet.enc", "bmcwallet.dat", "bmcwallet.watch",
+        "walletkeys.dat", "wallet.types", "descriptors.dat",
+        "wallet.idx", "labels.dat", "walletflags.dat",
+        "bumped.dat", "abandoned.dat", NULL
+    };
+    for (int i = 0; ALLOW[i]; i++) if (!strcmp(name, ALLOW[i])) return 1;
+    return 0;
+}
+
+static unsigned char* wop_read_all_file(const char* path, size_t* len_out){
+    *len_out = 0;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    struct stat sb;
+    if (fstat(fd, &sb) != 0 || sb.st_size < 0 || sb.st_size > (off_t)(16u << 20)){
+        close(fd); return NULL;
+    }
+    size_t sz = (size_t)sb.st_size;
+    unsigned char* buf = (unsigned char*)malloc(sz ? sz : 1);
+    if (!buf){ close(fd); return NULL; }
+    size_t off = 0;
+    while (off < sz){
+        ssize_t r = read(fd, buf + off, sz - off);
+        if (r < 0){ if (errno == EINTR) continue; free(buf); close(fd); return NULL; }
+        if (r == 0) break;
+        off += (size_t)r;
+    }
+    close(fd);
+    if (off != sz){ free(buf); return NULL; }
+    *len_out = sz;
+    return buf;
 }
 
 static int cmd_restorewallet(const rj_val* params, long* ec, const char** em, rj_val** res){
@@ -354,50 +437,123 @@ static int cmd_restorewallet(const rj_val* params, long* ec, const char** em, rj
     if (!wop_name_ok(name) || !strcmp(name, WOP_WALLET_NAME))
         return wop_err(ec, em, -8, "Invalid wallet name");
     char st[640];
-    if (wop_named_store_path(name, WOP_WALLET_REL, st, sizeof st) ||
+    if (wop_named_store_path(name, "bmcwallet.enc", st, sizeof st) ||
+        wop_named_store_path(name, WOP_WALLET_REL, st, sizeof st) ||
         wop_named_store_path(name, WOP_WATCH_REL, st, sizeof st)){
         snprintf(perr, sizeof perr, "Wallet \"%s\" already exists.", name);
         return wop_err(ec, em, -36, perr);      /* Core: RPC_WALLET_ALREADY_EXISTS */
     }
-    /* An exportwatchonlywallet file is also a valid backup -- Core says so
-     * explicitly ("can be imported into another node using restorewallet"),
-     * and it installs a WATCH-ONLY wallet rather than a seed one. Detected by
-     * its header so the two kinds cannot be confused. */
-    int watch_export = 0;
-    { FILE* bf = fopen(backup, "r");
-      if (bf){ char hdr[64]; hdr[0] = 0;
-               if (fgets(hdr, sizeof hdr, bf) &&
-                   !strncmp(hdr, WOP_WATCH_EXPORT_MAGIC, strlen(WOP_WATCH_EXPORT_MAGIC)))
-                   watch_export = 1;
-               fclose(bf); } }
 
-    /* prove the backup loads BEFORE installing it */
-    if (!watch_export)
-    { char mn[768], ps[256]; ps[0] = 0;
-      if (wallet_store_load(backup, mn, (int)sizeof mn, ps, (int)sizeof ps) != 0){
-          memset(mn, 0, sizeof mn);
-          return wop_err(ec, em, -18, "Backup file does not exist or is not a wallet store"); }
-      memset(mn, 0, sizeof mn); memset(ps, 0, sizeof ps); }
-    char dir[640];
-    if (!wop_wallet_mkdir(name, dir, sizeof dir))
-        return wop_err(ec, em, -4, "could not create the wallet directory");
-    if (watch_export){
-        /* the marker makes it a watch-only wallet; the descriptors are the
-         * export's body, with the header line dropped */
-        char mk[720]; snprintf(mk, sizeof mk, "%s/%s", dir, WOP_WATCH_REL);
-        FILE* mf = fopen(mk, "w");
-        if (!mf) return wop_err(ec, em, -4, "could not write the wallet");
-        fputs("BMCWATCH v1\n", mf); fclose(mf);
-        char dp[720]; snprintf(dp, sizeof dp, "%s/%s", dir, WOP_DESCS_REL);
-        FILE* in = fopen(backup, "r"); FILE* outf = in ? fopen(dp, "w") : NULL;
-        if (!in || !outf){ if (in) fclose(in); if (outf) fclose(outf);
-            return wop_err(ec, em, -4, "could not copy the exported descriptors"); }
-        char line[512]; int first = 1;
-        while (fgets(line, sizeof line, in)){
-            if (first){ first = 0; continue; }      /* drop the header */
-            fputs(line, outf);
+    size_t blen = 0;
+    unsigned char* bbuf = wop_read_all_file(backup, &blen);
+    if (!bbuf || blen == 0){
+        free(bbuf);
+        return wop_err(ec, em, -18, "Backup file does not exist or cannot be read");
+    }
+
+    /* 1. BMCWBAK1 versioned checksummed container */
+    if (blen >= 8 + 4 + 32 && !memcmp(bbuf, WOP_BAK_MAGIC, 8)){
+        unsigned char want_hash[32];
+        sha256_full(want_hash, bbuf, (unsigned long)(blen - 32));
+        if (memcmp(want_hash, bbuf + blen - 32, 32) != 0){
+            secure_zero(bbuf, blen); free(bbuf);
+            return wop_err(ec, em, -18, "Backup container checksum verification failed");
         }
-        fclose(in); fclose(outf);
+        size_t body_end = blen - 32;
+        size_t p = 8;
+        unsigned int nfiles = (unsigned)bbuf[p] | ((unsigned)bbuf[p+1]<<8) |
+                              ((unsigned)bbuf[p+2]<<16) | ((unsigned)bbuf[p+3]<<24);
+        p += 4;
+        if (nfiles == 0 || nfiles > 32){
+            secure_zero(bbuf, blen); free(bbuf);
+            return wop_err(ec, em, -18, "Invalid backup container");
+        }
+        /* Pass 1: validate every entry before creating directory or writing anything */
+        size_t q = p; int has_primary = 0;
+        for (unsigned int i = 0; i < nfiles; i++){
+            if (q + 2 > body_end){ secure_zero(bbuf, blen); free(bbuf); return wop_err(ec, em, -18, "Truncated backup container"); }
+            unsigned int nlen = (unsigned)bbuf[q] | ((unsigned)bbuf[q+1]<<8); q += 2;
+            if (nlen == 0 || nlen >= 64 || q + nlen + 8 > body_end){ secure_zero(bbuf, blen); free(bbuf); return wop_err(ec, em, -18, "Corrupt backup container entry"); }
+            char fn[64]; memcpy(fn, bbuf + q, nlen); fn[nlen] = 0; q += nlen;
+            if (!wop_bak_name_ok(fn)){ secure_zero(bbuf, blen); free(bbuf); return wop_err(ec, em, -18, "Disallowed filename in backup container"); }
+            unsigned long long dlen = 0;
+            for (int b = 0; b < 8; b++) dlen |= ((unsigned long long)bbuf[q+b]) << (8*b);
+            q += 8;
+            if (dlen > body_end - q){ secure_zero(bbuf, blen); free(bbuf); return wop_err(ec, em, -18, "Truncated backup container data"); }
+            if (!strcmp(fn, "bmcwallet.enc")){
+                if (!wcrypt_is_encrypted(bbuf + q, (long)dlen)){ secure_zero(bbuf, blen); free(bbuf); return wop_err(ec, em, -18, "Invalid encrypted wallet inside backup container"); }
+                has_primary = 1;
+            } else if (!strcmp(fn, WOP_WALLET_REL) || !strcmp(fn, WOP_WATCH_REL)) has_primary = 1;
+            q += (size_t)dlen;
+        }
+        if (q != body_end || !has_primary){
+            secure_zero(bbuf, blen); free(bbuf);
+            return wop_err(ec, em, -18, "Malformed backup container");
+        }
+        char dir[640];
+        if (!wop_wallet_mkdir(name, dir, sizeof dir)){
+            secure_zero(bbuf, blen); free(bbuf);
+            return wop_err(ec, em, -4, "could not create the wallet directory");
+        }
+        q = p;
+        for (unsigned int i = 0; i < nfiles; i++){
+            unsigned int nlen = (unsigned)bbuf[q] | ((unsigned)bbuf[q+1]<<8); q += 2;
+            char fn[64]; memcpy(fn, bbuf + q, nlen); fn[nlen] = 0; q += nlen;
+            unsigned long long dlen = 0;
+            for (int b = 0; b < 8; b++) dlen |= ((unsigned long long)bbuf[q+b]) << (8*b);
+            q += 8;
+            char dst[768]; snprintf(dst, sizeof dst, "%s/%s", dir, fn);
+            if (!wop_write_file_durable(dst, bbuf + q, (size_t)dlen)){
+                secure_zero(bbuf, blen); free(bbuf);
+                return wop_err(ec, em, -4, "could not extract backup container");
+            }
+            q += (size_t)dlen;
+        }
+        secure_zero(bbuf, blen); free(bbuf);
+        if (!wop_activate(name, ec, em)) return 0;
+        rj_val* o = rj_obj();
+        rj_obj_set(o, "name", rj_str(name));
+        rj_obj_set(o, "warnings", rj_arr());
+        *res = o;
+        return 1;
+    }
+
+    /* 2. Raw BMCWENC1/2/3 encrypted container */
+    if (wcrypt_is_encrypted(bbuf, (long)blen)){
+        char dir[640];
+        if (!wop_wallet_mkdir(name, dir, sizeof dir)){
+            secure_zero(bbuf, blen); free(bbuf);
+            return wop_err(ec, em, -4, "could not create the wallet directory");
+        }
+        char dst[720]; snprintf(dst, sizeof dst, "%s/bmcwallet.enc", dir);
+        int ok = wop_write_file_durable(dst, bbuf, blen);
+        secure_zero(bbuf, blen); free(bbuf);
+        if (!ok) return wop_err(ec, em, -4, "could not copy the encrypted backup");
+        if (!wop_activate(name, ec, em)) return 0;
+        rj_val* o = rj_obj();
+        rj_obj_set(o, "name", rj_str(name));
+        rj_val* wn = rj_arr();
+        rj_arr_push(wn, rj_str("encrypted wallet restored locked; use walletpassphrase to unlock"));
+        rj_obj_set(o, "warnings", wn);
+        *res = o;
+        return 1;
+    }
+
+    /* 3. exportwatchonlywallet export file */
+    if (blen >= strlen(WOP_WATCH_EXPORT_MAGIC) &&
+        !memcmp(bbuf, WOP_WATCH_EXPORT_MAGIC, strlen(WOP_WATCH_EXPORT_MAGIC))){
+        char dir[640];
+        if (!wop_wallet_mkdir(name, dir, sizeof dir)){ free(bbuf); return wop_err(ec, em, -4, "could not create the wallet directory"); }
+        char mk[720]; snprintf(mk, sizeof mk, "%s/%s", dir, WOP_WATCH_REL);
+        const char* wm = "BMCWATCH v1\n";
+        if (!wop_write_file_durable(mk, wm, strlen(wm))){ free(bbuf); return wop_err(ec, em, -4, "could not write the wallet"); }
+        unsigned char* nl = (unsigned char*)memchr(bbuf, '\n', blen);
+        const unsigned char* body = nl ? (nl + 1) : (bbuf + blen);
+        size_t body_len = (size_t)((bbuf + blen) - body);
+        char dp[720]; snprintf(dp, sizeof dp, "%s/%s", dir, WOP_DESCS_REL);
+        int ok = wop_write_file_durable(dp, body, body_len);
+        free(bbuf);
+        if (!ok) return wop_err(ec, em, -4, "could not copy the exported descriptors");
         wop_watch_keys_invalidate();
         if (!wop_activate(name, ec, em)) return 0;
         rj_val* o = rj_obj();
@@ -410,14 +566,24 @@ static int cmd_restorewallet(const rj_val* params, long* ec, const char** em, rj
         return 1;
     }
 
+    /* 4. Legacy single-file BMCWAL v1/v2/v3 wallet store */
+    { char mn[768], ps[256]; memset(mn, 0, sizeof mn); memset(ps, 0, sizeof ps);
+      wallet_pass_load(ps, (int)sizeof ps, 0);
+      int ok = (wallet_store_load(backup, mn, (int)sizeof mn, ps, (int)sizeof ps) == 0);
+      secure_zero(mn, sizeof mn); secure_zero(ps, sizeof ps);
+      if (!ok){
+          secure_zero(bbuf, blen); free(bbuf);
+          return wop_err(ec, em, -18, "Backup file does not exist or is not a wallet store");
+      } }
+    char dir[640];
+    if (!wop_wallet_mkdir(name, dir, sizeof dir)){
+        secure_zero(bbuf, blen); free(bbuf);
+        return wop_err(ec, em, -4, "could not create the wallet directory");
+    }
     char dst[720]; snprintf(dst, sizeof dst, "%s/%s", dir, WOP_WALLET_REL);
-    FILE* in = fopen(backup, "rb"); FILE* outf = in ? fopen(dst, "wb") : NULL;
-    if (!in || !outf){ if (in) fclose(in); return wop_err(ec, em, -4, "could not copy the backup"); }
-    { char buf[4096]; size_t n;
-      while ((n = fread(buf, 1, sizeof buf, in)) > 0)
-          if (fwrite(buf, 1, n, outf) != n){ fclose(in); fclose(outf);
-              return wop_err(ec, em, -4, "could not copy the backup"); } }
-    fclose(in); fclose(outf);
+    int ok = wop_write_file_durable(dst, bbuf, blen);
+    secure_zero(bbuf, blen); free(bbuf);
+    if (!ok) return wop_err(ec, em, -4, "could not copy the backup");
     if (!wop_activate(name, ec, em)) return 0;
     rj_val* o = rj_obj();
     rj_obj_set(o, "name", rj_str(name));
@@ -431,16 +597,7 @@ typedef struct { char desc[512]; long range; long next; int script; } wop_desc_t
 static wop_desc_t g_wd[WOP_MAX_DESCS];
 static int  g_wd_n = -1;                  /* -1 = not loaded from file */
 static wscan_key* g_wk;                   /* descriptor-derived key window */
-/* WAL-6 (audit 2026-09-03): which DESCRIPTOR each window entry came from.
- * This used to be crammed into wscan_key.branch, whose bits mean something
- * else entirely -- WOT_CHAIN reads bit 0 as receive/change and WOT_TYPE reads
- * bits 4-5 as the address type -- so getaddressinfo reported `ischange` for a
- * watch-only wallet as the IMPORT-ORDER PARITY of the descriptor slot, and
- * `type` as whatever bits 4-5 of the slot index happened to be. A parallel
- * array rather than a new wscan_key field: that struct is shared with the
- * scanner and its records are persisted, so widening it is a format change
- * for a value only this window needs. */
-static unsigned char* g_wk_desc;          /* descriptor slot per window entry */
+static int  g_wk_cap;                     /* allocated capacity of g_wk */
 static int  g_wk_n = -1;
 static void wop_watch_keys_invalidate(void){ g_wd_n = -1; g_wk_n = -1; }
 
@@ -465,12 +622,16 @@ static int wop_descs_load(void){
     return g_wd_n;
 }
 static int wop_descs_save(void){
-    char pb[512]; FILE* f = fopen(wop_path(WOP_DESCS_REL, pb, sizeof pb), "w");
-    if (!f) return 0;
-    for (int i = 0; i < g_wd_n; i++)
-        fprintf(f, "%s\t%ld\t%ld\n", g_wd[i].desc, g_wd[i].range, g_wd[i].next);
-    fclose(f);
-    return 1;
+    char pb[512];
+    size_t cap = (size_t)(g_wd_n > 0 ? g_wd_n : 1) * 600 + 64;
+    char* body = (char*)malloc(cap);
+    if (!body) return 0;
+    size_t o = 0;
+    for (int i = 0; i < g_wd_n && o + 576 < cap; i++)
+        o += (size_t)snprintf(body + o, cap - o, "%s\t%ld\t%ld\n", g_wd[i].desc, g_wd[i].range, g_wd[i].next);
+    int ok = wop_write_file_durable(wop_path(WOP_DESCS_REL, pb, sizeof pb), body, o);
+    free(body);
+    return ok;
 }
 
 /* ==== output locks =======================================================
@@ -655,7 +816,10 @@ static int wop_account_xpub_t(const unsigned char seed[64], int t, char out[128]
     unsigned coin = wop_coin_type();
     unsigned acct[3] = {0x80000000u | purpose, 0x80000000u | coin, 0x80000000u};
     unsigned char k[32], c[32], pub[33], ser[78];
-    if (bip32_derive_path(k, c, seed, 64, acct, 3) != 1) return 0;
+    if (bip32_derive_path(k, c, seed, 64, acct, 3) != 1){
+        secure_zero(k, sizeof k); secure_zero(c, sizeof c);
+        return 0;
+    }
     /* parent fingerprint = first 4 of hash160(pubkey(m/<purpose>'/<coin>')) */
     unsigned par[2] = {0x80000000u | purpose, 0x80000000u | coin};
     unsigned char pk[32], pc[32], ppub[33], ph[20], fp[4] = {0,0,0,0};
@@ -664,8 +828,10 @@ static int wop_account_xpub_t(const unsigned char seed[64], int t, char out[128]
         hash160(ph, ppub, 33);
         memcpy(fp, ph, 4);
     }
+    secure_zero(pk, sizeof pk); secure_zero(pc, sizeof pc);
     scalar_to_pubkey(pub, k);
     bip32_extkey_serialize(ser, 0, 3, fp, 0x80000000u, c, pub, 33);
+    secure_zero(k, sizeof k); secure_zero(c, sizeof c);
     wop_stamp_extkey_version(ser, 0);
     base58check_encode(out, ser, 78);
     return 1;
@@ -680,17 +846,21 @@ static int wop_master_fp(const unsigned char seed[64], char out[9]){
     extern int bip32_master(unsigned char k[32], unsigned char c[32],
                             const unsigned char* seed, long seedlen);
     unsigned char k[32], c[32], pub[33], h[20];
-    if (bip32_master(k, c, seed, 64) != 1) return 0;
-    scalar_to_pubkey(pub, k);
-    hash160(h, pub, 33);
-    snprintf(out, 9, "%02x%02x%02x%02x", h[0], h[1], h[2], h[3]);
-    return 1;
+    int ok = (bip32_master(k, c, seed, 64) == 1);
+    if (ok){
+        scalar_to_pubkey(pub, k);
+        hash160(h, pub, 33);
+        snprintf(out, 9, "%02x%02x%02x%02x", h[0], h[1], h[2], h[3]);
+    }
+    secure_zero(k, sizeof k); secure_zero(c, sizeof c);
+    return ok;
 }
 int rpc_wops_master_fp(const void* seed, char out[9]){ return wop_master_fp((const unsigned char*)seed, out); }
 
 /* Standard BIP44/49/84/86 ranged account descriptor:
  *   wpkh([mfp/84h/<coin>h/0h]<xpub>/<0|1>/star)#checksum
  * Interoperable with Bitcoin Core, Sparrow, Electrum, Coldcard, Trezor, Ledger. */
+static unsigned wop_target_window(int t, int ch);
 static rj_val* wop_desc_entry_t(const unsigned char seed[64], int t, int is_change){
     char mfp[9], xpub[128];
     if (!wop_master_fp(seed, mfp)) return NULL;
@@ -715,8 +885,9 @@ static rj_val* wop_desc_entry_t(const unsigned char seed[64], int t, int is_chan
     rj_obj_set(e, "active", rj_bool(1));
     rj_obj_set(e, "internal", rj_bool(is_change));
     rj_val* rg = rj_arr();
+    unsigned lim = wop_target_window(t, is_change);
     rj_arr_push(rg, rj_numf("%d", 0));
-    rj_arr_push(rg, rj_numf("%d", 999));
+    rj_arr_push(rg, rj_numf("%u", lim > 0 ? lim - 1 : 999u));
     rj_obj_set(e, "range", rg);
     rj_obj_set(e, "next_index", rj_numf("%u", rpc_wops_peek_addr_index(t, is_change)));
     return e;
@@ -1001,8 +1172,12 @@ static int cmd_exportwatchonlywallet(const rj_val* params, const rpc_wallet* w,
             if (!e) continue;
             rj_val* d = rj_obj_get(e, "desc");
             if (d && d->str){
+                unsigned win = wop_target_window(t, ch);
+                unsigned nxt = rpc_wops_peek_addr_index(t, ch);
                 snprintf(descs[nd], sizeof descs[nd], "%s", d->str);
-                ranges[nd] = 1; nexts[nd] = 0; nd++;
+                ranges[nd] = (long)(win > 0 ? win - 1 : 0);
+                nexts[nd] = (long)nxt;
+                nd++;
             }
             rj_free(e);
         }
@@ -1022,18 +1197,38 @@ static int cmd_exportwatchonlywallet(const rj_val* params, const rpc_wallet* w,
     /* refuse to clobber: an export that silently overwrote a wallet file
      * would be the worst possible way to learn the path was wrong */
     { struct stat sb;
-      if (stat(dest, &sb) == 0)
+      if (lstat(dest, &sb) == 0)
           return wop_err(ec, em, -4, "the destination already exists; "
                                      "exportwatchonlywallet will not overwrite it"); }
 
-    FILE* f = fopen(dest, "w");
-    if (!f) return wop_err(ec, em, -4, "could not write the export file");
-    fputs(WOP_WATCH_EXPORT_MAGIC "\n", f);
-    for (int i = 0; i < nd; i++)
-        fprintf(f, "%s\t%ld\t%ld\n", descs[i], ranges[i], nexts[i]);
-    if (fflush(f) != 0 || fsync(fileno(f)) != 0){ fclose(f);
-        return wop_err(ec, em, -4, "could not flush the export file"); }
-    fclose(f);
+    { size_t bufcap = 64 + (size_t)nd * 560;
+      char* buf = (char*)malloc(bufcap);
+      if (!buf) return wop_err(ec, em, -7, "out of memory");
+      size_t off = (size_t)snprintf(buf, bufcap, "%s\n", WOP_WATCH_EXPORT_MAGIC);
+      for (int i = 0; i < nd && off < bufcap; i++){
+          int wlen = snprintf(buf + off, bufcap - off, "%s\t%ld\t%ld\n",
+                              descs[i], ranges[i], nexts[i]);
+          if (wlen < 0 || (size_t)wlen >= bufcap - off){ free(buf);
+              return wop_err(ec, em, -4, "export buffer overflow"); }
+          off += (size_t)wlen;
+      }
+      int fd = open(dest, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+      if (fd < 0){ free(buf);
+          return wop_err(ec, em, -4, "could not write the export file"); }
+      if (fchmod(fd, 0600) != 0){ close(fd); unlink(dest); free(buf);
+          return wop_err(ec, em, -4, "could not set export file permissions"); }
+      size_t wr = 0; int ok = 1;
+      while (wr < off){
+          ssize_t r = write(fd, buf + wr, off - wr);
+          if (r <= 0){ ok = 0; break; }
+          wr += (size_t)r;
+      }
+      if (ok && bmc_fsync_durable(fd) != 0) ok = 0;
+      if (close(fd) != 0) ok = 0;
+      free(buf);
+      if (!ok){ unlink(dest);
+          return wop_err(ec, em, -4, "could not flush the export file"); }
+      wop_fsync_dir(dest); }
 
     /* Core answers with the FULL path it wrote */
     char abs[1024];
@@ -1093,6 +1288,8 @@ static int cmd_walletlock(long* ec, const char** em){
         return wop_err(ec, em, -15,
             "Error: running with an unencrypted wallet, but walletlock was called.");
     wenc_lock();
+    if (g_aw_install_seed) g_aw_install_seed(NULL);
+    wop_session_reset();
     return 1;   /* Core returns null on success */
 }
 static int cmd_walletpassphrase(const rj_val* params, long* ec, const char** em){
@@ -1103,15 +1300,6 @@ static int cmd_walletpassphrase(const rj_val* params, long* ec, const char** em)
         params->items[0]->typ != RJ_STR || params->items[1]->typ != RJ_NUM)
         return wop_err(ec, em, -8, "walletpassphrase(passphrase, timeout)");
     const char* pass = params->items[0]->str;
-    /* ---- WAL-8 (audit 2026-09-03): Core's timeout semantics ----
-     * This was atol with `secs <= 0` refused under a non-Core message. Three
-     * divergences: Core ACCEPTS 0 (unlock, then relock at once), Core CLAMPS
-     * at MAX_SLEEP_TIME rather than trusting the number, and atol of a huge
-     * value saturates to LONG_MAX so time(NULL) + seconds OVERFLOWED --
-     * wrapping negative in practice, which made wenc_seed() treat the wallet
-     * as already expired on the very next access while this call had returned
-     * success. The user was told the wallet was unlocked for 68 years and it
-     * was locked immediately. */
     errno = 0;
     char* tend = 0;
     long long secs_ll = strtoll(params->items[1]->str, &tend, 10);
@@ -1120,24 +1308,19 @@ static int cmd_walletpassphrase(const rj_val* params, long* ec, const char** em)
         return wop_err(ec, em, -8, "Timeout cannot be negative.");
     if (secs_ll > WOP_MAX_SLEEP_TIME) secs_ll = WOP_MAX_SLEEP_TIME;   /* Core clamps */
     long secs = (long)secs_ll;
-    /* WAL-8: a zero timeout is handled HERE, not by passing 0 down.
-     * wenc_unlock reads seconds<=0 as "no timer, stay unlocked", and
-     * daemon/main.c's BOOT unlock relies on exactly that -- passing Core's 0
-     * through would have left the wallet unlocked forever instead of
-     * relocking, the precise opposite of what was asked. Core unlocks and
-     * schedules the relock for now, so with 0 the passphrase is verified and
-     * the wallet ends up locked. */
     if (secs == 0){
-        extern void wenc_lock(void);
         if (wenc_unlock(pass, (long)strlen(pass), 1) != 1)
             return wop_err(ec, em, -14,
                 "Error: The wallet passphrase entered was incorrect.");
         wenc_lock();
+        if (g_aw_install_seed) g_aw_install_seed(NULL);
+        wop_session_reset();
         return 1;
     }
     if (wenc_unlock(pass, (long)strlen(pass), secs) != 1)
         return wop_err(ec, em, -14,
             "Error: The wallet passphrase entered was incorrect.");
+    if (g_aw_install_seed) g_aw_install_seed(wenc_seed());
     return 1;
 }
 static int cmd_walletpassphrasechange(const rj_val* params, long* ec, const char** em){
@@ -1157,11 +1340,6 @@ static int cmd_walletpassphrasechange(const rj_val* params, long* ec, const char
 static int wop_named_active(void){ return g_aw_state == 1; }
 static int cmd_encryptwallet(const rj_val* params, const rpc_wallet* w,
                              long* ec, const char** em, rj_val** res){
-    if (wop_named_active())
-        return wop_err(ec, em, -4,
-            "at-rest encryption serves the DEFAULT wallet on this node "
-            "(daemon/wallet_enc_state.c is single-instance); load the default "
-            "wallet to encrypt it");
     if (wenc_is_encrypted())
         return wop_err(ec, em, -15,
             "Error: running with an encrypted wallet, but encryptwallet was called.");
@@ -1171,21 +1349,41 @@ static int cmd_encryptwallet(const rj_val* params, const rpc_wallet* w,
         return wop_err(ec, em, -8, "encryptwallet(passphrase)");
     const char* pass = params->items[0]->str;
     if (strlen(pass) < 1) return wop_err(ec, em, -8, "passphrase can not be empty");
-    static char mn[768], mp[256];
-    if (wenc_current_mnemonic(mn, sizeof mn, mp, sizeof mp) != 1)
-        return wop_err(ec, em, -4, "Error: could not read the wallet mnemonic to encrypt");
-    int r = wenc_encrypt(mn, mp[0]?mp:0, pass, (long)strlen(pass));
+    char mn[768], mp[256];
     memset(mn, 0, sizeof mn); memset(mp, 0, sizeof mp);
+    if (wop_named_active()){
+        /* Per-wallet encryption for named wallets: load mnemonic from wallets/<name>/bmcwallet.dat */
+        char store[640], wdir[640], fpass[256];
+        memset(fpass, 0, sizeof fpass);
+        if (!wop_named_store_path(g_aw_name, WOP_WALLET_REL, store, sizeof store))
+            return wop_err(ec, em, -4, "Error: could not locate the named wallet store to encrypt");
+        wallet_pass_load(fpass, (int)sizeof fpass, 0);
+        int ok = (wallet_store_load(store, mn, (int)sizeof mn, fpass, (int)sizeof fpass) == 0);
+        secure_zero(fpass, sizeof fpass);
+        if (!ok){
+            secure_zero(mn, sizeof mn);
+            return wop_err(ec, em, -4, "Error: could not read the named wallet mnemonic to encrypt");
+        }
+        wop_dirname_of(store, wdir, sizeof wdir);
+        (void)wenc_reset_dir(wdir);
+    } else {
+        if (wenc_current_mnemonic(mn, sizeof mn, mp, sizeof mp) != 1){
+            secure_zero(mn, sizeof mn); secure_zero(mp, sizeof mp);
+            return wop_err(ec, em, -4, "Error: could not read the wallet mnemonic to encrypt");
+        }
+    }
+    int r = wenc_encrypt(mn, mp[0]?mp:0, pass, (long)strlen(pass));
+    secure_zero(mn, sizeof mn); secure_zero(mp, sizeof mp);
     if (r != 1) return wop_err(ec, em, -4, "Error: failed to write the encrypted wallet");
+    if (g_aw_install_seed) g_aw_install_seed(NULL);
+    wop_session_reset();
     *res = rj_str("wallet encrypted; The wallet is now locked. Use walletpassphrase to unlock it.");
     return 1;
 }
 
 /* ==== rescan state =======================================================
- * abortrescan reports whether it aborted a rescan in progress. This node
- * never starts one, so `false` is not a stub -- it is the correct answer,
- * and the only answer this method could ever give here. */
-static int cmd_abortrescan(rj_val** res){ *res = rj_bool(0); return 1; }
+ * abortrescan reports whether it signaled an active rescan to abort. */
+static int cmd_abortrescan(rj_val** res){ *res = rj_bool(rpc_wops_abort_rescan()); return 1; }
 
 /* ==== keypoolrefill ======================================================
  * Core pre-generates keys so a locked wallet can still hand out addresses.
@@ -1196,76 +1394,80 @@ static int cmd_abortrescan(rj_val** res){ *res = rj_bool(0); return 1; }
 static int cmd_keypoolrefill(rj_val** res){ *res = rj_null(); return 1; }
 
 /* ==== backupwallet =======================================================
- * Really copies the file, and really fails if it cannot. */
+ * Atomic, checksummed BMCWBAK1 container (single-file) or complete atomic
+ * directory copy capturing primary store + all wallet metadata & companion
+ * keys, created 0600 + O_NOFOLLOW + F_FULLFSYNC + dir sync. */
 static int cmd_backupwallet(const rj_val* params, long* ec, const char** em, rj_val** res){
     const char* dest = wop_str_arg(params, 0);
     if (!dest || !dest[0]) return wop_err(ec, em, -8, "backupwallet requires a destination");
-    char pb[512];
-    /* ---- WAL-12 (audit 2026-09-03): back up the wallet that EXISTS ----
-     * This looked only for bmcwallet.dat. encryptwallet writes bmcwallet.enc
-     * and UNLINKS the plaintext, so `encryptwallet x; backupwallet /mnt/w.bak`
-     * answered -4 "No wallet file to back up" on a wallet that plainly exists.
-     *
-     * The second half is worse and is the reason this is not merely an error
-     * message: walletkeys.dat holds the xprvs added by addhdkey, and nothing
-     * here ever copied it. A backup of such a wallet was accepted, reported
-     * success, and SILENTLY OMITTED keys -- the operator learns that only when
-     * restoring. Silent partial backups are the failure mode a backup command
-     * must not have. */
     const char* primary_rel = wop_exists("bmcwallet.enc") ? "bmcwallet.enc"
-                            : (wop_exists(WOP_WALLET_REL) ? WOP_WALLET_REL : NULL);
+                            : (wop_exists(WOP_WALLET_REL) ? WOP_WALLET_REL
+                            : (wop_exists(WOP_WATCH_REL) ? WOP_WATCH_REL : NULL));
     if (!primary_rel) return wop_err(ec, em, -4, "No wallet file to back up");
-    int have_keys = wop_exists(WOP_HDKEYS_REL);
-    const char* src = wop_path(primary_rel, pb, sizeof pb);
-    /* Core accepts a directory and writes <dir>/<walletname> into it. */
-    char out[1024]; struct stat sb;
+
+    static const char* const COMPANIONS[] = {
+        WOP_HDKEYS_REL, "wallet.types", WOP_DESCS_REL, "wallet.idx",
+        WOP_LABELS_REL, WOP_FLAGS_REL, "bumped.dat", "abandoned.dat", NULL
+    };
+    const char* files[12]; int nfiles = 0;
+    files[nfiles++] = primary_rel;
+    for (int i = 0; COMPANIONS[i] && nfiles < 12; i++)
+        if (wop_exists(COMPANIONS[i])) files[nfiles++] = COMPANIONS[i];
+
+    struct stat sb;
     int dest_is_dir = (stat(dest, &sb) == 0 && S_ISDIR(sb.st_mode));
-    if (dest_is_dir)
-        snprintf(out, sizeof out, "%s/%s", dest, primary_rel);
-    else
-        snprintf(out, sizeof out, "%s", dest);
-    /* WAL-12: a single-file destination cannot carry the companion keys, so
-     * say so instead of writing an incomplete backup. A directory can, and
-     * does, below. */
-    if (have_keys && !dest_is_dir)
-        return wop_err(ec, em, -8,
-            "this wallet has added HD keys (walletkeys.dat) that a single-file backup "
-            "cannot carry -- pass a DIRECTORY as the destination so every file is copied");
-    FILE* in = fopen(src, "rb");
-    if (!in) return wop_err(ec, em, -4, "Cannot open the wallet file for reading");
-    /* H-19: create wallet backups owner-only (0600) with O_NOFOLLOW + fsync. */
-    int ofd = open(out, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-    FILE* o = ofd >= 0 ? fdopen(ofd, "wb") : NULL;
-    if (!o){ if (ofd >= 0) close(ofd); fclose(in); return wop_err(ec, em, -4, "Cannot open the backup destination for writing"); }
-    char buf[16384]; size_t n; int bad = 0;
-    while ((n = fread(buf, 1, sizeof buf, in)) > 0)
-        if (fwrite(buf, 1, n, o) != n){ bad = 1; break; }
-    if (ferror(in)) bad = 1;
-    if (fflush(o) != 0 || fsync(fileno(o)) != 0) bad = 1;
-    if (fclose(o) != 0) bad = 1;
-    fclose(in);
-    if (bad){ remove(out); return wop_err(ec, em, -4, "Backup failed while copying; destination removed"); }
-    /* WAL-12: the companion files, when the destination is a directory. */
-    if (dest_is_dir && have_keys){
-        char kp[512], kout[1024];
-        const char* ksrc = wop_path(WOP_HDKEYS_REL, kp, sizeof kp);
-        snprintf(kout, sizeof kout, "%s/%s", dest, WOP_HDKEYS_REL);
-        FILE* ki = fopen(ksrc, "rb");
-        if (!ki){ remove(out); return wop_err(ec, em, -4, "Cannot open walletkeys.dat for reading"); }
-        int kfd = open(kout, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-        FILE* ko = kfd >= 0 ? fdopen(kfd, "wb") : NULL;
-        if (!ko){ if (kfd >= 0) close(kfd); fclose(ki); remove(out);
-                  return wop_err(ec, em, -4, "Cannot write walletkeys.dat to the backup directory"); }
-        char kb[16384]; size_t kn; int kbad = 0;
-        while ((kn = fread(kb, 1, sizeof kb, ki)) > 0)
-            if (fwrite(kb, 1, kn, ko) != kn){ kbad = 1; break; }
-        if (ferror(ki)) kbad = 1;
-        if (fflush(ko) != 0 || fsync(fileno(ko)) != 0) kbad = 1;
-        if (fclose(ko) != 0) kbad = 1;
-        fclose(ki);
-        if (kbad){ remove(kout); remove(out);
-                   return wop_err(ec, em, -4, "Backup failed while copying walletkeys.dat; destination removed"); }
+    if (dest_is_dir){
+        for (int i = 0; i < nfiles; i++){
+            char sp[512], outp[1024];
+            const char* src = wop_path(files[i], sp, sizeof sp);
+            snprintf(outp, sizeof outp, "%s/%s", dest, files[i]);
+            size_t flen = 0;
+            unsigned char* fdata = wop_read_all_file(src, &flen);
+            if (!fdata) return wop_err(ec, em, -4, "Cannot open wallet file for reading");
+            int ok = wop_write_file_durable(outp, fdata, flen);
+            secure_zero(fdata, flen); free(fdata);
+            if (!ok) return wop_err(ec, em, -4, "Backup failed while copying to directory");
+        }
+        *res = rj_null();
+        return 1;
     }
+
+    /* Single-file atomic checksummed container BMCWBAK1 */
+    unsigned char* fdatas[12]; size_t flens[12];
+    memset(fdatas, 0, sizeof fdatas); memset(flens, 0, sizeof flens);
+    size_t total = 8 + 4 + 32;
+    for (int i = 0; i < nfiles; i++){
+        char sp[512];
+        const char* src = wop_path(files[i], sp, sizeof sp);
+        fdatas[i] = wop_read_all_file(src, &flens[i]);
+        if (!fdatas[i]){
+            for (int j = 0; j < i; j++){ secure_zero(fdatas[j], flens[j]); free(fdatas[j]); }
+            return wop_err(ec, em, -4, "Cannot open wallet file for reading");
+        }
+        total += 2 + strlen(files[i]) + 8 + flens[i];
+    }
+    unsigned char* pkg = (unsigned char*)malloc(total);
+    if (!pkg){
+        for (int i = 0; i < nfiles; i++){ secure_zero(fdatas[i], flens[i]); free(fdatas[i]); }
+        return wop_err(ec, em, -7, "out of memory");
+    }
+    size_t o = 0;
+    memcpy(pkg + o, WOP_BAK_MAGIC, 8); o += 8;
+    pkg[o++] = (unsigned char)nfiles; pkg[o++] = (unsigned char)(nfiles>>8);
+    pkg[o++] = (unsigned char)(nfiles>>16); pkg[o++] = (unsigned char)(nfiles>>24);
+    for (int i = 0; i < nfiles; i++){
+        size_t nl = strlen(files[i]);
+        pkg[o++] = (unsigned char)nl; pkg[o++] = (unsigned char)(nl>>8);
+        memcpy(pkg + o, files[i], nl); o += nl;
+        unsigned long long dl = (unsigned long long)flens[i];
+        for (int b = 0; b < 8; b++) pkg[o++] = (unsigned char)(dl >> (8*b));
+        if (flens[i]){ memcpy(pkg + o, fdatas[i], flens[i]); o += flens[i]; }
+        secure_zero(fdatas[i], flens[i]); free(fdatas[i]);
+    }
+    sha256_full(pkg + o, pkg, (unsigned long)o); o += 32;
+    int ok = wop_write_file_durable(dest, pkg, o);
+    secure_zero(pkg, o); free(pkg);
+    if (!ok) return wop_err(ec, em, -4, "Cannot open or write the backup destination");
     *res = rj_null();
     return 1;
 }

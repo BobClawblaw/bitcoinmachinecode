@@ -11,6 +11,7 @@ static volatile int g_rest_on = 0;
 #include "rpc_net.h"
 #include "rpc_json.h"
 #include "rpc_chain.h"      /* rpc_chain_method_lane: which chain methods need no execution lock */
+#include "daemon/secure_zero.h"
 
 #include <stdio.h>
 #include "daemon/log_ts.h"   /* 2026-09-29: the exec-lock lines are TIMES; stderr here carried no timestamp before */
@@ -1086,7 +1087,8 @@ static int rpc_method_class_p(const char* m, const rj_val* params){
         return RPC_CLASS_FAST;
     /* echo touches no shared state: Core Lightning's startup probe must not
      * queue behind a slow call holding the execution lock */
-    if (!strcmp(m, "echo") || !strcmp(m, "echojson") || !strcmp(m, "echoipc"))
+    if (!strcmp(m, "echo") || !strcmp(m, "echojson") || !strcmp(m, "echoipc") ||
+        !strcmp(m, "abortrescan"))
         return RPC_CLASS_FAST;
     return RPC_CLASS_EXCL;   /* getmempoolinfo took the read side until 2026-09-30; it is in the mempool lane now */
 }
@@ -1509,6 +1511,7 @@ static void* exec_thread(void* arg){
         pthread_mutex_unlock(&g_xq_lock);
         int do_ka = j.want_ka && g_run && (j.uses + 1 < RPC_KA_MAX_USES) && ka_has_room();
         int ok = respond_ka(j.cfd, j.buf + j.body_off, j.blen, do_ka);   /* socket write, no lock held */
+        if (j.buf) secure_zero(j.buf, j.body_off + j.blen);
         free(j.buf);
         if (do_ka && ok){
             if (!ka_park(j.cfd, j.src, j.uses + 1)) close(j.cfd);
@@ -1523,7 +1526,11 @@ static char* rpc_tls_req_buf(void){
     return t_rpc_req_buf;
 }
 
-static inline void rpc_drop_buf(int is_heap, char* buf){ if (is_heap) { free(buf); } }
+static inline void rpc_drop_buf_n(int is_heap, char* buf, size_t n){
+    if (buf && n) secure_zero(buf, n);
+    if (is_heap) free(buf);
+}
+#define rpc_drop_buf(ih, b) rpc_drop_buf_n((ih), (b), got)
 static void service_conn(int cfd, unsigned long long src, int uses) {
     if (uses == 0){
         int one = 1;

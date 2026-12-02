@@ -46,6 +46,21 @@ _hmac_sha512:
 	add	x24, sp, #0			/* x24 = kpad   (key buffer)  */
 	add	x25, sp, #128			/* x25 = tmp    (concat buf)  */
 
+	/* ---- v0.6.0: reject negative or oversize msglen (> 1032) ---- */
+	cmp	x23, #0
+	b.lt	.Lhmac_badmsg
+	cmp	x23, #1032
+	b.le	.Lhmac_msgok
+.Lhmac_badmsg:
+	mov	x9, xzr
+.Lhmac_zout:
+	strb	wzr, [x19, x9]
+	add	x9, x9, #1
+	cmp	x9, #64
+	b.lo	.Lhmac_zout
+	b	.Lhmac_done
+.Lhmac_msgok:
+
 	/* ---- effective key: if keylen > 128, replace with SHA512(key) ---- */
 	cmp	x21, #128
 	b.le	.Lhmac_keyok
@@ -139,19 +154,20 @@ _hmac_sha512:
 	mov	x2, #192
 	bl	_sha512_full
 
-	/* ---- CRY-4/WAL-3: zeroise kpad and tmp[0..255] ---- */
+	/* ---- CRY-4/WAL-3/v0.6.0: zeroise kpad (128B) and ALL of tmp (1160B) ---- */
 	mov	x9, xzr
 .Lhmac_zk:
-	strb	wzr, [x24, x9]
-	add	x9, x9, #1
+	str	xzr, [x24, x9]
+	add	x9, x9, #8
 	cmp	x9, #128
 	b.lo	.Lhmac_zk
 	mov	x9, xzr
 .Lhmac_zt:
-	strb	wzr, [x25, x9]
-	add	x9, x9, #1
-	cmp	x9, #256
+	str	xzr, [x25, x9]
+	add	x9, x9, #8
+	cmp	x9, #1160
 	b.lo	.Lhmac_zt
+.Lhmac_done:
 
 	add	sp, sp, #1296
 	ldp	x25, x26, [sp], #16

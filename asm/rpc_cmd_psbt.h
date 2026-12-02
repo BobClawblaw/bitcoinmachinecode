@@ -169,7 +169,7 @@ static long psbt_v2_emit(const unsigned char* v0, long v0len, unsigned char* out
     for (int i = 0; i < an; i++) gg[ggn++] = add[i];
     qsort(gg, (size_t)ggn, sizeof(psbt_kv), psbt_kv_cmp);
     long o = 0; memcpy(out, "psbt\xff", 5); o = 5;
-    o += psbt_ser_map(out + o, gg, ggn);
+    { long m = psbt_ser_map_b(out + o, cap - o, gg, ggn); if (m < 0) return -1; o += m; }
     /* inputs: fill previous txid/index (+sequence for a PSBT created here), sort */
     static const unsigned char K0E = 0x0e, K0F = 0x0f, K10 = 0x10, K03 = 0x03, K04 = 0x04;
     for (int i = 0; i < n_in; i++){
@@ -180,8 +180,8 @@ static long psbt_v2_emit(const unsigned char* v0, long v0len, unsigned char* out
         if (!has_f){ kv[n].k = &K0F; kv[n].kl = 1; kv[n].v = uin[i].op + 32; kv[n].vl = 4; n++; }
         if (!has_s && m->created){ kv[n].k = &K10; kv[n].kl = 1; kv[n].v = uin[i].op + 37; kv[n].vl = 4; n++; }   /* empty scriptSig: the sequence follows the 1-byte length */
         qsort(kv, (size_t)n, sizeof(psbt_kv), psbt_kv_cmp);
-        if (o + 40 > cap) return -1;
-        o += psbt_ser_map(out + o, kv, n);
+        long m2 = psbt_ser_map_b(out + o, cap - o, kv, n); if (m2 < 0) return -1;
+        o += m2;
     }
     { const unsigned char* q = utx + ost + cc;
       for (unsigned long i = 0; i < n_out; i++){
@@ -192,8 +192,8 @@ static long psbt_v2_emit(const unsigned char* v0, long v0len, unsigned char* out
         if (!has_a){ kv[n].k = &K03; kv[n].kl = 1; kv[n].v = amt; kv[n].vl = 8; n++; }
         if (!has_sc){ kv[n].k = &K04; kv[n].kl = 1; kv[n].v = sc; kv[n].vl = sl; n++; }
         qsort(kv, (size_t)n, sizeof(psbt_kv), psbt_kv_cmp);
-        if (o + 40 + (long)sl > cap) return -1;
-        o += psbt_ser_map(out + o, kv, n);
+        long m2 = psbt_ser_map_b(out + o, cap - o, kv, n); if (m2 < 0) return -1;
+        o += m2;
       } }
     return o;
 }
@@ -379,12 +379,12 @@ static int cmd_decodepsbt(const rj_val* params, long* ec, const char** em, rj_va
             if (kl>=1){ switch (key[0]){
                     case 0x00: { rj_val* t2=NULL; long e3; const char* m3;
                         if (rpc_chain_decode_rawtx(val,(long)vl,&t2,&e3,&m3)){ rj_obj_set(io,"non_witness_utxo",t2);
-                            /* this input's prevout value from the parent's vout[n] */
-                            if (i < d_nin && in_val < 0){ unsigned long vo = (unsigned long)d_uin[i].op[32] | ((unsigned long)d_uin[i].op[33]<<8) | ((unsigned long)d_uin[i].op[34]<<16) | ((unsigned long)d_uin[i].op[35]<<24);
-                                unsigned long q = 4; if (vl > 6 && val[4]==0 && val[5]==1) q = 6; unsigned long c2; unsigned long ni = srw_varint(val+q,&c2); q += c2;
-                                for (unsigned long k = 0; k < ni && q < vl; k++){ q += 36; unsigned long sl = srw_varint(val+q,&c2); q += c2 + sl + 4; }
-                                unsigned long no = srw_varint(val+q,&c2); q += c2;
-                                for (unsigned long k = 0; k < no && q + 8 <= vl; k++){ long long v = 0; for (int b = 0; b < 8; b++) v |= ((long long)val[q+b]) << (8*b); unsigned long sl = srw_varint(val+q+8,&c2); if (k == vo) in_val = v; q += 8 + c2 + sl; } } }
+                            /* Verify parent txid matches input outpoint before trusting its output value */
+                            if (i < d_nin && in_val < 0){
+                                unsigned long long nv = 0;
+                                if (psbt_verify_nwu(val, vl, d_uin[i].op, &nv, NULL, NULL))
+                                    in_val = (long long)nv;
+                            } }
                         break; }
                     case 0x01: if (vl >= 9){ long long v = 0; for (int b = 0; b < 8; b++) v |= ((long long)val[b]) << (8*b);
                         unsigned long c2; unsigned long sl = srw_varint(val+8,&c2);
@@ -479,9 +479,9 @@ static int cmd_combinepsbt(const rj_val* params, long* ec, const char** em, rj_v
     }
     static unsigned char out[220000]; long n=0;
     out[n++]=0x70;out[n++]=0x73;out[n++]=0x62;out[n++]=0x74;out[n++]=0xff;
-    n+=psbt_ser_map(out+n,gkv,gn);
-    for (long k=0;k<n_in;k++)  n+=psbt_ser_map(out+n,ikv[k],in_n[k]);
-    for (long k=0;k<n_out;k++) n+=psbt_ser_map(out+n,okv[k],out_n[k]);
+    { long m = psbt_ser_map_b(out+n, (long)sizeof out - n, gkv, gn); if (m < 0){ *ec=-22; *em="PSBT too large"; return 0; } n += m; }
+    for (long k=0;k<n_in;k++){ long m = psbt_ser_map_b(out+n, (long)sizeof out - n, ikv[k], in_n[k]); if (m < 0){ *ec=-22; *em="PSBT too large"; return 0; } n += m; }
+    for (long k=0;k<n_out;k++){ long m = psbt_ser_map_b(out+n, (long)sizeof out - n, okv[k], out_n[k]); if (m < 0){ *ec=-22; *em="PSBT too large"; return 0; } n += m; }
     char* b64=psbt_b64_out(out,n,&vm0); if(!b64){ *ec=-7; *em="oom"; return 0; }
     *result=rj_str(b64); free(b64);
     return 1;
@@ -506,29 +506,52 @@ static int cmd_joinpsbts(const rj_val* params, long* ec, const char** em, rj_val
         { psbt_v2meta vm; if (!psbt_load(arr->items[pi]->str, bufs[pi], sizeof bufs[pi], &blens[pi], &vm, ec, em)) return 0;
           if (vm.version >= 2){ *ec=-8; *em="joinpsbts only operates on version 0 PSBTs"; return 0; } }
         long p=5; psbt_kv g[PSBT_MAXKV]; int gn=psbt_parse_map(bufs[pi],blens[pi],&p,g,PSBT_MAXKV);
-        const unsigned char* utx=NULL;
-        for (int j=0;j<gn;j++) if (g[j].kl>=1 && g[j].k[0]==0x00){ utx=g[j].v; break; }
-        if (!utx){ *ec=-22; *em="TX decode failed"; return 0; }
-        /* parse this tx's inputs/outputs */
-        unsigned long cc; long q=4; unsigned long n_in=srw_varint(utx+q,&cc); q+=cc;
-        for (unsigned long k=0;k<n_in;k++){
-            memcpy(vin_buf+vin_n, utx+q, 36); vin_n+=36; q+=36;   /* outpoint */
-            unsigned long sl=srw_varint(utx+q,&cc); q+=cc+sl;      /* skip (empty) scriptSig */
-            vin_buf[vin_n++]=0x00;                                 /* empty scriptSig */
-            memcpy(vin_buf+vin_n, utx+q, 4); vin_n+=4; q+=4;       /* sequence */
+        const unsigned char* utx=NULL; unsigned long utxl=0;
+        for (int j=0;j<gn;j++) if (g[j].kl>=1 && g[j].k[0]==0x00){ utx=g[j].v; utxl=g[j].vl; break; }
+        if (!utx || utxl < 10){ *ec=-22; *em="TX decode failed"; return 0; }
+        /* parse this tx's inputs/outputs with strict bmc_cur_t bounds */
+        bmc_cur_t cur; bmc_cur_init(&cur, utx, (size_t)utxl);
+        if (!bmc_cur_skip(&cur, 4)){ *ec=-22; *em="TX decode failed"; return 0; }
+        uint64_t n_in = 0, n_out = 0;
+        if (!bmc_cur_cs_relaxed(&cur, &n_in) || n_in > PSBT_MAXIO){ *ec=-22; *em="TX decode failed"; return 0; }
+        for (uint64_t k=0;k<n_in;k++){
+            if (bmc_cur_rem(&cur) < 36 || vin_n + 41 > (long)sizeof vin_buf || total_in >= PSBT_MAXIO){
+                *ec=-22; *em="TX decode failed"; return 0;
+            }
+            memcpy(vin_buf+vin_n, cur.p, 36); vin_n+=36; bmc_cur_skip(&cur, 36);
+            uint64_t sl = 0;
+            if (!bmc_cur_cs_relaxed(&cur, &sl) || sl > bmc_cur_rem(&cur)){ *ec=-22; *em="TX decode failed"; return 0; }
+            bmc_cur_skip(&cur, (size_t)sl);
+            vin_buf[vin_n++]=0x00;
+            if (bmc_cur_rem(&cur) < 4){ *ec=-22; *em="TX decode failed"; return 0; }
+            memcpy(vin_buf+vin_n, cur.p, 4); vin_n+=4; bmc_cur_skip(&cur, 4);
             total_in++;
         }
-        unsigned long n_out=srw_varint(utx+q,&cc); q+=cc;
-        for (unsigned long k=0;k<n_out;k++){
-            long os=q; q+=8; unsigned long sl=srw_varint(utx+q,&cc); q+=cc+sl;   /* value + spk */
-            memcpy(vout_buf+vout_n, utx+os, q-os); vout_n+=(long)(q-os); total_out++;
+        if (!bmc_cur_cs_relaxed(&cur, &n_out) || n_out > PSBT_MAXIO){ *ec=-22; *em="TX decode failed"; return 0; }
+        for (uint64_t k=0;k<n_out;k++){
+            const unsigned char* os = cur.p;
+            uint64_t sl = 0;
+            if (!bmc_cur_skip(&cur, 8) || !bmc_cur_cs_relaxed(&cur, &sl) ||
+                sl > bmc_cur_rem(&cur) || !bmc_cur_skip(&cur, (size_t)sl)){
+                *ec=-22; *em="TX decode failed"; return 0;
+            }
+            size_t olen = (size_t)(cur.p - os);
+            if ((size_t)vout_n + olen > sizeof vout_buf || total_out >= PSBT_MAXIO){
+                *ec=-22; *em="PSBT too large to join"; return 0;
+            }
+            memcpy(vout_buf+vout_n, os, olen); vout_n+=(long)olen; total_out++;
         }
+        if (bmc_cur_rem(&cur) != 4){ *ec=-22; *em="TX decode failed"; return 0; }
         /* this PSBT's input/output maps, appended in order */
-        for (unsigned long k=0;k<n_in && tot_i<PSBT_MAXIO;k++){ imaps_n[tot_i]=psbt_parse_map(bufs[pi],blens[pi],&p,imaps[tot_i],PSBT_MAXKV); tot_i++; }
-        for (unsigned long k=0;k<n_out && tot_o<PSBT_MAXIO;k++){ omaps_n[tot_o]=psbt_parse_map(bufs[pi],blens[pi],&p,omaps[tot_o],PSBT_MAXKV); tot_o++; }
+        if (tot_i + (long)n_in > PSBT_MAXIO || tot_o + (long)n_out > PSBT_MAXIO){
+            *ec=-22; *em="PSBT too large to join"; return 0;
+        }
+        for (uint64_t k=0;k<n_in;k++){ imaps_n[tot_i]=psbt_parse_map(bufs[pi],blens[pi],&p,imaps[tot_i],PSBT_MAXKV); tot_i++; }
+        for (uint64_t k=0;k<n_out;k++){ omaps_n[tot_o]=psbt_parse_map(bufs[pi],blens[pi],&p,omaps[tot_o],PSBT_MAXKV); tot_o++; }
     }
     /* build merged unsigned tx: version 2, all inputs, all outputs, locktime 0 */
     static unsigned char tx[420000]; long t=0;
+    if (4 + 9 + vin_n + 9 + vout_n + 4 > (long)sizeof tx){ *ec=-22; *em="PSBT too large to join"; return 0; }
     tx[t++]=2;tx[t++]=0;tx[t++]=0;tx[t++]=0;
     t+=crt_varint(tx+t,(unsigned long long)total_in); memcpy(tx+t,vin_buf,vin_n); t+=vin_n;
     t+=crt_varint(tx+t,(unsigned long long)total_out); memcpy(tx+t,vout_buf,vout_n); t+=vout_n;
@@ -536,9 +559,10 @@ static int cmd_joinpsbts(const rj_val* params, long* ec, const char** em, rj_val
     /* serialize PSBT: magic | global(unsigned tx) | input maps | output maps */
     static unsigned char out[440000]; long n=0;
     out[n++]=0x70;out[n++]=0x73;out[n++]=0x62;out[n++]=0x74;out[n++]=0xff;
+    if (n + 2 + 9 + t + 1 > (long)sizeof out){ *ec=-22; *em="PSBT too large to join"; return 0; }
     out[n++]=0x01; out[n++]=0x00; n+=crt_varint(out+n,(unsigned long long)t); memcpy(out+n,tx,t); n+=t; out[n++]=0x00;
-    for (long k=0;k<tot_i;k++) n+=psbt_ser_map(out+n,imaps[k],imaps_n[k]);
-    for (long k=0;k<tot_o;k++) n+=psbt_ser_map(out+n,omaps[k],omaps_n[k]);
+    for (long k=0;k<tot_i;k++){ long m = psbt_ser_map_b(out+n, (long)sizeof out - n, imaps[k], imaps_n[k]); if (m < 0){ *ec=-22; *em="PSBT too large to join"; return 0; } n += m; }
+    for (long k=0;k<tot_o;k++){ long m = psbt_ser_map_b(out+n, (long)sizeof out - n, omaps[k], omaps_n[k]); if (m < 0){ *ec=-22; *em="PSBT too large to join"; return 0; } n += m; }
     char* b64=malloc((size_t)((n+2)/3)*4+1); if(!b64){ *ec=-7; *em="oom"; return 0; }
     crt_b64(b64,out,n); *result=rj_str(b64); free(b64);
     return 1;
@@ -582,61 +606,73 @@ static int cmd_analyzepsbt(const rj_val* params, long* ec, const char** em, rj_v
     static unsigned char buf[400000]; long blen; psbt_v2meta vm;
     if (!psbt_load(params->items[0]->str, buf, sizeof buf, &blen, &vm, ec, em)) return 0;
     long p=5; psbt_kv g[PSBT_MAXKV]; int gn=psbt_parse_map(buf,blen,&p,g,PSBT_MAXKV);
-    const unsigned char* utx=NULL;
-    for (int j=0;j<gn;j++) if (g[j].kl>=1 && g[j].k[0]==0x00){ utx=g[j].v; break; }
+    const unsigned char* utx=NULL; unsigned long utxl=0;
+    for (int j=0;j<gn;j++) if (g[j].kl>=1 && g[j].k[0]==0x00){ utx=g[j].v; utxl=g[j].vl; break; }
     rj_val* out=rj_obj();
-    if (!utx || vm.locktime_conflict){ rj_obj_set(out,"error",rj_str("PSBT cannot be made into a valid transaction")); *result=out; return 1; }
+    if (!utx || utxl < 10 || vm.locktime_conflict){ rj_obj_set(out,"error",rj_str("PSBT cannot be made into a valid transaction")); *result=out; return 1; }
 
-    unsigned long cc; long q=4; unsigned long n_in=srw_varint(utx+q,&cc); q+=cc;
+    bmc_cur_t cur; bmc_cur_init(&cur, utx, (size_t)utxl);
+    if (!bmc_cur_skip(&cur, 4)){ rj_obj_set(out,"error",rj_str("PSBT cannot be made into a valid transaction")); *result=out; return 1; }
+    uint64_t n_in = 0, n_out = 0;
+    if (!bmc_cur_cs_relaxed(&cur, &n_in)){ rj_obj_set(out,"error",rj_str("PSBT cannot be made into a valid transaction")); *result=out; return 1; }
     #define APSBT_MAXIN 5000
-    static unsigned long in_vout[APSBT_MAXIN];
-    if (n_in>APSBT_MAXIN){ *ec=-22; *em="PSBT too large"; return 0; }
-    for (unsigned long k=0;k<n_in;k++){
-        in_vout[k]=(unsigned long)(utx[q+32]|(utx[q+33]<<8)|(utx[q+34]<<16)|((unsigned long)utx[q+35]<<24));
-        q+=36; unsigned long sl=srw_varint(utx+q,&cc); q+=cc+sl+4;
+    static unsigned char in_op[APSBT_MAXIN][36];
+    if (n_in>APSBT_MAXIN){ rj_free(out); *ec=-22; *em="PSBT too large"; return 0; }
+    for (uint64_t k=0;k<n_in;k++){
+        uint64_t sl = 0;
+        if (bmc_cur_rem(&cur) < 36){ rj_obj_set(out,"error",rj_str("PSBT cannot be made into a valid transaction")); *result=out; return 1; }
+        memcpy(in_op[k], cur.p, 36);
+        bmc_cur_skip(&cur, 36);
+        if (!bmc_cur_cs_relaxed(&cur, &sl) || sl > bmc_cur_rem(&cur) ||
+            !bmc_cur_skip(&cur, (size_t)sl) || !bmc_cur_skip(&cur, 4)){
+            rj_obj_set(out,"error",rj_str("PSBT cannot be made into a valid transaction")); *result=out; return 1;
+        }
     }
-    unsigned long n_out=srw_varint(utx+q,&cc); long out_start=q; q+=cc;
+    const unsigned char* out_start_p = cur.p;
+    if (!bmc_cur_cs_relaxed(&cur, &n_out) || n_out > 100000){
+        rj_obj_set(out,"error",rj_str("PSBT cannot be made into a valid transaction")); *result=out; return 1;
+    }
     long long out_sum=0;
-    for (unsigned long k=0;k<n_out;k++){
-        long long v=0; for(int b=0;b<8;b++) v|=((long long)utx[q+b])<<(8*b);
-        out_sum+=v; q+=8; unsigned long sl=srw_varint(utx+q,&cc); q+=cc+sl;
+    for (uint64_t k=0;k<n_out;k++){
+        if (bmc_cur_rem(&cur) < 9){ rj_obj_set(out,"error",rj_str("PSBT cannot be made into a valid transaction")); *result=out; return 1; }
+        long long v=0; for(int b=0;b<8;b++) v|=((long long)cur.p[b])<<(8*b);
+        out_sum+=v; bmc_cur_skip(&cur, 8);
+        uint64_t sl = 0;
+        if (!bmc_cur_cs_relaxed(&cur, &sl) || sl > bmc_cur_rem(&cur) || !bmc_cur_skip(&cur, (size_t)sl)){
+            rj_obj_set(out,"error",rj_str("PSBT cannot be made into a valid transaction")); *result=out; return 1;
+        }
     }
-    long outs_bytes = q - out_start;   /* n_out varint + all output bodies */
+    long outs_bytes = (long)(cur.p - out_start_p);   /* n_out varint + all output bodies */
 
     rj_val* inputs=rj_arr();
     int psbt_next=APR_EXTRACTOR, all_utxo=1, all_signable=1, any_wit=0;
     long long in_sum=0;
-    long est_base = 4 + 4 + apsbt_vilen(n_in) + outs_bytes;   /* version+locktime+in_count+outputs */
+    long est_base = 4 + 4 + apsbt_vilen((unsigned long)n_in) + outs_bytes;   /* version+locktime+in_count+outputs */
     long est_wit = 0;
 
-    for (unsigned long i=0;i<n_in;i++){
+    for (uint64_t i=0;i<n_in;i++){
         psbt_kv kv[PSBT_MAXKV]; int nkv=psbt_parse_map(buf,blen,&p,kv,PSBT_MAXKV);
         rj_val* ia=rj_obj();
         const unsigned char* spk=NULL; unsigned long spklen=0; long long uval=-1;
         const unsigned char *fin_sig=NULL,*fin_wit=NULL,*redeem=NULL,*wscript=NULL,*nwu=NULL,*wu=NULL;
-        unsigned long fin_sig_l=0,fin_wit_l=0,redeem_l=0,wscript_l=0,wu_l=0;
+        unsigned long fin_sig_l=0,fin_wit_l=0,redeem_l=0,wscript_l=0;
         for (int j=0;j<nkv;j++){
             if (kv[j].kl!=1) continue;
             unsigned char t=kv[j].k[0];
             if (t==0x00) nwu=kv[j].v;
-            else if (t==0x01){ wu=kv[j].v; wu_l=kv[j].vl; }
+            else if (t==0x01) wu=kv[j].v;
             else if (t==0x04){ redeem=kv[j].v; redeem_l=kv[j].vl; }
             else if (t==0x05){ wscript=kv[j].v; wscript_l=kv[j].vl; }
             else if (t==0x07){ fin_sig=kv[j].v; fin_sig_l=kv[j].vl; }
             else if (t==0x08){ fin_wit=kv[j].v; fin_wit_l=kv[j].vl; }
         }
-        if (wu && wu_l>=9){ long long v=0; for(int b=0;b<8;b++) v|=((long long)wu[b])<<(8*b);
-            unsigned long sl=srw_varint(wu+8,&cc); spk=wu+8+cc; spklen=sl; uval=v; }
-        else if (nwu){
-            long qq=4; unsigned long ni=srw_varint(nwu+qq,&cc); qq+=cc;
-            for(unsigned long k=0;k<ni;k++){ qq+=36; unsigned long sl=srw_varint(nwu+qq,&cc); qq+=cc+sl+4; }
-            unsigned long no=srw_varint(nwu+qq,&cc); qq+=cc;
-            for(unsigned long k=0;k<no;k++){
-                long long v=0; for(int b=0;b<8;b++) v|=((long long)nwu[qq+b])<<(8*b);
-                unsigned long sl=srw_varint(nwu+qq+8,&cc);
-                if (k==in_vout[i]){ uval=v; spk=nwu+qq+8+cc; spklen=sl; }
-                qq+=8+cc+sl;
-            }
+        unsigned long long resolved_v = 0; int inv = 0;
+        if (psbt_resolve_utxo(kv, nkv, in_op[i], &resolved_v, &spk, &spklen, &inv)){
+            uval = (long long)resolved_v;
+        } else if (inv){
+            rj_free(ia); rj_free(inputs);
+            rj_obj_set(out,"error",rj_str("Invalid non_witness_utxo or witness_utxo mismatch"));
+            *result=out; return 1;
         }
         int has_utxo = (spk!=NULL);
         rj_obj_set(ia,"has_utxo", rj_bool(has_utxo));

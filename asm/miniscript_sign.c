@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include "miniscript.h"
 #include "miniscript_sign.h"
+#include "bmc_csprng.h"
+#include "daemon/secure_zero.h"
 typedef unsigned char u8;
 extern void hash160(u8 out[20], const void* in, long long len);
 extern int  wallet_ecdsa_sign(unsigned long long out_r[4], unsigned long long out_s[4], const u8 z[32], const u8 priv[32]);
@@ -82,14 +84,18 @@ static int s_sign(void* u, int key, u8* sig, size_t* siglen, size_t cap){
     }
     if (c->tap){
         if (cap < 65) return MS_AVAIL_NO;
-        u8 aux[32] = { 0 };
-        if (!bip340_sign(sig, c->z, 32, c->kpriv[k->kidx], aux)) return MS_AVAIL_NO;
+        u8 aux[32];
+        if (!bmc_csprng_fill(aux, sizeof aux)) return MS_AVAIL_NO;
+        int ok = bip340_sign(sig, c->z, 32, c->kpriv[k->kidx], aux);
+        secure_zero(aux, sizeof aux);
+        if (!ok) return MS_AVAIL_NO;
         if (c->hashtype){ sig[64] = (u8)c->hashtype; *siglen = 65; } else *siglen = 64;
         rec_sig(c, k->pub + 1, 32, sig, *siglen);
         return MS_AVAIL_YES;
     }
     if (cap < 74) return MS_AVAIL_NO;
-    unsigned long long r[4], s[4]; wallet_ecdsa_sign(r, s, c->z, c->kpriv[k->kidx]);
+    unsigned long long r[4], s[4];
+    if (wallet_ecdsa_sign(r, s, c->z, c->kpriv[k->kidx]) != 1) return MS_AVAIL_NO;
     int dl = der_signature_export(sig, r, s); sig[dl++] = (u8)c->hashtype; *siglen = (size_t)dl;
     rec_sig(c, k->pub, 33, sig, *siglen);
     return MS_AVAIL_YES;
