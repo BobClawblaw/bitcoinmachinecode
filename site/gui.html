@@ -14,7 +14,7 @@
   <meta property="og:image:width" content="1180">
   <meta property="og:image:height" content="760">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Desktop GUI (bmc-gui) - Bitcoin Machine Code (bmc) v0.4.0">
+  <meta name="twitter:title" content="Desktop GUI (bmc-gui) - Bitcoin Machine Code (bmc) v0.5.0">
   <meta name="twitter:description" content="Native cross-platform Rust wallet &amp; node GUI (~4.8 MB) for macOS, Linux &amp; Windows: Watch-Only + Hardware Signer (PSBT/HWI), Coin Control, BIP21 QR, bmcbitcoind-only.">
   <meta name="twitter:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/gui-overview.png">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
@@ -80,7 +80,7 @@
         <p style="margin-bottom:0;">
           In watch-only mode, <code>bmcbitcoind</code> and <code>bmc-gui</code> never hold private keys.
           Import output descriptors, verify receive addresses on your hardware screen (<code>walletdisplayaddress</code>), and sign via USB HWI or air-gapped <code>.psbt</code>/QR.
-          Hot-wallet custody remains <strong>experimental</strong> (even with <code>BMCWENC2</code> ChaCha20-Poly1305 AEAD) until independent human audits are completed.
+          Hot-wallet custody remains <strong>experimental</strong> (even with <code>BMCWENC3</code> Argon2id + ChaCha20-Poly1305 AEAD and <code>mlock</code>) until independent human audits are completed.
         </p>
       </div>
 

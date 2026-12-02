@@ -35,7 +35,9 @@ response to it.
 
 | | |
 |---|---|
-| [`audits/FUZZING_ATTESTATION.md`](audits/FUZZING_ATTESTATION.md) | dated cumulative continuous adversarial fuzzing ledger: 7.56B+ mutated executions across guard-paged x86-64/ARM64 assembly, ASan/UBSan C targets, and in-process Bitcoin Core v31.1 differential script fuzzing (768.8M+ cases, 0 mismatches), plus resolved fuzzing defects |
+| [`audits/AUDIT_SCOPE.md`](audits/AUDIT_SCOPE.md) | external security auditor onboarding guide mapping the ~15k LOC critical consensus, crypto, and P2P assembly attack surface (`v0.5.0`) |
+| [`audits/FUZZING_ATTESTATION.md`](audits/FUZZING_ATTESTATION.md) | dated cumulative continuous adversarial fuzzing ledger: 1.81T+ combined dual-ISA executions across 18 Linux x86-64 `BMC-GAUNTLET` + 6 macOS ARM64 targets and 196.23B+ in-process Bitcoin Core v32.1 differential checks (0 crashes/mismatches), plus Valgrind `ctgrind` constant-time proof |
+| [`audits/FORMAL_VERIFICATION_2026-11-29.md`](audits/FORMAL_VERIFICATION_2026-11-29.md) | full 4-suite formal verification attestation: 80/80 Z3 CT proofs (0 forced branches), 142/142 consensus arithmetic checks, 30/30 TLC2 + 42/42 crash recovery, and 19/19 CBMC parser/wallet proofs |
 | [`audits/CODE_AUDIT_2026-11-27.md`](audits/CODE_AUDIT_2026-11-27.md) | full 8-track codebase audit (~363k LOC / 258 files): 15 CRITICAL, 21 HIGH groups, 28 MEDIUM findings + architectural improvement roadmap |
 | [`audits/REMEDIATION_REPORT_2026-11-27.md`](audits/REMEDIATION_REPORT_2026-11-27.md) | complete Wave 1 + Wave 2 remediation report for the 2026-11-27 audit (15/15 CRITICAL, 21/21 HIGH, 12 MEDIUM fixed; 16-check regression suite; Linux x86-64, macOS ARM64 & live mainnet verification; PR #511) |
 | [`audits/SECURITY_AUDIT_2026-10-23.md`](audits/SECURITY_AUDIT_2026-10-23.md) | security review & formal verification across four areas (9 HIGH, 18 MEDIUM, 36 LOW, fixed in PRs #424–#435) |
@@ -63,7 +65,8 @@ project, in Markdown, HTML and BBCode forms of the same text.
 
 | | |
 |---|---|
-| [`reports/PROJECT_ASSESSMENT_2026-11-27.md`](reports/PROJECT_ASSESSMENT_2026-11-27.md) | **full honest project assessment (2026-11-27)**: verified codebase metrics & monolith analysis, where `bmc` beats and trails Bitcoin Core v31.1, the six barriers to becoming a legitimate production client, viability matrix by use case, and 4-phase roadmap ([web edition](https://bobclawblaw.github.io/bitcoinmachinecode/assessment.html)) |
+| [`reports/CORE32_VS_BMC_V030_2026-11-30.md`](reports/CORE32_VS_BMC_V030_2026-11-30.md) | **head-to-head paired benchmark vs Bitcoin Core v32.1**: from-genesis mainnet IBD (5h 09m vs 9h 44m, 2.30x less CPU, identical MuHash3072 at 978,196), 32-worker RPC latency, memory, and disk comparison |
+| [`reports/PROJECT_ASSESSMENT_2026-11-27.md`](reports/PROJECT_ASSESSMENT_2026-11-27.md) | **full honest project assessment (updated through `v0.5.0` on web)**: verified codebase metrics & monolith analysis, where `bmc` beats and trails Bitcoin Core v32.1, the six barriers to becoming a legitimate production client, viability matrix by use case, and 4-phase roadmap ([web edition](https://bobclawblaw.github.io/bitcoinmachinecode/assessment.html)) |
 | [`reports/MINED_TX_CORPUS.md`](reports/MINED_TX_CORPUS.md) | the mined-transaction corpus: 17 real chain transactions replayed at their own heights as a consensus-acceptance test, the two controls that prove the corpus discriminates, and the gap those controls left named |
 | [`reports/2026-09-27-core-vs-bmc-modules.md`](reports/2026-09-27-core-vs-bmc-modules.md) ([BBCode](reports/2026-09-27-core-vs-bmc-modules.bbcode)) | Bitcoin Machine Code vs Bitcoin Core, module by module: 31 of Core's own benchmarks side by side on one core -- ahead on the block archive, MuHash and Bech32, level on signatures and compact-block reconstruction, behind on the MuHash finalize inverse (66x), ElligatorSwift, ChaCha20, Base58; the other 28 Core bench files classified with reasons |
 | [`reports/2026-09-28-core-vs-bmc-modules.md`](reports/2026-09-28-core-vs-bmc-modules.md) ([BBCode](reports/2026-09-28-core-vs-bmc-modules.bbcode)) | The 2026-09-27 report rerun in full after the day's ports: ahead on Base58 (7.9x), MuHash (6x), ChaCha20 (2.4x), the archive, SHA-1 (1.6x); parity on signatures, SHA-512, RIPEMD-160, compact blocks; behind on the ECDH window (1.8x), filter construction (different work), 64-byte packets, long SHA-256 |
@@ -89,6 +92,9 @@ last); since then the notes here are the only summary layer.
 
 | | |
 |---|---|
+| [`releases/v0.5.0.md`](releases/v0.5.0.md) | **`v0.5.0` release notes (2026-12-02):** Linux `seccomp-bpf` + CFI, 21-parser cursor audit, txid-free `UNDO_TAG_V3` (-59.52% -> ~109.7 GB Core parity), auto-bounded IBD PSS, `BMCWENC3` Argon2id (64 MiB) + `mlock` + BIP329 labels, 200k real mainnet blocks via `libbitcoinkernel.so`, CycloneDX SBOM + SLSA + OSS-Fuzz scaffold, and 189/189 cross-arch symbol-parity gate |
+| [`releases/v0.2.0.md`](releases/v0.2.0.md) | **`v0.2.0` release notes:** native cross-platform Rust `bmc-gui`, P0 custody/HWI PSBT fixes, continuous fuzzing milestones, and download matrix |
+| [`releases/v0.1.0.md`](releases/v0.1.0.md) | **`v0.1.0` release notes:** initial tagged release, assembly-native cursor macros, AArch64 ABI auditor, and guard-paged fuzzers |
 | [`releases/2026-11-27-full-audit-remediation-and-pages.md`](releases/2026-11-27-full-audit-remediation-and-pages.md) | 2026-11-27 full 8-track code audit remediation (15 CRITICAL, 21 HIGH, 12 MEDIUM across x86-64, macOS ARM64 & CUDA; PR #511) and GitHub Pages documentation site |
 | [`releases/2026-09-05-interp-review.md`](releases/2026-09-05-interp-review.md) | interpreter review closed (14 of 17), MuHash re-verified and scripted, fresh clone builds, the mined-transaction corpus |
 | [`releases/2026-09-05-net10-addrbook.md`](releases/2026-09-05-net10-addrbook.md) | NET-10 closed: the address book stores who told us about an address and whether we connected to it; the last open MEDIUM |

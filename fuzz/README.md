@@ -1,19 +1,24 @@
-# `fuzz/` — Assembly-Native & In-Process Core Differential Fuzzing Suite
+# `fuzz/` - Assembly-Native & In-Process Core v32.1 Differential Fuzzing Suite
 
 This directory provides continuous adversarial fuzzing specifically engineered for
-`bmc`'s **assembly-first architecture**:
+`bmc`'s **assembly-first architecture** (`BMC-GAUNTLET`: 18 Linux x86-64 `libFuzzer`
+targets + 6 native macOS Apple Silicon AArch64 targets, plus `fuzz/bitcoinfuzz/` and
+`fuzz/oss-fuzz/` scaffolding):
 
 - **Double-sided `PROT_NONE` guard pages (`guard_buf.h`):** Places every fuzzed input
   flush against *both* an upper `PROT_NONE` page (catches 1-byte over-reads) and a
   lower `PROT_NONE` page (catches CompactSize negative-wrap pointer under-reads)
   when calling hand-written x86-64 NASM (`asm/*.asm`) or AArch64 (`port/osx/*.S`).
-- **In-process Bitcoin Core v31.1 differential fuzzing (`fuzz_script_diff_inproc.cpp`):**
-  Links `bmc`'s assembly `script_eval` directly against Core's `EvalScript` in the
-  same address space (zero pipe IPC overhead, 10k–50k+ exec/sec per core), asserting
-  exact verdict and final-stack parity on every mutated input.
+- **In-process Bitcoin Core v32.1 differential fuzzing (7 oracles):**
+  Links `bmc`'s assembly directly against Bitcoin Core v32.1 and `libsecp256k1` in
+  the same address space (zero pipe IPC overhead, up to 2.13M exec/sec per core),
+  asserting exact verdict and output parity on every mutated input (`EvalScript`,
+  `CTransaction`, `MuHash3072`, ECDSA/ElligatorSwift, `BIP324Cipher`, `bech32`/`CSHA256`,
+  and BIP158 `GCSFilter`).
 - **ASan + UBSan C boundary fuzzing:** Targets Miniscript (`fuzz_miniscript`),
-  wallet address validation + `CRIT-08` invariants (`fuzz_wallet_addr`), and
-  JSON-RPC parsing/rendering (`fuzz_rpc_json`).
+  wallet address validation + `CRIT-08` invariants (`fuzz_wallet_addr`),
+  JSON-RPC parsing/rendering (`fuzz_rpc_json`), cluster mempool, PSBT/descriptors,
+  coin selection, and stateful LSM UTXO chaos.
 
 ## Quick Commands
 
@@ -24,7 +29,7 @@ make -C fuzz replay
 # 2. Run a bounded adversarial mutation smoke campaign (25k inputs/target)
 make -C fuzz smoke
 
-# 3. Build & run the in-process Bitcoin Core v31.1 differential script fuzzer
+# 3. Build & run the in-process Bitcoin Core v32.1 differential script fuzzer
 make -C fuzz diff-inproc CORE_SRC=/path/to/bitcoin-core/source CORE_BUILD=/path/to/bitcoin-core/source/build
 ./fuzz/fuzz_script_diff_inproc --seconds=300 fuzz/corpus/script
 

@@ -72,7 +72,7 @@ def bmc_version() -> str:
         pat = re.search(r"NODE_VERSION_PATCH\s+(\d+)", txt).group(1)
         return f"v{maj}.{mn}.{pat}"
     except Exception:
-        return "v0.4.0"
+        return "v0.5.0"
 
 
 def fmt_short(n: int) -> str:

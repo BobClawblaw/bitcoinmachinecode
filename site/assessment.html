@@ -4,18 +4,18 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Full Technical Assessment &amp; Viability Analysis - Bitcoin Machine Code (bmc)</title>
-  <meta name="description" content="An honest, evidence-backed engineering assessment of Bitcoin Machine Code (bmc) v0.4.0 vs Bitcoin Core v32.1: live libbitcoinkernel verification, HTTP/1.1 keep-alive RPC benchmarks, codebase modularization, and remaining human-trust barriers.">
+  <meta name="description" content="An honest, evidence-backed engineering assessment of Bitcoin Machine Code (bmc) v0.5.0 vs Bitcoin Core v32.1: Linux seccomp-bpf + CFI, txid-free UNDO_TAG_V3 (-59.5%), BMCWENC3 Argon2id AEAD, 200k mainnet blocks via libbitcoinkernel.so, and remaining human-trust barriers.">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Bitcoin Machine Code (bmc)">
-  <meta property="og:title" content="Full Technical Assessment &amp; Viability Analysis - Bitcoin Machine Code (bmc) v0.4.0">
-  <meta property="og:description" content="Honest engineering review of bmc v0.4.0 vs Bitcoin Core v32.1: live libbitcoinkernel.so verified, HTTP/1.1 keep-alive RPC (14-15k RPS, max <=17ms), default compact undo v2, 67% smaller main.c, reproducible builds, and remaining human-trust barriers.">
+  <meta property="og:title" content="Full Technical Assessment &amp; Viability Analysis - Bitcoin Machine Code (bmc) v0.5.0">
+  <meta property="og:description" content="Honest engineering review of bmc v0.5.0 vs Bitcoin Core v32.1: seccomp-bpf + CFI, UNDO_TAG_V3 (-59.5%), BMCWENC3 Argon2id, 200k mainnet blocks verified via libbitcoinkernel.so, CycloneDX SBOM + SLSA, 189/189 arch-parity gate, and remaining human-trust barriers.">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/assessment.html">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Full Technical Assessment - Bitcoin Machine Code (bmc) v0.4.0 vs Bitcoin Core v32.1">
-  <meta name="twitter:description" content="Honest engineering review of bmc v0.4.0 vs Core v32.1: engineered gaps closed in v0.3.0-v0.4.0 and remaining external trust barriers.">
+  <meta name="twitter:title" content="Full Technical Assessment - Bitcoin Machine Code (bmc) v0.5.0 vs Bitcoin Core v32.1">
+  <meta name="twitter:description" content="Honest engineering review of bmc v0.5.0 vs Core v32.1: all 6 engineered scorecard tracks executed across v0.3.0-v0.5.0 and remaining external trust barriers.">
   <meta name="twitter:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="stylesheet" href="assets/style.css">
@@ -51,7 +51,7 @@
 
     <div class="nav-section">On This Page</div>
     <a class="nav-link nav-sub" href="#verdict">Executive Verdict &amp; Scorecard</a>
-    <a class="nav-link nav-sub" href="#v030-closed">Gaps Closed in v0.3.0</a>
+    <a class="nav-link nav-sub" href="#v030-closed">Gaps Closed in v0.3.0 - v0.5.0</a>
     <a class="nav-link nav-sub" href="#codebase">Codebase Health &amp; Modularization</a>
     <a class="nav-link nav-sub" href="#better">Where bmc Beats Core</a>
     <a class="nav-link nav-sub" href="#worse">Where bmc Still Trails Core</a>
@@ -76,7 +76,7 @@
           <strong><code>v0.3.0</code> through <code>v0.5.0</code> close all six engineered scorecard gaps from the original 2026-11-27 assessment:</strong>
         </p>
         <ul>
-          <li><strong>Memory Safety &amp; Consensus:</strong> Linux <code>seccomp-bpf</code> + <code>RLIMIT_CORE=0</code> sandboxing, hardware CFI (<code>-fcf-protection=full</code> / <code>-mbranch-protection=standard</code>), 21 enforced C parsers, <code>1.61T+</code> dual-ISA fuzz executions (0 crashes), and <strong>200,000 real mainnet blocks</strong> verified via Core v32.1 <code>libbitcoinkernel.so</code> (0 divergences).</li>
+          <li><strong>Memory Safety &amp; Consensus:</strong> Linux <code>seccomp-bpf</code> + <code>RLIMIT_CORE=0</code> sandboxing, hardware CFI (<code>-fcf-protection=full</code> / <code>-mbranch-protection=standard</code>), 21 enforced C parsers, <code>1.81T+</code> dual-ISA fuzz executions (0 crashes), and <strong>200,000 real mainnet blocks</strong> verified via Core v32.1 <code>libbitcoinkernel.so</code> (0 divergences).</li>
           <li><strong>Disk, RAM &amp; RPC:</strong> Txid-free <code>UNDO_TAG_V3</code> cuts real mainnet undo size <strong>-59.52%</strong> (bringing <code>rev*.dat</code> to ~109.7 GB, parity with Core's 110 GB), auto-bounded IBD PSS (<code>bmc.lsmmaxmapmb=auto</code>), and zero-mmap HTTP/1.1 keep-alive RPC (14.1k-15.0k metadata RPS, max &le;17.28 ms).</li>
           <li><strong>Wallet, Supply Chain &amp; Maintainability:</strong> <code>BMCWENC3</code> RFC 9106 Argon2id (64 MiB) + ChaCha20-Poly1305 AEAD, <code>mlock</code>/<code>MADV_DONTDUMP</code>, BIP329 labels, automated HWI simulator CI, CycloneDX SBOM + SLSA provenance + OSS-Fuzz scaffold, 189/189 cross-arch parity gate, and 496 gated tests.</li>
         </ul>
@@ -87,7 +87,7 @@
 
       <section class="metrics">
         <div class="metric">
-          <div class="metric-val accent">1.61T+ Fuzz</div>
+          <div class="metric-val accent">1.81T+ Fuzz</div>
           <div class="metric-label">Dual-ISA x86-64 + ARM64 (0 crashes) + 4-suite formal verification</div>
         </div>
         <div class="metric">
@@ -115,7 +115,7 @@
             <tr><td><strong>Indexing &amp; Explorer Backend</strong></td><td><strong>9.5 / 10</strong> (zero-delay + native Esplora + rwlock <code>addr_hist</code>)</td><td>5.5 / 10 (LevelDB + external electrs/fulcrum)</td><td><span class="badge b-pass">bmc decisively better</span></td></tr>
             <tr><td><strong>Single-Core Crypto Speed</strong></td><td><strong>8.5 / 10</strong> (libsecp256k1 speed, 6&times; MuHash, 80/80 Z3 CT)</td><td><strong>9.0 / 10</strong> (libsecp256k1 + audited C++)</td><td><span class="badge b-info">Near parity (Core assurance)</span></td></tr>
             <tr><td><strong>Consensus Parity &amp; Safety</strong></td><td><strong>8.5 / 10</strong> (MuHash parity + 200,000 real mainnet blocks via <code>libbitcoinkernel.so</code> + <code>loadtxoutset</code> coin import + <code>bitcoinfuzz</code>)</td><td><strong>10.0 / 10</strong> (de facto consensus spec)</td><td><span class="badge b-med">Core better (gap narrowed)</span></td></tr>
-            <tr><td><strong>Memory Safety &amp; Attack Surface</strong></td><td><strong>7.5 / 10</strong> (<code>seccomp-bpf</code> + CFI + 21-parser <code>bmc_cursor.h</code> + 4-suite formal + 1.61T+ dual-ISA fuzz; 97.5k asm remains)</td><td><strong>8.5 / 10</strong> (RAII C++, 15+ yr, OSS-Fuzz)</td><td><span class="badge b-med">Core better (sandbox + CFI closed gap)</span></td></tr>
+            <tr><td><strong>Memory Safety &amp; Attack Surface</strong></td><td><strong>7.5 / 10</strong> (<code>seccomp-bpf</code> + CFI + 21-parser <code>bmc_cursor.h</code> + 4-suite formal + 1.81T+ dual-ISA fuzz; 97.5k asm remains)</td><td><strong>8.5 / 10</strong> (RAII C++, 15+ yr, OSS-Fuzz)</td><td><span class="badge b-med">Core better (sandbox + CFI closed gap)</span></td></tr>
             <tr><td><strong>Codebase Maintainability</strong></td><td><strong>8.5 / 10</strong> (<code>main.c</code> -67%, <code>rpc_node</code> -43%, <code>rpc_wallet_ops</code> -36%, <code>utxo_live</code> -28%, 189/189 arch-parity gate)</td><td><strong>8.0 / 10</strong> (modular C++, <code>libbitcoinkernel</code>)</td><td><span class="badge b-pass">bmc parity+ (automated arch gates)</span></td></tr>
             <tr><td><strong>Disk &amp; RAM Efficiency</strong></td><td><strong>9.0 / 10</strong> (<code>UNDO_TAG_V3</code> -59.52% rev -&gt; ~891 GiB parity + auto-bounded IBD PSS + 9.75 GB ready PSS)</td><td><strong>8.5 / 10</strong> (891 GiB; 23.67 GB ready PSS)</td><td><span class="badge b-pass">bmc wins (disk parity + 2.43&times; leaner RAM)</span></td></tr>
             <tr><td><strong>RPC Concurrency &amp; Tail Latency</strong></td><td><strong>9.0 / 10</strong> (32w HTTP/1.1 keep-alive: 14.1k-15.0k metadata RPS, 5.89k <code>getblock</code>/s, &le;17.3 ms max)</td><td><strong>8.5 / 10</strong> (14.7k-16.4k metadata RPS; 8s-11s max spikes &amp; 9.7 <code>getchaintips</code>/s)</td><td><span class="badge b-pass">bmc wins tail &amp; block RPS</span></td></tr>
@@ -130,7 +130,7 @@
         <div class="card">
           <h3>Track 1: Sandboxing, CFI &amp; Parsers</h3>
           <p>Added Linux <code>seccomp-bpf</code> + <code>RLIMIT_CORE=0</code> process sandboxing (<code>bmc.sandbox=1</code>), hardware CFI (<code>-fcf-protection=full</code> / <code>-mbranch-protection=standard</code>), and 21-parser <code>bmc_cursor.h</code> enforcement.</p>
-          <p>Continuous dual-ISA fuzzing surpassed <strong>1.61T+</strong> executions (0 crashes) across 18 x86-64 and 6 macOS ARM64 targets.</p>
+          <p>Continuous dual-ISA fuzzing surpassed <strong>1.81T+</strong> executions (0 crashes) across 18 x86-64 and 6 macOS ARM64 targets.</p>
         </div>
         <div class="card">
           <h3>Track 2: Storage, RAM &amp; RPC</h3>
@@ -151,13 +151,15 @@
 
       <h2 id="codebase">2. Codebase Anatomy &amp; Modularization Progress</h2>
       <p>
-        Across <code>v0.3.0</code> and <code>v0.4.0</code>, <code>asm/daemon/main.c</code> dropped by <strong>67%</strong> (from 16,600 LOC down to <strong>5,463 LOC</strong>) across 10 focused subsystem headers (all tracked in <code>MAIN_C_HDRS</code> and enforced by <code>makefile_header_audit.py</code> + <code>test_leg_close_labels</code>), while <code>asm/rpc_chain.c</code> dropped 52% (6,411 -&gt; 3,089 LOC) and <code>asm/rpc_commands.c</code> dropped 55% (5,561 -&gt; 2,493 LOC).
+        Across <code>v0.3.0</code> through <code>v0.5.0</code>, every major C monolith was split into focused subsystem headers tracked by <code>makefile_header_audit.py</code>:
+        <code>asm/daemon/main.c</code> dropped <strong>-67%</strong> (16,600 -&gt; <strong>5,463 LOC</strong>), <code>rpc_commands.c</code> <strong>-55%</strong> (2,493 LOC), <code>rpc_chain.c</code> <strong>-52%</strong> (3,089 LOC),
+        <code>rpc_node.c</code> <strong>-43%</strong> (2,617 LOC), <code>rpc_wallet_ops.c</code> <strong>-36%</strong> (3,133 LOC), <code>utxo_live.c</code> <strong>-28%</strong> (3,705 LOC), and <code>bitcoin_mempool_policy.c</code> <strong>-23%</strong> (3,500 LOC).
       </p>
 
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Source File</th><th class="num">LOC (v0.4.0)</th><th>Status &amp; Architectural Notes</th></tr>
+            <tr><th>Source File</th><th class="num">LOC (v0.5.0)</th><th>Status &amp; Architectural Notes</th></tr>
           </thead>
           <tbody>
             <tr><td><code>asm/daemon/main.c</code></td><td class="num"><strong>5,463</strong></td><td>Reduced -67% from 16,600 LOC across 10 modular headers (<code>main_banlist.h</code>, <code>main_lock.h</code>, <code>main_peer_mem.h</code>, <code>main_header_sync.h</code>, <code>main_leg_sweep.h</code>, <code>main_net_book.h</code>, <code>main_tip_sync.h</code>, <code>main_outbound_dial.h</code>, <code>main_dlc_workers.h</code>, <code>main_tx_choke.h</code>)</td></tr>
@@ -188,86 +190,86 @@
       <div class="callout crit">
         <div class="callout-title">Honest Remaining Disadvantages</div>
         <ul>
-          <li><strong>Assembly surface &amp; 3&times; arch maintenance:</strong> ~97.5k LOC of hand-written assembly across x86-64 and ARM64 carries a larger memory-safety surface than Core's RAII C++20, even with formal proofs, checked cursors, and 916.93B+ fuzz executions.</li>
+          <li><strong>Assembly surface &amp; 3&times; arch maintenance:</strong> ~97.5k LOC of hand-written assembly across x86-64 and ARM64 carries a larger memory-safety surface than Core's RAII C++20, even with Linux <code>seccomp-bpf</code>, hardware CFI, 21 enforced C parsers, 189/189 arch-parity checks, formal proofs, and 1.81T+ fuzz executions.</li>
           <li><strong>Zero human audits &amp; bus factor 1:</strong> No external human cryptography or consensus engineer has audited the tree, and multi-year mainnet soak cannot be fast-forwarded.</li>
-          <li><strong>Disk footprint &amp; wallet interoperability:</strong> Full-indexed datadir is larger than Core's (default compact undo v2 cuts undo size 17.83%). Wallet files are not SQLite-compatible with Core's <code>wallet.dat</code>; interop uses BIP39, descriptors, and PSBT.</li>
-          <li><strong><code>loadtxoutset</code> scope:</strong> Verifies Core H2TXOUT v2 snapshots cryptographically and structurally, while background dual-chainstate activation remains gated on full validation from genesis.</li>
+          <li><strong>Wallet format interoperability:</strong> Txid-free <code>UNDO_TAG_V3</code> (-59.52%) closes the archival disk gap to Core parity (~891 GiB), but wallet files use <code>BMCWENC3</code> Argon2id AEAD rather than Core's SQLite <code>wallet.dat</code>; interop uses BIP39, descriptors, BIP329 labels, and PSBT v0/v2.</li>
+          <li><strong><code>loadtxoutset</code> scope:</strong> Streams and decompresses Core H2TXOUT v2 coins (<code>sl_import_snapshot</code>) and verifies snapshots cryptographically, while live background dual-chainstate activation remains gated on full validation from genesis.</li>
         </ul>
       </div>
 
-      <h2 id="matrix">5. Side-by-Side Technical Matrix (<code>v0.4.0</code> vs Core v32.1)</h2>
+      <h2 id="matrix">5. Side-by-Side Technical Matrix (<code>v0.5.0</code> vs Core v32.1)</h2>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Category</th><th>Bitcoin Machine Code (<code>bmc v0.4.0</code>)</th><th>Bitcoin Core v32.1</th><th>Advantage</th></tr>
+            <tr><th>Category</th><th>Bitcoin Machine Code (<code>bmc v0.5.0</code>)</th><th>Bitcoin Core v32.1</th><th>Advantage</th></tr>
           </thead>
           <tbody>
-            <tr><td><strong>Implementation</strong></td><td>97.5k LOC asm (x86-64 + ARM64) + 115k C + 16k Win shims</td><td>C++20 (+ <code>libsecp256k1</code> C/asm)</td><td><span class="badge b-crit">Core (safety)</span></td></tr>
-            <tr><td><strong>Runtime Dependencies</strong></td><td>None (native ZMTP 3.1, custom LSM; optional <code>dlopen</code> <code>libbitcoinkernel</code>)</td><td>LevelDB, libevent, SQLite, libzmq (opt), Qt (opt)</td><td><span class="badge b-pass">bmc</span></td></tr>
-            <tr><td><strong>Consensus Modes</strong></td><td><code>--consensus-engine=bmc|dual|kernel</code> (live Core v32.1 <code>btck_*</code> shadow/primary)</td><td>Authoritative C++20 + <code>libbitcoinkernel</code></td><td><span class="badge b-med">Core (spec) / bmc (dual-mode)</span></td></tr>
+            <tr><td><strong>Implementation</strong></td><td>97.5k LOC asm (x86-64 + ARM64, 189/189 parity gated) + C + Win shims; <code>seccomp-bpf</code> + CET/PAC CFI</td><td>C++20 (+ <code>libsecp256k1</code> C/asm)</td><td><span class="badge b-crit">Core (safety)</span></td></tr>
+            <tr><td><strong>Runtime Dependencies</strong></td><td>None (CycloneDX SBOM verified; native ZMTP 3.1, custom LSM, pure-C Argon2id; optional <code>dlopen</code> <code>libbitcoinkernel</code>)</td><td>LevelDB, libevent, SQLite, libzmq (opt), Qt (opt)</td><td><span class="badge b-pass">bmc</span></td></tr>
+            <tr><td><strong>Consensus Modes</strong></td><td><code>--consensus-engine=bmc|dual|kernel</code> (200k real mainnet blocks verified via Core v32.1 <code>btck_*</code>, 0 diffs)</td><td>Authoritative C++20 + <code>libbitcoinkernel</code></td><td><span class="badge b-med">Core (spec) / bmc (dual-mode)</span></td></tr>
             <tr><td><strong>Mainnet IBD + Indexes</strong></td><td><strong>5h 09m 54s</strong> (5h 44m CPU vs v32.1; 3h 17m peak P2P)</td><td>9h 44m 01s (13h 13m CPU, Core v32.1)</td><td><span class="badge b-pass">bmc (1.88&times; - 3.0&times;, 2.30&times; less CPU)</span></td></tr>
             <tr><td><strong>Secondary Indexes</strong></td><td>Built during IBD (<code>posix_spawn</code>); UTXO 13.0 GiB, <code>txindex</code> 29.9 GB + rwlock <code>addrindex</code> + Esplora</td><td>Sequential index threads; <code>chainstate</code> 14.1 GiB, <code>txindex</code> 29.3 GB; no Esplora/<code>addrindex</code></td><td><span class="badge b-pass">bmc</span></td></tr>
-            <tr><td><strong>Disk &amp; RAM Tuning</strong></td><td>1.1 TiB (v1 undo; v2 default in <code>v0.4.0</code> -17.83%); <strong>9.75 GB</strong> ready PSS; <code>bmc.lsmmaxmapmb</code></td><td><strong>891 GiB</strong> (3 indexes); 23.67 GB ready PSS (54.7 GB cgroup peak)</td><td><span class="badge b-med">Core disk / bmc ready PSS</span></td></tr>
+            <tr><td><strong>Disk &amp; RAM Tuning</strong></td><td><strong>~891 GiB</strong> parity via <code>UNDO_TAG_V3</code> (-59.52% rev -&gt; ~109.7 GB); <strong>9.75 GB</strong> ready PSS; <code>bmc.lsmmaxmapmb=auto</code></td><td><strong>891 GiB</strong> (3 indexes); 23.67 GB ready PSS (54.7 GB cgroup peak)</td><td><span class="badge b-pass">bmc (disk parity + 2.43&times; leaner RAM)</span></td></tr>
             <tr><td><strong>ZMQ &amp; Lightning</strong></td><td>Native ZMTP 3.1 with block-connected <code>hashtx</code>/<code>rawtx</code> + <code>sequence</code></td><td>libzmq with block-connected <code>hashtx</code>/<code>rawtx</code> + <code>sequence</code></td><td><span class="badge b-info">Parity</span></td></tr>
-            <tr><td><strong>Wallet Encryption &amp; GUI</strong></td><td><code>BMCWENC2</code> RFC 8439 ChaCha20-Poly1305 AEAD + HWI/PSBT + native Rust <code>bmc-gui</code></td><td>Audited SQLite descriptor wallet + Qt GUI</td><td><span class="badge b-med">Core (maturity)</span></td></tr>
-            <tr><td><strong>Formal Verification &amp; Fuzz</strong></td><td>4-suite formal (80/80 Z3 CT, 142/142 arith, 19/19 CBMC, 30/30 TLC2) + 916.93B+ dual-ISA fuzz + <code>bitcoinfuzz</code></td><td>Unit/functional + years of 24/7 OSS-Fuzz + <code>bitcoinfuzz</code></td><td><span class="badge b-high">Core (years of OSS-Fuzz)</span></td></tr>
-            <tr><td><strong>Reproducible Releases</strong></td><td><code>flake.nix</code> + <code>scripts/repro_build.sh</code> bit-identical CI + <code>SECURITY.md</code>; no GPG quorum yet</td><td>Guix reproducible builds, GPG quorum, CVE process</td><td><span class="badge b-high">Core (governance)</span></td></tr>
+            <tr><td><strong>Wallet Encryption &amp; GUI</strong></td><td><code>BMCWENC3</code> RFC 9106 Argon2id (64 MiB) + ChaCha20-Poly1305 AEAD, <code>mlock</code>, BIP329 labels, HWI sim CI, native Rust <code>bmc-gui</code></td><td>Audited SQLite descriptor wallet + Qt GUI</td><td><span class="badge b-med">Core (maturity)</span></td></tr>
+            <tr><td><strong>Formal Verification &amp; Fuzz</strong></td><td>4-suite formal (80/80 Z3 CT, 142/142 arith, 19/19 CBMC, 30/30 TLC2) + 1.81T+ dual-ISA fuzz + <code>bitcoinfuzz</code> + OSS-Fuzz scaffold</td><td>Unit/functional + years of 24/7 OSS-Fuzz + <code>bitcoinfuzz</code></td><td><span class="badge b-high">Core (years of OSS-Fuzz)</span></td></tr>
+            <tr><td><strong>Reproducible Releases</strong></td><td><code>flake.nix</code> + <code>scripts/repro_build.sh</code> bit-identical CI, CycloneDX SBOM, SLSA provenance, GPG hook, <code>AUDIT_SCOPE.md</code>; no GPG quorum yet</td><td>Guix reproducible builds, GPG quorum, CVE process</td><td><span class="badge b-high">Core (governance)</span></td></tr>
           </tbody>
         </table>
       </div>
 
-      <h2 id="barriers">6. Six Barriers to Legitimacy: Status After <code>v0.4.0</code></h2>
+      <h2 id="barriers">6. Six Barriers to Legitimacy: Status After <code>v0.5.0</code></h2>
       <div class="card-grid">
         <div class="card">
           <h3>1. Consensus Risk Asymmetry - <span class="badge b-pass">MITIGATED</span></h3>
           <p>
-            <code>--consensus-engine=dual|kernel</code> delegates or shadows block validation against Bitcoin Core's <code>libbitcoinkernel</code> C API, halting on any verdict mismatch.
+            <code>--consensus-engine=dual|kernel</code> delegates or shadows block validation against Bitcoin Core's <code>libbitcoinkernel</code> C API (verified across 200,000 real mainnet blocks, 0 divergences), halting on any mismatch.
           </p>
         </div>
         <div class="card">
           <h3>2. Zero Human Audit &amp; Bus Factor = 1 - <span class="badge b-crit">OPEN</span></h3>
           <p>
-            Still 100% AI-authored with zero independent human audits. Needs third-party review of consensus, crypto, and P2P assembly plus independent maintainers.
+            Still 100% AI-authored with zero independent human audits. <code>docs/audits/AUDIT_SCOPE.md</code> maps the ~15k LOC critical assembly surface for third-party reviewers and future maintainers.
           </p>
         </div>
         <div class="card">
           <h3>3. Fuzzing Depth &amp; Ecosystem - <span class="badge b-med">ADVANCING</span></h3>
           <p>
-            1.61T+ total fuzz executions (179.12B+ Core v32.1 <code>EvalScript</code> diff checks, 0 crashes/mismatches) plus a new <code>fuzz/bitcoinfuzz/</code> module for cross-client differential fuzzing. Multi-year OSS-Fuzz coverage soak remains ongoing.
+            1.81T+ total fuzz executions (196.23B+ Core v32.1 <code>EvalScript</code> diff checks, 0 crashes/mismatches) plus <code>fuzz/bitcoinfuzz/</code> and <code>fuzz/oss-fuzz/</code> scaffolding. Multi-year OSS-Fuzz coverage soak remains ongoing.
           </p>
         </div>
         <div class="card">
           <h3>4. Reproducible Builds &amp; Policy - <span class="badge b-pass">ENGINEERED</span></h3>
           <p>
-            Bit-identical builds verified via <code>scripts/repro_build.sh</code> and <code>flake.nix</code> in CI, semantic releases (<code>v0.4.0</code>), and <code>SECURITY.md</code>. Multi-maintainer GPG signing still pending.
+            Bit-identical builds verified via <code>scripts/repro_build.sh</code> and <code>flake.nix</code> in CI, CycloneDX 1.5 SBOM, SLSA build provenance, GPG hook, semantic releases (<code>v0.5.0</code>), and <code>SECURITY.md</code>. Multi-maintainer GPG quorum still pending.
           </p>
         </div>
         <div class="card">
-          <h3>5. Assembly Tooling &amp; C Monoliths - <span class="badge b-med">IMPROVED</span></h3>
+          <h3>5. Assembly Tooling &amp; C Monoliths - <span class="badge b-pass">CLOSED</span></h3>
           <p>
-            Checked binary cursor (<code>asm/bmc_cursor.h</code>), CI cursor and AArch64 ABI auditors, <code>posix_spawn()</code> index builders, and <code>main.c</code> split across 5 modules (-3,026 LOC).
+            Linux <code>seccomp-bpf</code> + CET/PAC CFI, 21-parser <code>bmc_cursor.h</code> audit, 189/189 x86-64 vs ARM64 symbol-parity gate, <code>posix_spawn()</code> index builders, and all 7 largest C files modularized (-23% to -67%).
           </p>
         </div>
         <div class="card">
           <h3>6. Ecosystem &amp; Operational Parity - <span class="badge b-pass">CLOSED</span></h3>
           <p>
-            <code>BMCWENC2</code> AEAD wallet, ZMQ block-tx parity for LND/CLN, per-method <code>help &lt;cmd&gt;</code>, <code>loadtxoutset</code> verifier, bounded LSM PSS, compact v2 undo, and p99 RPC benchmarks.
+            <code>BMCWENC3</code> Argon2id + ChaCha20-Poly1305 AEAD + <code>mlock</code>, BIP329 labels, HWI simulator CI, ZMQ block-tx parity, per-method <code>help &lt;cmd&gt;</code>, <code>loadtxoutset</code> coin streaming, auto-bounded LSM PSS, and txid-free <code>UNDO_TAG_V3</code> (-59.5%).
           </p>
         </div>
       </div>
 
-      <h2 id="viability">7. Honest Viability Matrix by Use Case (<code>v0.4.0</code>)</h2>
+      <h2 id="viability">7. Honest Viability Matrix by Use Case (<code>v0.5.0</code>)</h2>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Use Case</th><th>Status in <code>v0.4.0</code></th><th>Practical Guidance</th></tr>
+            <tr><th>Use Case</th><th>Status in <code>v0.5.0</code></th><th>Practical Guidance</th></tr>
           </thead>
           <tbody>
-            <tr><td><strong>Personal / Institutional Hot Custody</strong></td><td><span class="badge b-crit">NOT RECOMMENDED</span></td><td><code>BMCWENC2</code> fixes the AEAD weakness, but zero human audits remain. Use watch-only + hardware signer (PSBT/HWI) or Bitcoin Core for real funds.</td></tr>
-            <tr><td><strong>Economic Validation (with <code>--consensus-engine=dual|kernel</code>)</strong></td><td><span class="badge b-med">PILOT / SHADOW READY</span></td><td>Running <code>--consensus-engine=dual</code> pairs <code>bmc</code>'s indexing/Esplora speed with Core's <code>libbitcoinkernel</code> consensus verdict and halts on any divergence.</td></tr>
-            <tr><td><strong>Block Explorer / <code>mempool.space</code> Backend</strong></td><td><span class="badge b-pass">HIGHLY VIABLE</span></td><td>Strongest use case: 1.88&times; - 3.0&times; faster IBD, native rwlock <code>addrindex</code> + Esplora + ZMQ block-tx parity in one binary.</td></tr>
-            <tr><td><strong>Chain Analytics &amp; Archival Research</strong></td><td><span class="badge b-pass">HIGHLY VIABLE</span></td><td>Monotonic hole-free <code>blk*.dat</code>, fast <code>getblock</code>, compact v2 undo by default, and ~3.3h - 5.1h from-genesis syncs.</td></tr>
-            <tr><td><strong>Differential Consensus Fuzzing Oracle</strong></td><td><span class="badge b-pass">HIGHLY VIABLE</span></td><td>Independent from-scratch implementation with Core v32.1 MuHash parity and a drop-in <code>fuzz/bitcoinfuzz/</code> module.</td></tr>
+            <tr><td><strong>Personal / Institutional Hot Custody</strong></td><td><span class="badge b-crit">NOT RECOMMENDED</span></td><td><code>BMCWENC3</code> Argon2id + AEAD + <code>mlock</code> hardens vaults, but zero human audits remain. Use watch-only + hardware signer (PSBT/HWI) or Bitcoin Core for real funds.</td></tr>
+            <tr><td><strong>Economic Validation (with <code>--consensus-engine=dual|kernel</code>)</strong></td><td><span class="badge b-med">PILOT / SHADOW READY</span></td><td>Running <code>--consensus-engine=dual</code> pairs <code>bmc</code>'s indexing/Esplora speed with Core's <code>libbitcoinkernel</code> consensus verdict (200k mainnet blocks verified, 0 diffs) and halts on any divergence.</td></tr>
+            <tr><td><strong>Block Explorer / <code>mempool.space</code> Backend</strong></td><td><span class="badge b-pass">HIGHLY VIABLE</span></td><td>Strongest use case: 1.88&times; - 3.0&times; faster IBD, native rwlock <code>addrindex</code> + Esplora + ZMQ block-tx parity in one sandboxed binary.</td></tr>
+            <tr><td><strong>Chain Analytics &amp; Archival Research</strong></td><td><span class="badge b-pass">HIGHLY VIABLE</span></td><td>Monotonic hole-free <code>blk*.dat</code>, fast <code>getblock</code>, txid-free <code>UNDO_TAG_V3</code> (-59.5%, ~891 GiB parity), and ~3.3h - 5.1h from-genesis syncs.</td></tr>
+            <tr><td><strong>Differential Consensus Fuzzing Oracle</strong></td><td><span class="badge b-pass">HIGHLY VIABLE</span></td><td>Independent from-scratch implementation with Core v32.1 MuHash parity, <code>fuzz/bitcoinfuzz/</code>, and <code>fuzz/oss-fuzz/</code>.</td></tr>
           </tbody>
         </table>
       </div>
@@ -281,23 +283,23 @@
           <tbody>
             <tr>
               <td><strong>Phase 1: Assembly-Native Hardening &amp; Shadow Consensus</strong></td>
-              <td><span class="badge b-pass">SHIPPED (v0.3.0 - v0.4.0)</span></td>
-              <td>Safe assembly/C cursor primitives (<code>macros_safe.inc</code>, <code>asm/bmc_cursor.h</code>), automated AArch64 ABI + cursor CI auditors, single-source consensus spec codegen, and <code>--consensus-engine=bmc|dual|kernel</code> via real Core v32.1 <code>libbitcoinkernel.so</code>.</td>
+              <td><span class="badge b-pass">SHIPPED (v0.3.0 - v0.5.0)</span></td>
+              <td>Linux <code>seccomp-bpf</code> + <code>RLIMIT_CORE=0</code> sandboxing, hardware CET/PAC CFI, 21-parser <code>bmc_cursor.h</code> + 189/189 arch-parity + AArch64 ABI CI auditors, single-source consensus codegen, and 200,000 real mainnet blocks verified via Core v32.1 <code>libbitcoinkernel.so</code>.</td>
             </tr>
             <tr>
               <td><strong>Phase 2: Continuous Adversarial Fuzzing &amp; Formal Proofs</strong></td>
-              <td><span class="badge b-pass">LIVE (v0.4.0)</span></td>
-              <td>916.93B+ dual-ISA fuzz executions (119.26B+ Core v32.1 diff checks, 0 crashes), 4-suite formal verification (80/80 Z3 CT, 142/142 arith, 19/19 CBMC, 30/30 TLC2), and <code>fuzz/bitcoinfuzz/</code> module.</td>
+              <td><span class="badge b-pass">LIVE (v0.5.0)</span></td>
+              <td>1.81T+ dual-ISA fuzz executions (196.23B+ Core v32.1 diff checks, 0 crashes), 4-suite formal verification (80/80 Z3 CT, 142/142 arith, 19/19 CBMC, 30/30 TLC2), <code>fuzz/bitcoinfuzz/</code>, and <code>fuzz/oss-fuzz/</code> scaffold.</td>
             </tr>
             <tr>
               <td><strong>Phase 3: Decompose Monoliths &amp; Operational Parity</strong></td>
-              <td><span class="badge b-pass">SHIPPED (v0.3.0 - v0.4.0)</span></td>
-              <td><code>main.c</code> modularized (-3,026 LOC across 5 modules), <code>posix_spawn()</code> index launching, <code>BMCWENC2</code> AEAD wallet, ZMQ block-tx parity, per-method <code>help &lt;cmd&gt;</code>, <code>loadtxoutset</code> H2TXOUT v2 verifier, bounded LSM PSS, compact v2 undo default, and zero-mmap keep-alive RPC (+35% to +60% RPS).</td>
+              <td><span class="badge b-pass">SHIPPED (v0.3.0 - v0.5.0)</span></td>
+              <td>All 7 largest C files modularized (-23% to -67%), <code>posix_spawn()</code> index launching, <code>BMCWENC3</code> Argon2id + <code>mlock</code> + BIP329 labels, HWI simulator CI, ZMQ block-tx parity, <code>loadtxoutset</code> coin streaming, auto-bounded LSM PSS, txid-free <code>UNDO_TAG_V3</code> (-59.5%), and zero-mmap keep-alive RPC (+35% to +60% RPS).</td>
             </tr>
             <tr>
               <td><strong>Phase 4: Reproducible Releases &amp; Human Audits</strong></td>
-              <td><span class="badge b-med">PARTIAL (Repro Shipped)</span></td>
-              <td><strong>Shipped:</strong> <code>flake.nix</code>, bit-identical <code>scripts/repro_build.sh</code> CI gate, semantic releases (<code>v0.4.0</code>), <code>SECURITY.md</code>. <strong>Remaining (external):</strong> funded independent human security audits, multi-maintainer GPG signing quorum, and public bug bounty.</td>
+              <td><span class="badge b-med">PARTIAL (Supply Chain Shipped)</span></td>
+              <td><strong>Shipped:</strong> <code>flake.nix</code>, bit-identical <code>scripts/repro_build.sh</code> CI gate, CycloneDX 1.5 SBOM, SLSA provenance, optional GPG signing, <code>AUDIT_SCOPE.md</code>, semantic releases (<code>v0.5.0</code>), <code>SECURITY.md</code>. <strong>Remaining (external):</strong> funded independent human security audits, multi-maintainer GPG signing quorum, and public bug bounty.</td>
             </tr>
           </tbody>
         </table>

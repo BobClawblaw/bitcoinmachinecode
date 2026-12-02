@@ -129,6 +129,8 @@ static const uint8_t INTERESTING_BYTES[] = {
 };
 
 static size_t mutate_buf(uint8_t* buf, size_t len, size_t cap) {
+    if (cap == 0) return 0;
+    if (len > cap) len = cap;
     int ops = 1 + (int)(xrand() % 6);
     for (int k = 0; k < ops; k++) {
         uint64_t r = xrand();
@@ -170,8 +172,9 @@ static size_t mutate_buf(uint8_t* buf, size_t len, size_t cap) {
             break;
         }
         case 5: { /* insert random / interesting bytes */
+            if (len >= cap) break;
             size_t add = 1 + (size_t)(xrand() % 32);
-            if (len + add > cap) add = cap - len;
+            if (add > cap - len) add = cap - len;
             if (add > 0) {
                 size_t pos = len ? (size_t)(xrand() % (len + 1)) : 0;
                 memmove(buf + pos + add, buf + pos, len - pos);
@@ -195,9 +198,10 @@ static size_t mutate_buf(uint8_t* buf, size_t len, size_t cap) {
                 const seed_t* other = &g_seeds[xrand() % g_nseeds];
                 if (other->len > 0) {
                     size_t cut1 = (size_t)(xrand() % (len + 1));
+                    if (cut1 >= cap) break;
                     size_t cut2 = (size_t)(xrand() % other->len);
                     size_t take = other->len - cut2;
-                    if (cut1 + take > cap) take = cap - cut1;
+                    if (take > cap - cut1) take = cap - cut1;
                     memcpy(buf + cut1, other->data + cut2, take);
                     len = cut1 + take;
                 }
@@ -297,7 +301,7 @@ int main(int argc, char** argv) {
         size_t len = s->len;
         if (len > MAX_INPUT_LEN) len = MAX_INPUT_LEN;
         if (len > 0) memcpy(g_cur_buf, s->data, len);
-        len = mutate_buf(g_cur_buf, len, 4096);
+        len = mutate_buf(g_cur_buf, len, MAX_INPUT_LEN);
         g_cur_len = len;
 
         LLVMFuzzerTestOneInput(g_cur_buf, g_cur_len);

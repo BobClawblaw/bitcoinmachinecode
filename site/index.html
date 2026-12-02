@@ -8,14 +8,14 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Bitcoin Machine Code (bmc)">
   <meta property="og:title" content="Bitcoin Machine Code (bmc) - Full Validating Bitcoin Node in Assembly &amp; C">
-  <meta property="og:description" content="v0.4.0 (Core v32.1 parity): HTTP/1.1 keep-alive RPC (14-15k RPS, max <=17ms), live libbitcoinkernel.so verified, default compact undo v2 (17.83% saved), BMCWENC2 AEAD wallet, bit-identical reproducible builds, 491/491 gated tests, 1.61T+ fuzz execs (0 crashes), native Rust bmc-gui.">
+  <meta property="og:description" content="v0.5.0 (Core v32.1 parity): Linux seccomp-bpf + CFI, txid-free UNDO_TAG_V3 (-59.5%), BMCWENC3 Argon2id AEAD wallet, 200k mainnet blocks verified via libbitcoinkernel.so, CycloneDX SBOM + SLSA, 496/496 gated tests, 1.81T+ fuzz execs (0 crashes), native Rust bmc-gui.">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Bitcoin Machine Code (bmc) v0.4.0 - Full Validating Bitcoin Node &amp; Native GUI">
-  <meta name="twitter:description" content="v0.4.0 (Core v32.1 parity): HTTP/1.1 keep-alive RPC, live libbitcoinkernel.so verified, default compact undo v2, BMCWENC2 AEAD wallet, 491/491 gated tests, 1.61T+ fuzz execs, native Rust bmc-gui.">
+  <meta name="twitter:title" content="Bitcoin Machine Code (bmc) v0.5.0 - Full Validating Bitcoin Node &amp; Native GUI">
+  <meta name="twitter:description" content="v0.5.0 (Core v32.1 parity): seccomp-bpf + CFI, UNDO_TAG_V3 (-59.5%), BMCWENC3 Argon2id AEAD, 200k blocks via libbitcoinkernel.so, SBOM + SLSA, 496/496 tests, 1.81T+ fuzz execs, native Rust bmc-gui.">
   <meta name="twitter:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="stylesheet" href="assets/style.css">
@@ -27,7 +27,7 @@
     <a class="brand" href="index.html">
       <span class="brand-badge">bmc</span>
       <span>Bitcoin Machine Code</span>
-      <span class="brand-tag">v0.4.0 &middot; Core v32.1 Parity</span>
+      <span class="brand-tag">v0.5.0 &middot; Core v32.1 Parity</span>
     </a>
   </div>
   <div class="topbar-right">
@@ -69,7 +69,7 @@
           Differentially verified against Bitcoin Core v32.1 with identical UTXO MuHash3072 digests, optional live <code>libbitcoinkernel.so</code> shadow validation, and a pure native Rust GUI.
         </p>
         <div class="hero-actions">
-          <a class="btn-primary" href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.4.0" target="_blank" rel="noopener">Download v0.4.0 + GUI</a>
+          <a class="btn-primary" href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.5.0" target="_blank" rel="noopener">Download v0.5.0 + GUI</a>
           <a class="btn-secondary" href="gui.html">Desktop GUI Screenshots</a>
           <a class="btn-secondary" href="#quickstart">Quick Start</a>
           <a class="btn-secondary" href="assessment.html">Full Technical Assessment</a>
@@ -103,12 +103,12 @@
           <div class="metric-label">UTXO set MuHash3072 identical to Core from genesis to tip</div>
         </div>
         <div class="metric">
-          <div class="metric-val">491 Tests</div>
-          <div class="metric-label">Gated verification suite + 9 static auditors, ASan/UBSan &amp; repro build CI</div>
+          <div class="metric-val">496 Tests</div>
+          <div class="metric-label">Gated verification suite + 10 static auditors, ASan/UBSan &amp; repro build CI</div>
         </div>
         <div class="metric">
-          <div class="metric-val green">1.61T+ Fuzz</div>
-          <div class="metric-label">179.12B+ Core v32.1 <code>EvalScript</code> diff checks &middot; 0 crashes / 0 mismatches</div>
+          <div class="metric-val green">1.81T+ Fuzz</div>
+          <div class="metric-label">196.23B+ Core v32.1 <code>EvalScript</code> diff checks &middot; 0 crashes / 0 mismatches</div>
         </div>
       </section>
 
@@ -124,8 +124,8 @@
         <div class="card">
           <h3>LSM UTXO Engine &amp; Archive</h3>
           <p>
-            Monotonic block archive (<code>blk*.dat</code>) plus Core-compressed v2 undo (<code>rev*.dat</code>) for arbitrary-depth reorgs.
-            Backed by a crash-consistent LSM UTXO store with Bloom filters, leveled compaction, and bounded <code>pread</code> mode.
+            Monotonic block archive (<code>blk*.dat</code>) plus txid-free <code>UNDO_TAG_V3</code> undo (<code>rev*.dat</code>, -59.5% to ~109.7 GB Core parity).
+            Backed by a crash-consistent LSM UTXO store with Bloom filters, leveled compaction, and auto-bounded PSS (<code>bmc.lsmmaxmapmb=auto</code>).
           </p>
         </div>
         <div class="card">
@@ -146,7 +146,7 @@
           <h3>Native Rust GUI &amp; AEAD Wallet</h3>
           <p>
             Pure native Rust <code>bmc-gui</code> (<code>egui</code>/<code>eframe</code>, zero WebView) for macOS, Linux, and Windows.
-            Includes <code>BMCWENC2</code> ChaCha20-Poly1305 encryption, Coin Control, BIP21 QR, HWI hardware PSBT, Miniscript, and MuSig2.
+            Includes <code>BMCWENC3</code> Argon2id (64 MiB) + ChaCha20-Poly1305 AEAD, <code>mlock</code>, BIP329 labels, Coin Control, BIP21 QR, HWI PSBT, Miniscript, and MuSig2.
           </p>
         </div>
         <div class="card">
@@ -160,7 +160,7 @@
 
       <h2 id="desktop-gui">Native Desktop GUI (<code>bmc-gui</code>)</h2>
       <p>
-        Bundled in all <code>v0.4.0</code> releases (~4.8 MB stripped, zero Electron/WebView), built for <strong>Watch-Only + Hardware Signer (PSBT/HWI)</strong> workflows
+        Bundled in all <code>v0.5.0</code> releases (~4.8 MB stripped, zero Electron/WebView), built for <strong>Watch-Only + Hardware Signer (PSBT/HWI)</strong> workflows
         (<a href="gui.html">full walkthrough &rarr;</a>).
       </p>
       <div class="gui-showcase" data-gui-tabs>
@@ -385,18 +385,19 @@ WantedBy=multi-user.target</code></pre>
             <tr><th>Document</th><th>Scope</th></tr>
           </thead>
           <tbody>
-            <tr><td><code>docs/releases/v0.2.0.md</code></td><td>Official <code>v0.2.0</code> release notes: native Rust <code>bmc-gui</code>, P0 custody/HWI PSBT fixes, continuous fuzzing milestones, and download matrix</td></tr>
+            <tr><td><code>docs/releases/v0.5.0.md</code></td><td>Official <code>v0.5.0</code> release notes: <code>seccomp-bpf</code> + CFI, txid-free <code>UNDO_TAG_V3</code> (-59.5%), <code>BMCWENC3</code> Argon2id + <code>mlock</code> + BIP329, 200k mainnet blocks via <code>libbitcoinkernel.so</code>, SBOM + SLSA, and 189/189 arch-parity gate</td></tr>
+            <tr><td><code>docs/audits/AUDIT_SCOPE.md</code></td><td>External security auditor onboarding guide mapping the ~15k LOC critical consensus, crypto, and P2P assembly attack surface</td></tr>
             <tr><td><code>gui/README.md</code></td><td>Pure native cross-platform Rust desktop GUI (<code>egui</code>/<code>eframe</code>) for watch-only + hardware signer (PSBT/HWI) and hot wallets (<a href="gui.html">screenshots &amp; guide</a>)</td></tr>
-            <tr><td><code>docs/audits/FUZZING_ATTESTATION.md</code></td><td>Dated cumulative fuzzing ledger (1.61T+ executions, 179.12B+ in-process Core v31.1 differential script checks, 0 mismatches; <a href="fuzzing.html">web edition</a>)</td></tr>
-            <tr><td><code>fuzz/README.md</code></td><td>Guard-paged assembly fuzzers, ASan/UBSan C fuzzers, in-process Core v31.1 differential fuzzer (2.13M exec/s), atomic <code>fuzz_stats.json</code> ledger, and 24/7 systemd service</td></tr>
-            <tr><td><code>docs/reports/PROJECT_ASSESSMENT_2026-11-27.md</code></td><td>Full honest technical assessment vs Bitcoin Core v31.1, codebase health, barriers to legitimacy &amp; viability roadmap (<a href="assessment.html">web edition</a>)</td></tr>
+            <tr><td><code>docs/audits/FUZZING_ATTESTATION.md</code></td><td>Dated cumulative fuzzing ledger (1.81T+ executions, 196.23B+ in-process Core v32.1 differential script checks, 0 mismatches; <a href="fuzzing.html">web edition</a>)</td></tr>
+            <tr><td><code>fuzz/README.md</code></td><td>Guard-paged assembly fuzzers, ASan/UBSan C fuzzers, in-process Core v32.1 differential fuzzer (2.13M exec/s), OSS-Fuzz scaffold, atomic <code>fuzz_stats.json</code> ledger, and 24/7 systemd service</td></tr>
+            <tr><td><code>docs/reports/PROJECT_ASSESSMENT_2026-11-27.md</code></td><td>Full honest technical assessment vs Bitcoin Core v32.1, codebase health, barriers to legitimacy &amp; viability roadmap (<a href="assessment.html">web edition</a>)</td></tr>
             <tr><td><code>docs/audits/REMEDIATION_REPORT_2026-11-27.md</code></td><td>Complete release-ready remediation report for the 2026-11-27 full code audit (Wave 1 + Wave 2)</td></tr>
             <tr><td><code>docs/audits/CODE_AUDIT_2026-11-27.md</code></td><td>Original 8-track static code audit report and finding inventory</td></tr>
             <tr><td><code>docs/ENGINEERING.md</code></td><td>Internal architecture, binary layouts, on-disk formats, and build/validation gates</td></tr>
             <tr><td><code>docs/OPERATIONS.md</code></td><td>Running, monitoring, upgrading, pruning, backup, and disaster recovery runbooks</td></tr>
             <tr><td><code>docs/RPC_LIVE_NODE.md</code></td><td>Embedded JSON-RPC server design, concurrency lanes, and per-method notes</td></tr>
-            <tr><td><code>docs/PARITY_ATTESTATION.md</code></td><td>Dated MuHash3072 UTXO parity attestations against Bitcoin Core v31.1</td></tr>
-            <tr><td><code>docs/reports/2026-10-06-core-vs-bmc-performance-release.md</code></td><td>Head-to-head IBD, serving latency, memory, and disk release benchmark report</td></tr>
+            <tr><td><code>docs/PARITY_ATTESTATION.md</code></td><td>Dated MuHash3072 UTXO parity attestations against Bitcoin Core v32.1</td></tr>
+            <tr><td><code>docs/reports/CORE32_VS_BMC_V030_2026-11-30.md</code></td><td>Head-to-head mainnet IBD, 32-worker RPC latency, memory, and disk benchmark report vs Bitcoin Core v32.1</td></tr>
             <tr><td><code>port/OSX_STATE.md</code> &amp; <code>port/WIN_STATE.md</code></td><td>macOS Apple Silicon and Windows x86-64 port status, roadmaps, and test gates</td></tr>
           </tbody>
         </table>

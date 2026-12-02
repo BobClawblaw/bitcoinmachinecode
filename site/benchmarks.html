@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Benchmarks &amp; QA Gate - Bitcoin Machine Code (bmc)</title>
-  <meta name="description" content="Head-to-head mainnet IBD, secp256k1 micro-benchmarks, RPC latency, disk &amp; memory footprint, and 483-command static &amp; dynamic QA gate results comparing bmc against Bitcoin Core v31.1.">
+  <meta name="description" content="Head-to-head mainnet IBD, secp256k1 micro-benchmarks, RPC latency, disk &amp; memory footprint, and 496-command static &amp; dynamic QA gate results comparing bmc v0.5.0 against Bitcoin Core v32.1.">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Benchmarks &amp; QA Gate - Bitcoin Machine Code (bmc)">
-  <meta property="og:description" content="3h 17m 55s mainnet IBD + all indexes vs Core v31.1 9h 50m 04s (3.0x faster), 20.2 us ECDSA / 22.3 us Schnorr, disk/memory tradeoffs, and 483-command verification gate.">
+  <meta property="og:description" content="5h 09m paired mainnet IBD (3h 17m peak P2P) vs Core v32.1 9h 44m, 20.2 us ECDSA / 22.3 us Schnorr, UNDO_TAG_V3 disk parity (~891 GiB), 32-worker RPC latency, and 496-command QA gate.">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/benchmarks.html">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -49,7 +49,7 @@
     <a class="nav-link nav-sub" href="#crypto-bench">secp256k1 Micro-Benchmarks</a>
     <a class="nav-link nav-sub" href="#rpc-bench">RPC Serving &amp; Concurrency</a>
     <a class="nav-link nav-sub" href="#footprint-bench">Disk &amp; Memory Footprint</a>
-    <a class="nav-link nav-sub" href="#qa-gate">491-Command QA &amp; Static Gate</a>
+    <a class="nav-link nav-sub" href="#qa-gate">496-Command QA &amp; Static Gate</a>
   </nav>
 
   <main class="content">
@@ -57,7 +57,7 @@
       <h1>Benchmarks &amp; Verification Gate</h1>
       <p class="lead">
         Head-to-head benchmarks against Bitcoin Core v32.1 on identical hardware (Ryzen 9 9950X3D, 16 cores, 123 GiB RAM, NVMe,
-        <code>dbcache=8192</code>, 3 indexes), plus the 491-command QA gate.
+        <code>dbcache=8192</code>, 3 indexes), plus the 496-command QA gate (10 static auditors).
       </p>
 
       <div class="bench-legend" role="note" aria-label="Table highlight key">
@@ -203,10 +203,10 @@
             <tr><td><code>blockfilterindex</code></td><td class="num cell-tie">13.35 GB</td><td class="num cell-tie">13.45 GB</td><td><span class="badge b-med">Tie</span> Parity (-0.1 GB)</td></tr>
             <tr><td><code>txindex</code></td><td class="num">29.87 GB</td><td class="num cell-win">29.34 GB</td><td><span class="badge b-med">Near tie</span> Core v32.1 compacted txindex (was 68.8 GB in v31.1)</td></tr>
             <tr><td><code>coinstatsindex</code></td><td class="num">1.00 GB</td><td class="num cell-win">0.24 GB</td><td><span class="badge b-info">Core</span> 4.2&times; smaller</td></tr>
-            <tr><td>Undo data (<code>rev*.dat</code>)</td><td class="num">271.1 GB (v1) / ~223 GB (v2 default in v0.4.0)</td><td class="num cell-win">110.0 GB</td><td><span class="badge b-info">Core</span> smaller (<code>v0.4.0</code> default <code>bmc.compactundo=1</code> measured 17.83% real-mainnet savings on blocks 900k-902k while keeping self-contained txids)</td></tr>
-            <tr><td><strong>Total datadir (3 indexes, <code>du -sh</code>)</strong></td><td class="num">1.1 TiB</td><td class="num cell-win"><strong>891 GiB</strong></td><td><span class="badge b-info">Core</span> ~20% smaller (delta is v1 undo format)</td></tr>
+            <tr><td>Undo data (<code>rev*.dat</code>)</td><td class="num cell-tie"><strong>~109.7 GB</strong> (v3 default in v0.5.0; was 271.1 GB v1)</td><td class="num cell-tie">110.0 GB</td><td><span class="badge b-pass">Parity</span> <code>v0.5.0</code> default <code>bmc.compactundo=2</code> (<code>UNDO_TAG_V3</code>) measured <strong>-59.52%</strong> vs v1 across 2,000 real mainnet blocks (13.51M spent inputs)</td></tr>
+            <tr><td><strong>Total datadir (3 indexes, <code>du -sh</code>)</strong></td><td class="num cell-tie"><strong>~891 GiB</strong> (v3 undo; was 1.1 TiB v1)</td><td class="num cell-tie"><strong>891 GiB</strong></td><td><span class="badge b-pass">Parity</span> <code>UNDO_TAG_V3</code> closes the archival disk delta</td></tr>
             <tr><td>Post-sync steady-state PSS</td><td class="num cell-win"><strong>9.75 GB</strong></td><td class="num">23.67 GB</td><td><span class="badge b-pass">bmc</span> <strong>2.43&times; lower PSS at ready</strong></td></tr>
-            <tr><td>IBD peak PSS (unbounded <code>mmap</code>)</td><td class="num">56.35 GB</td><td class="num cell-win"><strong>23.67 GB</strong> (54.7 GB cgroup)</td><td><span class="badge b-info">Core</span> 2.38&times; lower (<code>bmc.lsmmaxmapmb</code> / <code>pread</code> bounds bmc)</td></tr>
+            <tr><td>IBD peak PSS</td><td class="num">Auto-capped (<code>bmc.lsmmaxmapmb=auto</code>; 56.35 GB unbounded)</td><td class="num cell-win"><strong>23.67 GB</strong> (54.7 GB cgroup)</td><td><span class="badge b-med">Bounded</span> <code>v0.5.0</code> defaults to 25% RAM cap (<code>[2, 16]</code> GiB)</td></tr>
           </tbody>
         </table>
       </div>
@@ -219,9 +219,9 @@
         </p>
       </div>
 
-      <h2 id="qa-gate">5. Static Audits &amp; 491-Command QA Gate</h2>
+      <h2 id="qa-gate">5. Static Audits &amp; 496-Command QA Gate</h2>
       <p>
-        Every merge to <code>main</code> must pass the full static &amp; dynamic gate on both Linux x86-64 (<code>make -C asm test</code>)
+        Every merge to <code>main</code> must pass all 10 static auditors and the full dynamic gate on both Linux x86-64 (<code>make -C asm test</code>)
         and macOS Apple Silicon (<code>port/osx/run_tests.sh</code>), audited by <code>make gate-log-check</code>:
       </p>
       <div class="table-wrap">
@@ -233,19 +233,20 @@
             <tr><td><code>abi-check</code></td><td><code>scripts/abi_stack_audit.py --external-only --check</code></td><td>Every C-to-asm call honours SysV 16-byte stack alignment (0 external violations across 482 x86-64 functions).</td></tr>
             <tr><td><code>callee-saved-check</code></td><td><code>scripts/abi_callee_saved_audit.py --check</code></td><td>Zero callee-saved register leaks (<code>rbx/rbp/r12-r15</code>) across all 482 x86-64 functions.</td></tr>
             <tr><td><code>arm64-abi-check</code></td><td><code>scripts/arm64_abi_audit.py --check</code></td><td>Audits all 50 <code>port/osx/*.S</code> files (323 global fns, 1,293 SP-align ops, 25 Darwin <code>svc #0x80</code> carry-flag checks; 0 violations).</td></tr>
-            <tr><td><code>cursor-check</code></td><td><code>scripts/cursor_audit.py</code></td><td>Verifies overflow-free binary cursor header (<code>asm/bmc_cursor.h</code>) and bans unsafe pointer-addition patterns across 9 enforced C parsers.</td></tr>
+            <tr><td><code>arch-parity-check</code></td><td><code>scripts/arch_parity_audit.py --check</code></td><td>Enforces 1:1 symbol parity between all shared C-referenced x86-64 NASM exports (<code>asm/*.asm</code>) and Apple Silicon ARM64 exports (<code>port/osx/*.S</code>): 189/189 matched, 0 missing.</td></tr>
+            <tr><td><code>cursor-check</code></td><td><code>scripts/cursor_audit.py</code></td><td>Verifies overflow-free binary cursor header (<code>asm/bmc_cursor.h</code>) and bans unsafe pointer-addition patterns across 21 enforced C parsers.</td></tr>
             <tr><td><code>repro-build</code></td><td><code>scripts/repro_build.sh</code> / <code>flake.nix</code></td><td>Builds <code>bmcbitcoind</code> twice in independent directories with normalized timestamps/prefix-maps and asserts bit-identical SHA-256 digests on Linux &amp; macOS.</td></tr>
             <tr><td><code>consensus-inc-check</code></td><td><code>scripts/gen_consensus_inc.py --check</code></td><td>Single-source codegen keeping 25 consensus constants synchronized across <code>asm/consensus_limits.inc</code> and <code>port/osx/consensus_limits.inc</code>.</td></tr>
-            <tr><td><code>fuzz-gate</code></td><td><code>make -C fuzz replay &amp;&amp; make -C fuzz smoke</code></td><td>Double-sided <code>PROT_NONE</code> guard-page assembly fuzzers (<code>tx</code> 6.08M/s, <code>cons</code> 5.08M/s, <code>script</code> 1.72M/s), ASan/UBSan C fuzzers, 2.13M exec/s in-process Core v32.1 diff fuzzer, plus <code>fuzz/bitcoinfuzz/</code> module (<a href="fuzzing.html">Continuous Fuzzing</a>).</td></tr>
-            <tr><td><code>github-ci</code></td><td><code>.github/workflows/ci.yml</code> &amp; <code>release.yml</code></td><td>Automated Linux x86-64, macOS Apple Silicon, and Windows x86-64 static audits, sanitizers, reproducible builds, fuzz smoke, and tagged release builds.</td></tr>
+            <tr><td><code>fuzz-gate</code></td><td><code>make -C fuzz replay &amp;&amp; make -C fuzz smoke</code></td><td>Double-sided <code>PROT_NONE</code> guard-page assembly fuzzers (<code>tx</code> 6.08M/s, <code>cons</code> 5.08M/s, <code>script</code> 1.72M/s), ASan/UBSan C fuzzers, 2.13M exec/s in-process Core v32.1 diff fuzzer, plus <code>fuzz/bitcoinfuzz/</code> and <code>fuzz/oss-fuzz/</code> (<a href="fuzzing.html">Continuous Fuzzing</a>).</td></tr>
+            <tr><td><code>github-ci</code></td><td><code>.github/workflows/ci.yml</code> &amp; <code>release.yml</code></td><td>Automated Linux x86-64, macOS Apple Silicon, and Windows x86-64 static audits, sanitizers, reproducible builds, fuzz smoke, CycloneDX SBOM, SLSA provenance, and tagged release builds.</td></tr>
             <tr><td><code>prereq-check</code></td><td><code>scripts/makefile_prereq_audit.py --check</code></td><td>Every Makefile recipe declares every object/binary it consumes (GNU Make &ge; 4.0 enforced).</td></tr>
-            <tr><td><code>runlist-check</code></td><td><code>scripts/makefile_runlist_audit.py</code></td><td>All 495 test sources are either gated (482) or explicitly declared manual (13).</td></tr>
-            <tr><td><code>header-check</code></td><td><code>scripts/makefile_header_audit.py --asmdir asm --check</code></td><td>Every rule compiling <code>daemon/main.c</code> lists every local header it includes (including all 5 extracted <code>main_*.h</code> modules).</td></tr>
+            <tr><td><code>runlist-check</code></td><td><code>scripts/makefile_runlist_audit.py</code></td><td>All 500 test sources are either gated (487) or explicitly declared manual (13).</td></tr>
+            <tr><td><code>header-check</code></td><td><code>scripts/makefile_header_audit.py --asmdir asm --check</code></td><td>Every rule compiling <code>daemon/main.c</code> lists every local header it includes (including all 10 extracted <code>main_*.h</code> modules).</td></tr>
             <tr><td><code>link-check</code></td><td><code>make -C asm link-check</code></td><td>Every rule links every object defining symbols referenced by its sources.</td></tr>
             <tr><td><code>san-check</code></td><td><code>make -C asm san-check</code></td><td>AddressSanitizer + UndefinedBehaviorSanitizer passes on core parsers, mempool, script, and wallet modules.</td></tr>
             <tr><td><code>script-flags-check</code></td><td><code>validation/gen_script_flags.py</code></td><td>Script activation heights &amp; exception hashes match Bitcoin Core v32.1 source verbatim.</td></tr>
             <tr><td><code>log-literal-check</code></td><td><code>scripts/log_literal_len_check.py</code></td><td>Every counted write/log literal matches its exact byte length.</td></tr>
-            <tr><td><code>gate-log-check</code></td><td><code>make -C asm gate-log-check LOG=...</code></td><td>Verifies <code>make</code> exited 0, all 491 gated tests executed, and zero failure markers appeared.</td></tr>
+            <tr><td><code>gate-log-check</code></td><td><code>make -C asm gate-log-check LOG=...</code></td><td>Verifies <code>make</code> exited 0, all 496 gated tests executed, and zero failure markers appeared.</td></tr>
           </tbody>
         </table>
       </div>
