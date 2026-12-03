@@ -20,7 +20,9 @@ jobs:
           fetch-depth: 0
 
       - name: Install toolchain
-        run: sudo apt-get update && sudo apt-get install -y nasm gcc g++ make python3 valgrind
+        run: |
+          sudo apt-get update && sudo apt-get install -y nasm gcc g++ make python3 python3-pip valgrind
+          pip3 install --break-system-packages bip32 ecdsa coincurve
 
       - name: Run cross-architecture static auditors & version sync
         run: |
@@ -92,7 +94,7 @@ jobs:
 
   windows-x86_64:
     name: Windows x86-64 (64-bit ASLR/CET Build & Custody Tests)
-    runs-on: windows-2022
+    runs-on: windows-2025
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -132,7 +134,14 @@ jobs:
         run: |
           python port/win/run_tests.py --only test_sha256,test_tx,test_rpc_node,test_audit_2026_11_27,test_rfc6979_ecdsa,test_bip340_sign,test_bip32_chain,test_ellswift_ecdh,test_wallet_aead,test_wallet_custody_invariants,test_wallet_backup_restore_multi,test_rpc_signer,test_sandbox,test_v070_storage_durability,test_v070_net_rpc_sandbox
           if ($LASTEXITCODE -ne 0) {
-            if (Test-Path port\win\out\test-results.txt) { Get-Content port\win\out\test-results.txt }
+            if (Test-Path port\win\out\test-results.txt) {
+              Get-Content port\win\out\test-results.txt
+              Get-Content port\win\out\test-results.txt | Where-Object { $_ -match '^FAIL|^TIMEOUT|^ERROR' } | ForEach-Object {
+                $tname = ($_ -split '\s+')[1]
+                $tlog = "port\win\out\logs\$tname.log"
+                if (Test-Path $tlog) { Write-Host "=== LOG: $tname ==="; Get-Content $tlog -Tail 80 }
+              }
+            }
             exit $LASTEXITCODE
           }
 

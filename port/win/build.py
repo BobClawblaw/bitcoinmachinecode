@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 import functools
 import urllib.request
 
@@ -127,8 +128,22 @@ def fetch_musl():
     os.makedirs(DEPS, exist_ok=True)
     tgz = os.path.join(DEPS, 'musl-%s.tar.gz' % MUSL_VER)
     if not os.path.exists(tgz):
-        print('fetch', MUSL_URL)
-        urllib.request.urlretrieve(MUSL_URL, tgz)
+        print('fetch', MUSL_URL, flush=True)
+        last_err = None
+        for attempt in range(1, 6):
+            try:
+                req = urllib.request.Request(MUSL_URL, headers={'User-Agent': 'bmc-build/1.0'})
+                with urllib.request.urlopen(req, timeout=30) as resp, open(tgz + '.part', 'wb') as out:
+                    shutil.copyfileobj(resp, out)
+                os.replace(tgz + '.part', tgz)
+                last_err = None
+                break
+            except Exception as exc:
+                last_err = exc
+                print(f'fetch attempt {attempt}/5 failed: {exc}', flush=True)
+                time.sleep(min(15, 2 * attempt))
+        if last_err is not None:
+            raise last_err
     h = hashlib.sha256(open(tgz, 'rb').read()).hexdigest()
     if h != MUSL_SHA256:
         os.remove(tgz)

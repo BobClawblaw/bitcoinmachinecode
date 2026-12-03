@@ -26,7 +26,9 @@ jobs:
           fetch-depth: 0
 
       - name: Install toolchain
-        run: sudo apt-get update && sudo apt-get install -y nasm gcc g++ make python3 valgrind libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev
+        run: |
+          sudo apt-get update && sudo apt-get install -y nasm gcc g++ make python3 python3-pip valgrind libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev
+          pip3 install --break-system-packages bip32 ecdsa coincurve
 
       - name: Run all static auditors & version tag check
         env:
@@ -175,7 +177,7 @@ jobs:
 
   build-windows-x86_64:
     name: Build Windows x86-64 Reproducible Zip
-    runs-on: windows-2022
+    runs-on: windows-2025
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -225,6 +227,11 @@ jobs:
           $rc = $LASTEXITCODE
           if ($rc -ne 0 -and (Test-Path port\win\out\test-results.txt)) {
             Get-Content port\win\out\test-results.txt
+            Get-Content port\win\out\test-results.txt | Where-Object { $_ -match '^FAIL|^TIMEOUT|^ERROR' } | ForEach-Object {
+              $tname = ($_ -split '\s+')[1]
+              $tlog = "port\win\out\logs\$tname.log"
+              if (Test-Path $tlog) { Write-Host "=== LOG: $tname ==="; Get-Content $tlog -Tail 80 }
+            }
           }
           if ($rc -ne 0) { exit $rc }
           Push-Location gui

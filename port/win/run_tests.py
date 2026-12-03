@@ -190,7 +190,11 @@ def main(argv):
     # the tests' system()/popen() lines and #! scripts are POSIX shell: with
     # Git for Windows installed, its sh runs them (winsys: BMC_WIN_SH)
     if 'BMC_WIN_SH' not in os.environ:
-        for cand in (os.path.join(os.environ.get('ProgramFiles', r'C:\Program Files'), 'Git', 'bin', 'sh.exe'),):
+        pf = os.environ.get('ProgramFiles', r'C:\Program Files')
+        for cand in (
+            os.path.join(pf, 'Git', 'usr', 'bin', 'sh.exe'),
+            os.path.join(pf, 'Git', 'bin', 'sh.exe'),
+        ):
             if os.path.exists(cand):
                 os.environ['BMC_WIN_SH'] = cand
                 break
