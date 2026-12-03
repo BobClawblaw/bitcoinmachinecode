@@ -14,7 +14,7 @@ CC="cc -O2 -Wall -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 -mbranch-p
 LINK_EXTRA=""
 if [ "${BMC_REPRO:-0}" = "1" ]; then
   PMAP="${BMC_PREFIX_MAP:-$(cd .. && pwd)}"
-  CC="$CC -ffile-prefix-map=$PMAP=/bmc -DBMC_BUILD_DATE=\\\"reproducible\\\" -DBMC_BUILD_TIME=\\\"00:00:00\\\""
+  CC="$CC -ffile-prefix-map=$PMAP=/bmc -DBMC_BUILD_DATE=\"reproducible\" -DBMC_BUILD_TIME=\"00:00:00\""
   LINK_EXTRA="-Wl,-no_uuid"
 fi
 ERRLOG="$OUT/compile_errors.log"

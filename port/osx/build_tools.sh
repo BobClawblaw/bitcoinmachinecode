@@ -20,6 +20,13 @@ cd "$(dirname "$0")/../../asm"
 OUT=../port/osx/daemon_out
 [ -f "$OUT/bmcbitcoind" ] || { echo "run port/osx/build_daemon.sh first"; exit 2; }
 CC="cc -O2 -Wall -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 -mbranch-protection=standard -arch arm64 -I. -Idaemon -Itests -I../port/osx/compat -D_DARWIN_C_SOURCE -Dst_mtim=st_mtimespec -Dst_atim=st_atimespec -Dst_ctim=st_ctimespec"
+LINK_EXTRA=""
+if [ "${BMC_REPRO:-0}" = "1" ]; then
+  PMAP="${BMC_PREFIX_MAP:-$(cd .. && pwd)}"
+  CC="$CC -ffile-prefix-map=$PMAP=/bmc -DBMC_BUILD_DATE=\"reproducible\" -DBMC_BUILD_TIME=\"00:00:00\""
+  LINK_EXTRA="-Wl,-no_uuid"
+  export ZERO_AR_DATE=1
+fi
 W=$(mktemp -d "${TMPDIR:-/tmp}/bmc_tools.XXXX")
 trap 'rm -rf "$W"' EXIT
 
@@ -47,14 +54,14 @@ for t in $TOOLS; do
     [ -n "$srcs" ] || { echo "  skip $t (no .c on its recipe line)"; continue; }
     # daemon_out minus main.o and minus the objects of this tool's own sources
     excl='/main\.o$'; for s in $srcs; do excl="$excl|/$(basename "${s%.c}")\.o$"; done
-    rm -f "$W/lib.a"; ar rcs "$W/lib.a" $(ls $OUT/*.o | grep -v -E "$excl")
+    rm -f "$W/lib.a"; ar rcs "$W/lib.a" $(ls $OUT/*.o | LC_ALL=C sort | grep -v -E "$excl")
     # tx_relay.c's and serve_invbounds.c's WEAK hooks, defined only in the
     # daemon's main.c and checked with `if (fn)` before any call: ELF leaves
     # an undefined weak reference NULL; ld64 still refuses it unless told the
     # symbol may stay undefined.
     WEAK="-Wl,-U,_rpc_note_msg_recv -Wl,-U,_txr_report_violation_fd -Wl,-U,_txr_source_group_fd"
     WEAK="$WEAK -Wl,-U,_serve_conn_perms -Wl,-U,_serve_reorg_check"
-    if $CC -o "$PREFIX/$t" $srcs "$W/lib.a" "$OUT/addrbook.a" -lpthread $WEAK 2>"$W/$t.err"; then
+    if $CC $LINK_EXTRA -o "$PREFIX/$t" $srcs "$W/lib.a" "$OUT/addrbook.a" -lpthread $WEAK 2>"$W/$t.err"; then
         echo "  ok   $t"; ok=$((ok+1))
     else
         miss=$(grep -o -E '"_[A-Za-z0-9_]+"' "$W/$t.err" | tr -d '"' | sed 's/^_//' | sort -u | head -6 | tr '\n' ' ')

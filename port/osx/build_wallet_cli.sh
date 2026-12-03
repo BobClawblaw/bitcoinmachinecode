@@ -8,7 +8,13 @@ cd "$(dirname "$0")/../../asm"
 OUT=../port/osx/daemon_out
 mkdir -p "$OUT"
 CC="cc -O2 -Wall -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 -mbranch-protection=standard -arch arm64 -I. -Idaemon -I../port/osx/compat -D_DARWIN_C_SOURCE -Dst_mtim=st_mtimespec"
-$CC -o "$OUT/bmc_wallet_cli" \
+LINK_EXTRA=""
+if [ "${BMC_REPRO:-0}" = "1" ]; then
+  PMAP="${BMC_PREFIX_MAP:-$(cd .. && pwd)}"
+  CC="$CC -ffile-prefix-map=$PMAP=/bmc -DBMC_BUILD_DATE=\"reproducible\" -DBMC_BUILD_TIME=\"00:00:00\""
+  LINK_EXTRA="-Wl,-no_uuid"
+fi
+$CC $LINK_EXTRA -o "$OUT/bmc_wallet_cli" \
     daemon/wallet_cli.c wallet_core.c wallet_store.c daemon/wallet_crypter.c \
     bitcoin_aes.c wallet_book.c wallet_txlog.c wallet_msgsign.c \
     ../port/osx/bitcoin_script.S \

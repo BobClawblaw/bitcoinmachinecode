@@ -1,4 +1,4 @@
-name: Build & Publish Tagged Release
+name: Build & Publish Reproducible Tagged Release
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag name to build and publish (e.g. v0.1.0)'
+        description: 'Tag name to build and publish (e.g. v0.9.0-rc1)'
         required: true
 
 permissions:
@@ -17,8 +17,8 @@ permissions:
 
 jobs:
   build-linux-x86_64:
-    name: Build Linux x86-64 Release Tarball
-    runs-on: ubuntu-latest
+    name: Build Linux x86-64 Reproducible Tarball
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -26,25 +26,48 @@ jobs:
           fetch-depth: 0
 
       - name: Install toolchain
-        run: sudo apt-get update && sudo apt-get install -y nasm gcc g++ make python3 libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev
+        run: sudo apt-get update && sudo apt-get install -y nasm gcc g++ make python3 valgrind libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev
 
-      - name: Run static auditors
+      - name: Run all static auditors & version tag check
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           python3 scripts/gen_consensus_inc.py --check
           python3 scripts/arm64_abi_audit.py --check
           python3 scripts/abi_stack_audit.py --asmdir asm --external-only --check
           python3 scripts/abi_callee_saved_audit.py --asmdir asm --check
+          python3 scripts/makefile_prereq_audit.py --check
+          python3 scripts/makefile_runlist_audit.py
+          python3 scripts/makefile_header_audit.py --asmdir asm --check
+          python3 scripts/makefile_link_audit.py --asmdir asm --check
+          python3 scripts/cursor_audit.py
+          python3 scripts/arch_parity_audit.py
+          python3 scripts/log_literal_len_check.py
+          python3 scripts/version_sync_check.py --expect-tag "$TAG"
+          python3 scripts/verify_release_attestations.py --selftest
 
-      - name: Build Linux x86-64 runtime, CLI, wallet tests & native Rust GUI
+      - name: Verify cross-directory reproducibility, full Linux test gate, fuzz replay & ctgrind
         run: |
-          make -C asm runtime daemon/bmc_wallet_cli
-          make -C asm tests/test_rpc_node tests/test_audit_2026_11_27 tests/test_wallet_scan tests/test_rpc_signer tests/test_rpc_wallet_ops
-          ./asm/tests/test_rpc_node
-          ./asm/tests/test_audit_2026_11_27
-          (cd asm && ./tests/test_wallet_scan && ./tests/test_rpc_signer && ./tests/test_rpc_wallet_ops)
-          (cd gui && cargo test && cargo build --release)
+          bash scripts/repro_build.sh
+          make -C asm -j"$(nproc)" test
+          make -C fuzz replay ctgrind
 
-      - name: Package Linux x86-64 tarball
+      - name: Build deterministic Linux x86-64 release binaries & native Rust GUI
+        env:
+          SOURCE_DATE_EPOCH: "0"
+          TZ: "UTC"
+          LC_ALL: "C"
+          ZERO_AR_DATE: "1"
+        run: |
+          make -C asm clean
+          make -C asm -j"$(nproc)" runtime daemon/bmc_wallet_cli \
+            EXTRA_CFLAGS="-ffile-prefix-map=$PWD=/bmc -DBMC_BUILD_DATE=\\\"reproducible\\\" -DBMC_BUILD_TIME=\\\"00:00:00\\\" -frandom-seed=bmc" \
+            EXTRA_LDFLAGS="-Wl,--build-id=none"
+          (cd gui && \
+            RUSTFLAGS="-D warnings" cargo test --locked && \
+            CARGO_INCREMENTAL=0 RUSTFLAGS="--remap-path-prefix=$PWD=/bmc -C debuginfo=0 -D warnings" cargo build --release --locked)
+
+      - name: Package normalized reproducible Linux x86-64 tarball
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
@@ -54,8 +77,8 @@ jobs:
           for h in $(make -C asm --no-print-directory print-runtime-helpers); do
             cp "asm/daemon/${h}" "dist/${PKG}/bin/"
           done
-          cp config/bitcoin.sample.conf README.md LICENSE "dist/${PKG}/"
-          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          cp config/bitcoin.sample.conf README.md LICENSE SECURITY.md GOVERNANCE.md "dist/${PKG}/"
+          tar -C dist --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -cf - "${PKG}" | gzip -n -9 > "dist/${PKG}.tar.gz"
           ls -lh "dist/${PKG}.tar.gz"
 
       - name: Upload Linux tarball artifact
@@ -65,28 +88,47 @@ jobs:
           path: dist/bmc-*-linux-x86_64.tar.gz
 
   build-macos-arm64:
-    name: Build macOS Apple Silicon (ARM64) Release Tarball
-    runs-on: macos-latest
+    name: Build macOS Apple Silicon (ARM64) Reproducible Tarball
+    runs-on: macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Run AArch64 static auditors
+      - name: Run AArch64 static auditors & version tag check
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           python3 scripts/gen_consensus_inc.py --check
           python3 scripts/arm64_abi_audit.py --check
+          python3 scripts/version_sync_check.py --expect-tag "$TAG"
 
-      - name: Build macOS ARM64 hardened daemon, tools, wallet CLI & native Rust GUI
+      - name: Verify 3-binary reproducibility, build deterministic macOS binaries & run test gate
+        env:
+          SOURCE_DATE_EPOCH: "0"
+          TZ: "UTC"
+          LC_ALL: "C"
+          ZERO_AR_DATE: "1"
+          BMC_REPRO: "1"
         run: |
-          bash port/osx/build_daemon.sh
-          bash port/osx/build_tools.sh
-          bash port/osx/build_wallet_cli.sh
-          bash port/osx/run_tests.sh --no-build test_rpc_node test_audit_2026_11_27 test_wallet_scan test_rpc_signer test_rpc_wallet_ops
-          (cd gui && cargo test && cargo build --release)
+          bash scripts/repro_build.sh
+          BMC_PREFIX_MAP="$PWD" bash port/osx/build_daemon.sh
+          BMC_PREFIX_MAP="$PWD" bash port/osx/build_wallet_cli.sh
+          BMC_PREFIX_MAP="$PWD" bash port/osx/build_tools.sh
+          bash port/osx/run_tests.sh --no-build \
+            test_rpc_node test_audit_2026_11_27 \
+            test_rfc6979_ecdsa test_bip340_musig2_safety test_secret_zeroization \
+            test_wallet_custody_invariants test_wallet_aead test_wallet_backup_restore_multi \
+            test_wallet_scan_reorg_history test_rpc_signer test_rpc_wallet_ops \
+            test_v070_consensus_kernel test_v070_storage_durability test_v070_net_rpc_sandbox \
+            test_lsm_mm_budget test_sandbox test_hmac test_pointmul_ct_variants test_bip32_chain
+          make -C fuzz replay
+          (cd gui && \
+            RUSTFLAGS="-D warnings" cargo test --locked && \
+            CARGO_INCREMENTAL=0 RUSTFLAGS="--remap-path-prefix=$PWD=/bmc -C debuginfo=0 -D warnings" cargo build --release --locked)
 
-      - name: Package macOS ARM64 tarball
+      - name: Package normalized reproducible macOS ARM64 tarball
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
@@ -96,8 +138,32 @@ jobs:
           for b in asm/daemon/bmc_*; do
             [ -f "$b" ] && [ -x "$b" ] && cp "$b" "dist/${PKG}/bin/"
           done
-          cp config/bitcoin.sample.conf README.md LICENSE "dist/${PKG}/"
-          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          cp config/bitcoin.sample.conf README.md LICENSE SECURITY.md GOVERNANCE.md "dist/${PKG}/"
+          python3 - "dist/${PKG}" "dist/${PKG}.tar.gz" <<'PYEOF'
+          import gzip, os, stat, sys, tarfile
+          src_dir, out_gz = sys.argv[1], sys.argv[2]
+          base = os.path.basename(src_dir)
+          with open(out_gz, "wb") as raw:
+              with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+                  with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as tf:
+                      for root, dirs, files in os.walk(src_dir):
+                          dirs.sort()
+                          files.sort()
+                          for name in files:
+                              full = os.path.join(root, name)
+                              rel = os.path.join(base, os.path.relpath(full, src_dir))
+                              st = os.stat(full)
+                              ti = tarfile.TarInfo(name=rel)
+                              ti.size = st.st_size
+                              ti.mtime = 0
+                              ti.uid = 0
+                              ti.gid = 0
+                              ti.uname = ""
+                              ti.gname = ""
+                              ti.mode = 0o755 if (st.st_mode & stat.S_IXUSR) else 0o644
+                              with open(full, "rb") as f:
+                                  tf.addfile(ti, f)
+          PYEOF
           ls -lh "dist/${PKG}.tar.gz"
 
       - name: Upload macOS tarball artifact
@@ -107,15 +173,15 @@ jobs:
           path: dist/bmc-*-macos-arm64.tar.gz
 
   build-windows-x86_64:
-    name: Build Windows x86-64 Release Zip
-    runs-on: windows-latest
+    name: Build Windows x86-64 Reproducible Zip
+    runs-on: windows-2022
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Install NASM & upgrade LLVM (port/win requires LLVM >= 21)
+      - name: Install NASM & LLVM (>= 21)
         shell: pwsh
         run: |
           choco install nasm -y --no-progress
@@ -124,9 +190,15 @@ jobs:
           echo "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & "C:\Program Files\LLVM\bin\clang.exe" --version
 
-      - name: Build Windows x86-64 runtime, CLI & verification tests
+      - name: Build deterministic Windows x86-64 binaries, check PE hardening & run test gate
         shell: pwsh
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          SOURCE_DATE_EPOCH: "0"
+          BMC_REPRO: "1"
         run: |
+          python scripts/version_sync_check.py --expect-tag "$($env:TAG)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python port/win/build.py `
             daemon:bmcbitcoind `
             daemon:bmc_cli `
@@ -137,20 +209,34 @@ jobs:
             daemon:bmc_build_coinstats_hist `
             daemon:bmc_merge_index_runs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python port/win/run_tests.py --no-port --only test_sha256,test_tx,test_rpc_node,test_audit_2026_11_27
+          $hdr = & "C:\Program Files\LLVM\bin\llvm-readobj.exe" --file-headers --coff-basereloc port\win\out\bin\bmcbitcoind.exe
+          foreach ($flag in @("DYNAMIC_BASE", "HIGH_ENTROPY_VA", "NX_COMPAT", "CET_COMPAT")) {
+            if (-not ($hdr | Select-String -SimpleMatch $flag)) {
+              Write-Error "Missing required PE security flag: $flag"
+              exit 1
+            }
+          }
+          if ($hdr | Select-String -SimpleMatch "HIGHLOW") {
+            Write-Error "Found forbidden 32-bit HIGHLOW relocation in bmcbitcoind.exe"
+            exit 1
+          }
+          python port/win/run_tests.py --only test_sha256,test_tx,test_rpc_node,test_audit_2026_11_27,test_rfc6979_ecdsa,test_bip340_sign,test_bip32_chain,test_ellswift_ecdh,test_wallet_aead,test_wallet_custody_invariants,test_wallet_backup_restore_multi,test_rpc_signer,test_sandbox,test_v070_storage_durability,test_v070_net_rpc_sandbox
           $rc = $LASTEXITCODE
           if ($rc -ne 0 -and (Test-Path port\win\out\test-results.txt)) {
             Get-Content port\win\out\test-results.txt
           }
           if ($rc -ne 0) { exit $rc }
           Push-Location gui
-          cargo test
+          $env:RUSTFLAGS = "-D warnings"
+          cargo test --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --release
+          $env:CARGO_INCREMENTAL = "0"
+          $env:RUSTFLAGS = "--remap-path-prefix=$((Get-Location).Path)=/bmc -C debuginfo=0 -D warnings"
+          cargo build --release --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
 
-      - name: Package Windows x86-64 zip
+      - name: Package normalized reproducible Windows x86-64 zip
         shell: pwsh
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
@@ -172,8 +258,8 @@ jobs:
             Copy-Item "port\win\out\bin\$b" "$DIR\bin\" -Force
           }
           Copy-Item "gui\target\release\bmc-gui.exe" "$DIR\bin\" -Force
-          Copy-Item "config\bitcoin.sample.conf", "README.md", "LICENSE" "$DIR\" -Force
-          Compress-Archive -Path $DIR -DestinationPath "dist\$PKG.zip" -Force
+          Copy-Item "config\bitcoin.sample.conf", "README.md", "LICENSE", "SECURITY.md", "GOVERNANCE.md" "$DIR\" -Force
+          python -c "import os, sys, zipfile; src, dst = sys.argv[1], sys.argv[2]; base = os.path.basename(src); zf = zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, compresslevel=9); [zf.writestr(zipfile.ZipInfo(os.path.join(base, os.path.relpath(os.path.join(r, fn), src)).replace(os.sep, '/'), (1980, 1, 1, 0, 0, 0)), open(os.path.join(r, fn), 'rb').read()) for r, ds, fs in os.walk(src) for _ in [ds.sort()] for fn in sorted(fs)]; zf.close()" "$DIR" "dist\$PKG.zip"
           Get-Item "dist\$PKG.zip" | Format-Table Name, Length
 
       - name: Upload Windows zip artifact
@@ -183,9 +269,9 @@ jobs:
           path: dist/bmc-*-windows-x86_64.zip
 
   publish-release:
-    name: Publish GitHub Release & SHA256SUMS
+    name: Publish GitHub Release, SBOM, SHA256SUMS & SLSA Provenance
     needs: [build-linux-x86_64, build-macos-arm64, build-windows-x86_64]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -196,26 +282,19 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate CycloneDX SBOM & SHA256SUMS.txt
+      - name: Generate CycloneDX 1.5 SBOM & SHA256SUMS.txt
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           python3 scripts/gen_sbom.py --version "${TAG#v}" --out "release-assets/sbom-${TAG}.cdx.json"
-          cd release-assets
-          sha256sum bmc-*.tar.gz bmc-*.zip "sbom-${TAG}.cdx.json" | tee SHA256SUMS.txt
+          (cd release-assets && sha256sum bmc-*.tar.gz bmc-*.zip "sbom-${TAG}.cdx.json" | LC_ALL=C sort -k2 | tee SHA256SUMS.txt)
 
-      - name: Optional GPG signature (when RELEASE_GPG_PRIVATE_KEY secret is set)
-        env:
-          GPG_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
-          GPG_PASS: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+      - name: Offline multi-party signing policy reminder
         run: |
-          if [ -n "$GPG_KEY" ]; then
-            echo "$GPG_KEY" | gpg --batch --import
-            gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASS" \
-              --armor --detach-sign --output release-assets/SHA256SUMS.txt.asc release-assets/SHA256SUMS.txt
-          else
-            echo "RELEASE_GPG_PRIVATE_KEY not configured; skipping detached GPG signature"
-          fi
+          echo "NOTE: Release signing private keys are NEVER stored in cloud CI secrets."
+          echo "Maintainers independently rebuild the tag, compare SHA256SUMS.txt, and upload"
+          echo "offline hardware-backed detached signatures (SHA256SUMS.txt.<handle>.asc)."
+          echo "Verify with: python3 scripts/verify_release_attestations.py --sums SHA256SUMS.txt --sigs SHA256SUMS.txt.*.asc"
 
       - name: Attest SLSA Build Provenance
         uses: actions/attest-build-provenance@v2
@@ -240,7 +319,6 @@ jobs:
             *-alpha*|*-beta*|*-rc*) PRE_FLAG="--prerelease" ;;
           esac
           ASSETS=(release-assets/bmc-*.tar.gz release-assets/bmc-*.zip "release-assets/sbom-${TAG}.cdx.json" release-assets/SHA256SUMS.txt)
-          [ -f release-assets/SHA256SUMS.txt.asc ] && ASSETS+=(release-assets/SHA256SUMS.txt.asc)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else

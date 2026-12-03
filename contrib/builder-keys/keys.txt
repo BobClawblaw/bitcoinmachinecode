@@ -1,0 +1,7 @@
+# Pinned Bitcoin Machine Code (bmc) offline release builder PGP fingerprints.
+# Format: <40-UPPERCASE-HEX-PRIMARY-FINGERPRINT> <maintainer-handle>
+#
+# Release signing private keys must NEVER be stored in cloud CI secrets.
+# Before tagging v1.0.0, each participating release maintainer adds their
+# hardware-backed PGP primary key fingerprint here and commits their armored
+# public key (<handle>.asc) in contrib/builder-keys/ via multi-maintainer PR.

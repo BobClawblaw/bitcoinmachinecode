@@ -2,6 +2,41 @@
 
 All notable changes to Bitcoin Machine Code (`bmc`) are documented in this file.
 
+## [0.9.0-rc1] - 2026-12-02
+
+Feature-frozen mainnet custody release candidate (profile `A2 + B1 + C2`: full hot + hardware wallet custody, hardened `libbitcoinkernel` dual/kernel support, and Tier-1 Linux x86-64, macOS Apple Silicon ARM64, Windows x64, and `bmc-gui` parity) prepared for independent external human security audits, public bug bounty, and 90-day mainnet soak ahead of `v1.0.0`.
+
+### Highlights
+- **Reproducible Builds & Release Supply Chain:** Expanded `scripts/repro_build.sh` to verify bit-identical SHA-256 digests across two independent build directories for `bmcbitcoind`, `bmc_cli`, and `bmc_wallet_cli` (with `--with-gui` support) on both Linux x86-64 and macOS ARM64; fixed `BMC_REPRO=1` escaping in `port/osx/build_daemon.sh`, `build_wallet_cli.sh`, and `build_tools.sh`; added `BMC_REPRO=1` prefix-mapping in `port/win/build.py`; normalized tarball/zip timestamps and ownership in `.github/workflows/release.yml`; updated `flake.nix`; fixed `scripts/gen_sbom.py` version parsing and added `bmc_cli`, `bmc_wallet_cli`, and Windows `musl 1.2.5` entries.
+- **Full CI & Release Gates + Multi-Party Offline Attestations:** Upgraded `.github/workflows/ci.yml` and `.github/workflows/release.yml` to run full Linux/macOS/Windows custody test gates, Valgrind `ctgrind`, PE 64-bit ASLR/CET checks, `RUSTFLAGS="-D warnings" cargo test --locked`, and `scripts/version_sync_check.py`. Removed cloud GPG private-key signing in favor of Bitcoin Core-style multi-maintainer offline hardware PGP attestations (`contrib/builder-keys/`, `scripts/verify_release_attestations.py`) + GitHub SLSA Build Provenance.
+- **Audit Scope, Security & Governance:** Rewrote `docs/audits/AUDIT_SCOPE.md` with exact script-measured line counts across all 109 critical custody files (90,364 LOC) and a 3-stream independent human audit plan; upgraded `SECURITY.md` with a 4-tier severity rubric, disclosure SLAs, CVE/embargo policy, and emergency chain-split playbook; added `GOVERNANCE.md` (multi-maintainer merge quorum, on-disk format compatibility matrix, and binding `v0.9.0-rc` -> `v1.0.0` Go/No-Go exit criteria), `CONTRIBUTING.md`, and `.github/CODEOWNERS`.
+
+## [0.8.0] - 2026-12-02
+
+Desktop GUI custody hardening, macOS ARM64 & Windows x64 Tier-1 parity, adversarial fuzzing + Valgrind `ctgrind_custody`, and formal verification refresh (`09a0b4dc`).
+
+- **Desktop GUI (`bmc-gui`):** Exact integer satoshi parsing/formatting (zero `f64` money math), volatile `SecretString` scrubbing, strict per-chain `.cookie`, IPv6 bracketed `/wallet/<name>` URLs, loopback-only default + `--allow-insecure-remote-rpc` opt-in, `0600`/`0700` config perms, removed `--rpcpassword=` CLI flag and 5s `enumeratesigners` polling, bounded worker queue + urgent `LockWallet`, `chain_mismatch` send block, confirmation modals for hot sends / PSBT broadcast / RBF bumps, binary BIP174 `.psbt` I/O (4 MiB cap), live unlock countdown, and Restore Wallet UI.
+- **macOS ARM64 & Windows x64 Parity:** Fixed macOS 8-thread mmap `EMFILE` / LRU thrash (64 -> 512 slots, ~500s -> 7.8s) / 16 KiB `madvise` alignment / C11 atomics (mmap ON by default with `CRC4` verification), added `PT_DENY_ATTACH`, `-mbranch-protection=standard`, and `-Wall -Werror` across all 18 macOS tools; eliminated `/bin/sh -c` and `cmd.exe /c` from `asm/rpc_signer.c` across all 3 OSes; eliminated all 37 `IMAGE_REL_AMD64_ADDR32` (`HIGHLOW`) relocations across 7 x86-64 `.asm` files, enabling full 64-bit Windows ASLR (`/dynamicbase /highentropyva /cetcompat /nxcompat`) + `.rdata$.refptr.*` weak data globals, fail-closed owner-only DACLs, NTFS directory `FlushFileBuffers`, and Win32 process mitigation policies + job objects.
+- **Fuzzing, Valgrind `ctgrind` & Formal Verification:** Wired real DER + secp256k1 ECDSA/Schnorr verification into `fuzz_script_asm` and `fuzz/bitcoinfuzz/bmc_module.cpp`; added ASan+UBSan harnesses (`fuzz_wallet_crypter`, `fuzz_undo_v3`, `fuzz_rpc_http`) and 11 aligned OSS-Fuzz targets; added `ctgrind_custody` across the full custody crypto stack, catching and fixing real constant-time leaks in `bitcoin_keys.asm`, `bitcoin_bip32.asm`, `bip340_sign.c`, and `crypto_ellswift_ecdh.c` (0 Valgrind errors across 0 contexts); fixed Windows LLP64 `long` overflow in `wallet_crypter.c` and signed conversion overflow in `bmc_crc32c.h`; added CBMC proofs `P-WCRYPT` and `P-UNDOV3` with mutants, refreshed `formal/arith/limits`, `P-LSMMAN`, `P-PSBTUPD`, and `formal/secp` (`SC-RANGE` proved over all 2^256 inputs + 23/23 mutants), and added TLA+ `StorageReorgEnospc.tla`.
+
+## [0.7.0] - 2026-12-02
+
+Consensus safety, cross-platform `libbitcoinkernel`, storage CRC32C durability, network/RPC hardening, and per-worker OS sandboxing (`43f8bafe`).
+
+- **Consensus & `libbitcoinkernel`:** Win64 `ms_abi` dynamic loader bridge, Core v32.1 tip query + boot-time `ks_verify_or_catchup()`, unified `apply_block_with_kernel()` across catchup and reorgs, full script/Taproot policy flags + mempool annex rejection across x86-64/ARM64/C, 2-week work-on-top assumevalid guard, height-0 coinbase fail-closed maturity, and dry-run reorgs + mempool revalidation.
+- **Storage Durability:** Darwin `F_FULLFSYNC` + directory fsyncs across C and ARM64 asm, Castagnoli CRC32C (`asm/bmc_crc32c.h`) across `rev*.dat` v3, `utxo_manifest.dat` (`CRC3`), and `utxo_run_*.dat` (`CRC4`), checked `undo_discard()`, reconciled `chainwork.dat`, proactive 50 MiB `ENOSPC` guard, and continuous `-prune` including undo files.
+- **Network, RPC & Sandboxing:** Proxy-honoring feelers, hardened I2P SAM & Tor control, BIP324 `V2_FD_MAX=65536` + slowloris deadline, ASMap + IPv6 `/32` netgroup diversity, RPC DNS-rebinding `Host` check, 44 enforced `bmc_cursor.h` parsers, and Linux Landlock LSM + `seccomp-bpf` per-worker sandboxing.
+
+## [0.6.0] - 2026-12-02
+
+Wallet custody safety, RFC 6979 / BIP340 / MuSig2 signing hardening, BIP174 PSBT verification, secret lifecycle elimination, multi-wallet encryption, atomic backup/restore, and reorg-safe scanning (`dc1caf5a`).
+
+- Unified fail-closed OS CSPRNG (`asm/bmc_csprng.h`) and page-aligned locked `bmc_secmem` arenas (`mlock`/`MADV_DONTDUMP`/`VirtualLock`); full RFC 6979 HMAC-SHA256 ECDSA + verify-after-sign, CSPRNG-hedged BIP340, single-use MuSig2 `secnonce` zeroing; moved BIP39 off `.bss`, wiped all static/RPC/stack secrets, monotonic active unlock expiry; dynamic gap limit + on-demand single-key signing, 100-block coinbase maturity, dust/fee-cap/`sendall`/`bumpfee` safety, BIP174 `non_witness_utxo` txid & HWI key-origin descriptors, per-wallet `BMCWENC3` encryption, atomic `0600` `BMCWBAK1` backup/restore, and reorg-safe wallet scanning.
+
+## [0.5.0] - 2026-12-01
+
+Baseline custody-architecture milestone introducing `BMCWENC3` RFC 9106 Argon2id + AEAD wallet vault, txid-free `UNDO_TAG_V3` (-59.52% `rev*.dat`), Linux `seccomp-bpf` sandboxing, BIP329 JSONL labels, CycloneDX SBOM, and GitHub SLSA Build Provenance.
+
 ## [0.4.0] - 2026-11-30
 
 Engineering and performance release shipping live Bitcoin Core `v32.1` `libbitcoinkernel.so` validation, HTTP/1.1 persistent keep-alive RPC optimization, compact undo v2 as default, full C binary-parser migration onto `bmc_cursor.h`, major monolith decomposition, `posix_spawn()` notify hooks, and ELF TLS hardening.

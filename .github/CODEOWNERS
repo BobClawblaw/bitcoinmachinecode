@@ -1,0 +1,48 @@
+# Code ownership for security-critical Bitcoin Machine Code (bmc) paths.
+# See GOVERNANCE.md for multi-maintainer review quorum rules required for v1.0.0+.
+
+# Default repository owners
+* @BobClawblaw
+
+# Consensus, Script/Taproot VM & libbitcoinkernel bridge
+/asm/bitcoin_interp.asm @BobClawblaw
+/port/osx/bitcoin_interp.S @BobClawblaw
+/asm/bitcoin_scriptverify.c @BobClawblaw
+/asm/bitcoin_taproot_sighash.c @BobClawblaw
+/asm/daemon/utxo_live.c @BobClawblaw
+/asm/daemon/kernel_shadow.c @BobClawblaw
+/asm/daemon/reorg.c @BobClawblaw
+
+# Cryptography & constant-time paths
+/asm/secp256k1* @BobClawblaw
+/port/osx/secp256k1* @BobClawblaw
+/asm/bip340_sign.c @BobClawblaw
+/asm/musig2* @BobClawblaw
+/asm/crypto_* @BobClawblaw
+/asm/bmc_argon2id.h @BobClawblaw
+/asm/bmc_csprng.h @BobClawblaw
+/asm/bmc_secmem.h @BobClawblaw
+
+# Wallet custody, PSBT, HWI & Desktop GUI
+/asm/wallet_* @BobClawblaw
+/asm/daemon/wallet_* @BobClawblaw
+/asm/psbt_update.c @BobClawblaw
+/asm/rpc_wallet_* @BobClawblaw
+/asm/rpc_cmd_* @BobClawblaw
+/asm/rpc_signer.c @BobClawblaw
+/gui/ @BobClawblaw
+
+# Storage durability, OS sandboxing & Windows syscall layer
+/asm/utxo_lsm_mm.c @BobClawblaw
+/port/osx/utxo_lsm_mm.c @BobClawblaw
+/asm/daemon/lsm_manifest.c @BobClawblaw
+/asm/daemon/undo_* @BobClawblaw
+/asm/daemon/bmc_sandbox.c @BobClawblaw
+/port/win/ @BobClawblaw
+
+# CI, release engineering, formal verification & builder keys
+/.github/ @BobClawblaw
+/contrib/builder-keys/ @BobClawblaw
+/formal/ @BobClawblaw
+/fuzz/ @BobClawblaw
+/scripts/ @BobClawblaw

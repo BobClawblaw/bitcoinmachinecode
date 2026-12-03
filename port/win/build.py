@@ -419,6 +419,13 @@ BMC_CFLAGS = ['-Wall', '-Werror', '-fstack-protector-strong', '-Wno-unknown-warn
               # clang-only diagnostics the gcc gate (asm/Makefile) does not have
               '-Wno-unused-but-set-global', '-Wno-unused-but-set-variable',
               '-Wno-tautological-overlap-compare', '-Wno-uninitialized-const-pointer']
+if os.environ.get('BMC_REPRO') == '1':
+    _pmap = os.environ.get('BMC_PREFIX_MAP', ROOT)
+    BMC_CFLAGS += [
+        '-ffile-prefix-map=%s=/bmc' % _pmap,
+        '-DBMC_BUILD_DATE="reproducible"',
+        '-DBMC_BUILD_TIME="00:00:00"',
+    ]
 _MK = None
 
 
