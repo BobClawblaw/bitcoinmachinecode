@@ -414,7 +414,7 @@ int main(void) {
         extern void rpc_signer_set_cmd(const char* cmd);
         /* Tiny mock signer script (POSIX sh or Windows cmd) that logs the
          * received descriptor arg and returns JSON. */
-        if (access("/bin/sh", X_OK) == 0) {
+        if (access("/bin/sh", X_OK) == 0 || getenv("BMC_WIN_SH") != NULL) {
             FILE* mf = fopen("./mock_hwi.sh", "wb");
             if (mf) {
                 fputs("#!/bin/sh\n"

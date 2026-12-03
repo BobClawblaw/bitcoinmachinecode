@@ -254,18 +254,27 @@ static int signer_resolve_exe(const char* prog, char* out, size_t cap){
     }
     const char* path = getenv("PATH");
     if (!path || !path[0]) path = "/usr/local/bin:/usr/bin:/bin";
+#ifdef BMC_WIN
+    const char path_sep = ';';
+#else
+    const char path_sep = ':';
+#endif
     const char* p = path;
     while (*p){
-        const char* sep = strchr(p, ':');
+        const char* sep = strchr(p, path_sep);
         size_t dlen = sep ? (size_t)(sep - p) : strlen(p);
         if (dlen == 0){
             int n = snprintf(out, cap, "./%s", prog);
             if (n > 0 && (size_t)n < cap && access(out, X_OK) == 0) return 1;
-        } else if (dlen + 1 + strlen(prog) + 1 <= cap){
+        } else if (dlen + 1 + strlen(prog) + 5 <= cap){
             memcpy(out, p, dlen);
             out[dlen] = '/';
             strcpy(out + dlen + 1, prog);
             if (access(out, X_OK) == 0) return 1;
+#ifdef BMC_WIN
+            strcat(out, ".exe");
+            if (access(out, F_OK) == 0) return 1;
+#endif
         }
         if (!sep) break;
         p = sep + 1;

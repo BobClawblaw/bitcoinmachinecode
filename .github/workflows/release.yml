@@ -49,10 +49,13 @@ jobs:
           python3 scripts/version_sync_check.py --expect-tag "$TAG"
           python3 scripts/verify_release_attestations.py --selftest
 
-      - name: Verify cross-directory reproducibility, full Linux test gate, fuzz replay & ctgrind
+      - name: Verify cross-directory reproducibility, ASan/UBSan, custody tests, fuzz replay & ctgrind
         run: |
           bash scripts/repro_build.sh
-          make -C asm -j"$(nproc)" test
+          make -C asm san-check
+          RELEASE_TESTS="tests/test_sha256 tests/test_tx tests/test_rpc_node tests/test_audit_2026_11_27 tests/test_rfc6979_ecdsa tests/test_bip340_sign tests/test_bip340_musig2_safety tests/test_secret_zeroization tests/test_bip32_chain tests/test_ellswift_ecdh tests/test_wallet_aead tests/test_wallet_custody_invariants tests/test_wallet_backup_restore_multi tests/test_wallet_scan_reorg_history tests/test_rpc_signer tests/test_rpc_wallet_ops tests/test_v070_consensus_kernel tests/test_v070_storage_durability tests/test_v070_net_rpc_sandbox tests/test_lsm_mm_budget tests/test_sandbox tests/test_hmac"
+          make -C asm -j"$(nproc)" $RELEASE_TESTS
+          (cd asm && for t in $RELEASE_TESTS; do echo "=== $t ==="; "./$t"; done)
           make -C fuzz replay ctgrind
 
       - name: Build deterministic Linux x86-64 release binaries & native Rust GUI
