@@ -7,7 +7,7 @@
   <meta name="description" content="Complete 2026-11-27 full 8-track code audit &amp; remediation report for Bitcoin Machine Code (bmc): 15/15 CRITICAL, 21/21 HIGH, and 12 MEDIUM defects fixed and verified.">
   <meta property="og:type" content="article">
   <meta property="og:title" content="2026-11-27 Full Audit Remediation Report - Bitcoin Machine Code (bmc)">
-  <meta property="og:description" content="15/15 CRITICAL, 21/21 HIGH, and 12 MEDIUM defects fixed across x86-64, macOS ARM64 &amp; CUDA; plus v0.5.0 seccomp-bpf + CFI, 21-parser cursor audit, 4-suite formal verification, and 496/496 gated tests.">
+  <meta property="og:description" content="15/15 CRITICAL, 21/21 HIGH, and 12 MEDIUM defects fixed across x86-64, macOS ARM64 &amp; CUDA; plus v0.6.0-v0.9.0-rc1 custody hardening, Landlock/seccomp, Windows 64-bit ASLR/CET, 44-parser cursor audit, Valgrind ctgrind_custody, 4-suite formal verification, and 505 gated tests.">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/security-audit.html">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -76,8 +76,8 @@
           <div class="metric-label">High-impact MEDIUM consensus, HTTP, P2P &amp; storage fixes</div>
         </div>
         <div class="metric">
-          <div class="metric-val green">496 / 496</div>
-          <div class="metric-label">Linux x86-64 gate + 10 static auditors + ASan/UBSan + macOS ARM64 + repro CI</div>
+          <div class="metric-val green">505 / 505</div>
+          <div class="metric-label">Linux x86-64 gate (496 sources) + 12 static auditors + <code>ctgrind_custody</code> + macOS/Win64 + repro CI</div>
         </div>
       </section>
 
@@ -247,13 +247,14 @@
       <div class="callout ok">
         <div class="callout-title">Continuous Fuzzing Attestation (<a href="fuzzing.html">Full Fuzzing Page</a> &middot; <code>docs/audits/FUZZING_ATTESTATION.md</code>)</div>
         Continuous 24/7 dual-ISA fuzzing (Linux x86-64 + macOS Apple Silicon ARM64) has logged
-        <strong>1.81 trillion (1,808,656,222,956)</strong> mutated executions across 24 targets (18 Linux x86-64 + 6 macOS ARM64,
-        and <strong>196.23 billion</strong> in-process Bitcoin Core v32.1 differential comparisons) with
+        <strong>2.22 trillion (2,221,676,715,630)</strong> mutated executions across 24 targets (18 Linux x86-64 + 6 macOS ARM64,
+        and <strong>232.06 billion</strong> in-process Bitcoin Core v32.1 differential comparisons) with
         <strong>0 crashes and 0 consensus mismatches</strong>.
         See <a href="fuzzing.html">Continuous Fuzzing</a> or <a href="https://github.com/BobClawblaw/bitcoinmachinecode/blob/main/docs/audits/FUZZING_ATTESTATION.md" target="_blank" rel="noopener"><code>docs/audits/FUZZING_ATTESTATION.md</code></a> for nightly updates.
       </div>
       <ul>
-        <li><strong>2026-12-02 (<code>v0.5.0</code>):</strong> Shipped Linux <code>seccomp-bpf</code> + <code>RLIMIT_CORE=0</code> process sandboxing (<code>bmc.sandbox=1</code>), hardware CFI (<code>-fcf-protection=full</code> / <code>-mbranch-protection=standard</code>), 21-parser <code>bmc_cursor.h</code> audit, 189/189 x86-64 vs ARM64 symbol-parity gate, <code>BMCWENC3</code> RFC 9106 Argon2id (64 MiB) + <code>mlock</code>/<code>MADV_DONTDUMP</code>, BIP329 labels, HWI simulator CI, <strong>200,000 real mainnet blocks</strong> verified via Core v32.1 <code>libbitcoinkernel.so</code> (0 diffs), CycloneDX 1.5 SBOM + SLSA build provenance, OSS-Fuzz scaffold, and <a href="https://github.com/BobClawblaw/bitcoinmachinecode/blob/main/docs/audits/AUDIT_SCOPE.md" target="_blank" rel="noopener"><code>docs/audits/AUDIT_SCOPE.md</code></a> (496/496 Linux tests + repro builds PASS).</li>
+        <li><strong>2026-12-02 (<code>v0.9.0-rc1</code>):</strong> Completed the full pre-1.0 custody &amp; release hardening series (<code>v0.6.0</code> - <code>v0.9.0-rc1</code>): RFC 6979 ECDSA, hedged BIP340, MuSig2 nonce zeroing, <code>bmc_csprng.h</code>/<code>bmc_secmem.h</code>, BIP174 <code>non_witness_utxo</code> checks, per-wallet <code>BMCWENC3</code> + atomic <code>BMCWBAK1</code> backups, cross-platform <code>libbitcoinkernel</code>, Castagnoli CRC32C storage + proactive <code>ENOSPC</code>/<code>-prune</code>, Linux Landlock + per-role <code>seccomp-bpf</code>, macOS <code>PT_DENY_ATTACH</code> &amp; 8-thread mmap parity, Windows full 64-bit ASLR/CET (0 <code>ADDR32</code> relocs) + Win32 DACLs, 44-parser <code>bmc_cursor.h</code> audit, Valgrind <code>ctgrind_custody</code> (caught &amp; fixed 4 real CT leaks; 0 errors/0 contexts), CBMC <code>P-WCRYPT</code>/<code>P-UNDOV3</code> + Z3 <code>SC-RANGE</code> (81/81 proofs, 23/23 mutants) + TLA+ <code>StorageReorgEnospc.tla</code>, 3-platform repro builds, locked <code>gui/Cargo.lock</code>, offline multi-party PGP attestation verifier, <code>GOVERNANCE.md</code>, and 109-file (90,364 LOC) <a href="https://github.com/BobClawblaw/bitcoinmachinecode/blob/main/docs/audits/AUDIT_SCOPE.md" target="_blank" rel="noopener"><code>docs/audits/AUDIT_SCOPE.md</code></a>.</li>
+        <li><strong>2026-12-02 (<code>v0.5.0</code>):</strong> Shipped Linux <code>seccomp-bpf</code> + <code>RLIMIT_CORE=0</code> process sandboxing (<code>bmc.sandbox=1</code>), hardware CFI (<code>-fcf-protection=full</code> / <code>-mbranch-protection=standard</code>), 21-parser <code>bmc_cursor.h</code> audit, 189/189 x86-64 vs ARM64 symbol-parity gate, <code>BMCWENC3</code> RFC 9106 Argon2id (64 MiB) + <code>mlock</code>/<code>MADV_DONTDUMP</code>, BIP329 labels, HWI simulator CI, <strong>200,000 real mainnet blocks</strong> verified via Core v32.1 <code>libbitcoinkernel.so</code> (0 diffs), CycloneDX 1.5 SBOM + SLSA build provenance, OSS-Fuzz scaffold, and initial <code>AUDIT_SCOPE.md</code> (496/496 Linux tests + repro builds PASS).</li>
         <li><strong>2026-11-30 (<code>v0.4.0</code>):</strong> Verified live Core v32.1 <code>libbitcoinkernel.so</code> on 2,500 mainnet blocks; enforced <code>bmc_cursor.h</code> across 9 C parsers (fixing 2 wrap/varint bugs); split <code>main.c</code> (-67% to 5,463 LOC), <code>rpc_chain.c</code> (-52%), and <code>rpc_commands.c</code> (-55%); switched <code>notify.c</code> to <code>posix_spawn()</code>; cut ELF <code>PT_TLS</code> from 1.21 MiB to 272 KiB; passed 491/491 Linux tests + reproducible build.</li>
         <li><strong>2026-11-29 (<code>v0.3.0</code>):</strong> Shipped <code>--consensus-engine=bmc|dual|kernel</code>, <code>BMCWENC2</code> ChaCha20-Poly1305 AEAD wallets, <code>bmc_cursor.h</code> + <code>cursor_audit.py</code>, <code>fuzz/bitcoinfuzz/</code>, <code>posix_spawn()</code> index workers, <code>flake.nix</code> reproducible builds, and <a href="https://github.com/BobClawblaw/bitcoinmachinecode/blob/main/SECURITY.md" target="_blank" rel="noopener"><code>SECURITY.md</code></a>.</li>
         <li><strong>2026-11-29 (<code>v0.2.1</code> Formal Verification):</strong> Passed all 4 formal suites (80/80 Z3 CT proofs, 142/142 arithmetic checks, 30/30 TLC2 + 42/42 crash checks, 19/19 CBMC proofs) and fixed <code>FV-2026-11-29-01</code> (<code>wallet_coinsel.c</code>) and <code>FV-2026-11-29-02</code> (<code>psbt_update.c</code>). Report: <code>docs/audits/FORMAL_VERIFICATION_2026-11-29.md</code>.</li>

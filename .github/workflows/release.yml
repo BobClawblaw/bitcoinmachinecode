@@ -39,6 +39,7 @@ jobs:
           python3 scripts/makefile_prereq_audit.py --check
           python3 scripts/makefile_runlist_audit.py
           python3 scripts/makefile_header_audit.py --asmdir asm --check
+          make -C asm version_gen.h build_gen.h
           python3 scripts/makefile_link_audit.py --asmdir asm --check
           python3 scripts/cursor_audit.py
           python3 scripts/arch_parity_audit.py
@@ -209,7 +210,7 @@ jobs:
             daemon:bmc_build_coinstats_hist `
             daemon:bmc_merge_index_runs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $hdr = & "C:\Program Files\LLVM\bin\llvm-readobj.exe" --file-headers --coff-basereloc port\win\out\bin\bmcbitcoind.exe
+          $hdr = & "C:\Program Files\LLVM\bin\llvm-readobj.exe" --file-headers --coff-debug-directory --coff-basereloc port\win\out\bin\bmcbitcoind.exe
           foreach ($flag in @("DYNAMIC_BASE", "HIGH_ENTROPY_VA", "NX_COMPAT", "CET_COMPAT")) {
             if (-not ($hdr | Select-String -SimpleMatch $flag)) {
               Write-Error "Missing required PE security flag: $flag"

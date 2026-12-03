@@ -284,6 +284,13 @@ def main():
 
     rules = make_db(asmdir)
     RULES_FOR_SOURCES.update(rules)
+    # Generate build-time headers (version_gen.h, build_gen.h) if missing on a
+    # fresh clone so sources including them compile cleanly for symbol analysis.
+    gen_hdrs = [h for h in ('version_gen.h', 'build_gen.h')
+                if h in rules and not os.path.exists(os.path.join(asmdir, h))]
+    if gen_hdrs:
+        subprocess.run(['make', '--no-print-directory'] + gen_hdrs,
+                       cwd=asmdir, check=False, stdout=subprocess.DEVNULL)
     # Every linkable file any rule mentions, PLUS every source in the tree.
     # The tree scan is not redundant: a file that appears in no rule at all
     # can still be the one that DEFINES a symbol some rule needs, and without

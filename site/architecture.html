@@ -100,7 +100,7 @@
       <h2 id="crypto">2. Cryptographic Primitives</h2>
       <ul>
         <li><strong>secp256k1 Field &amp; Scalar Arithmetic:</strong> 4&times;64-bit limb representation with Montgomery/Safegcd modular inversion, addition-chain square roots (<code>fe_sqrt</code>), and GLV endomorphism wNAF scalar multiplication (<code>secp256k1_glv_c.c</code> + assembly).</li>
-        <li><strong>Constant-Time Signing Paths:</strong> Complete-formula projective/homogeneous point addition (<code>secp256k1_point_ct.asm</code>) used for secret-key scalar multiplications so private keys never leak via branch timing or point-at-infinity edge cases.</li>
+        <li><strong>Constant-Time Signing &amp; Custody Paths:</strong> Complete-formula projective/homogeneous point addition (<code>secp256k1_point_ct.asm</code>), RFC 6979 deterministic ECDSA, hedged BIP340 Schnorr, BIP327 MuSig2 nonce zeroing, and <code>bmc_csprng.h</code>/<code>bmc_secmem.h</code> are verified under Z3 (81/81 proofs) and Valgrind <code>ctgrind_secp256k1</code> + <code>ctgrind_custody</code> (0 errors, 0 secret-dependent branches).</li>
         <li><strong>Hardware Acceleration:</strong> Runtime CPUID dispatch for x86-64 SHA-NI (<code>sha256_blocks_shani</code>) and AVX2 keystream generation for MuHash3072 (<code>muhash_mul</code>).</li>
         <li><strong>Secret Hygiene:</strong> Dedicated volatile wipe routines clear BIP39 entropy, BIP32 master keys, MuSig2 nonces/intermediates, and wallet HD key buffers on wallet lock, switch, or unload.</li>
       </ul>
@@ -128,7 +128,7 @@
           <h3>Leveled Compaction &amp; Fast Reads</h3>
           <p>
             Streaming k-way compaction merges runs with 256 KiB read-ahead and drops obsolete tombstones.
-            Reads use a per-thread 64-slot LRU <code>mmap</code> cache auto-bounded to 25% of RAM (<code>bmc.lsmmaxmapmb=auto</code> default in <code>v0.5.0</code>, clamped <code>[2, 16]</code> GiB) or <code>bmc.lsmreads=pread</code>.
+            Reads use a per-thread 64-slot LRU <code>mmap</code> cache auto-bounded to 25% of RAM (<code>bmc.lsmmaxmapmb=auto</code>, clamped <code>[2, 16]</code> GiB) with Castagnoli CRC32C (<code>CRC3</code>/<code>CRC4</code>) integrity verification and 8-thread macOS mmap parity, or <code>bmc.lsmreads=pread</code>.
           </p>
         </div>
       </div>
@@ -138,8 +138,8 @@
         <li><strong>Block Files (<code>blkNNNNN.dat</code>):</strong> Append-only 128 MiB framed files paired with fixed-stride <code>index.dat</code> (48 B), <code>headers.dat</code> (80 B), and <code>chainwork.dat</code> (16 B).</li>
         <li><strong>Monotonic Layout:</strong> Chunk workers stage verified blocks and a single committer appends <code>blk*.dat</code> strictly in height order with zero holes.</li>
         <li><strong>Boundary &amp; Prune Safety:</strong> <code>store_truncate_to</code> refuses to cross index holes, and <code>store_prune</code> resets cached FDs/mappings before unlinking files.</li>
-        <li><strong>Compact Undo (<code>rev*.dat</code>):</strong> Writes txid-free Core-compressed <code>UNDO_TAG_V3</code> records by default in <code>v0.5.0</code> (<code>bmc.compactundo=2</code>, <strong>-59.52%</strong> measured across 13.5M real mainnet inputs -&gt; ~109.7 GB parity with Core; recovers outpoints from <code>blk*.dat</code> and transparently reads v1/v2/v3).</li>
-        <li><strong>OS Sandboxing &amp; Hardware CFI:</strong> <code>asm/daemon/bmc_sandbox.c</code> (<code>bmc.sandbox=1</code> default in <code>v0.5.0</code>) enforces <code>RLIMIT_CORE=0</code> on POSIX plus Linux <code>PR_SET_NO_NEW_PRIVS</code>, <code>PR_SET_DUMPABLE=0</code>, and a <code>seccomp-bpf</code> denylist, paired with x86-64 CET (<code>-fcf-protection=full</code>) and ARM64 PAC/BTI (<code>-mbranch-protection=standard</code>).</li>
+        <li><strong>Compact Undo (<code>rev*.dat</code>):</strong> Writes txid-free Core-compressed <code>UNDO_TAG_V3</code> records with Castagnoli CRC32C checksums by default (<code>bmc.compactundo=2</code>, <strong>-59.52%</strong> measured across 13.5M real mainnet inputs -&gt; ~109.7 GB parity with Core; recovers outpoints from <code>blk*.dat</code> and transparently reads v1/v2/v3), paired with proactive <code>ENOSPC</code> and continuous <code>-prune</code> safety.</li>
+        <li><strong>OS Sandboxing &amp; Hardware CFI:</strong> <code>asm/daemon/bmc_sandbox.c</code> (<code>bmc.sandbox=1</code> default) enforces Linux Landlock LSM + <code>PR_SET_NO_NEW_PRIVS</code> + <code>PR_SET_DUMPABLE=0</code> + per-role <code>seccomp-bpf</code> filters, macOS <code>PT_DENY_ATTACH</code> + <code>RLIMIT_CORE=0</code>, and Windows Win32 DACLs/process mitigations &amp; job objects, paired with x86-64 CET (<code>-fcf-protection=full</code> / <code>/cetcompat</code>) and ARM64 PAC/BTI (<code>-mbranch-protection=standard</code>).</li>
       </ul>
 
       <h2 id="indexes">5. Sorted-Run Trailing Indexes</h2>
@@ -162,8 +162,8 @@
 
       <h2 id="ports">7. Cross-Architecture Porting</h2>
       <ul>
-        <li><strong>macOS Apple Silicon (<code>port/osx/</code>):</strong> Complete AArch64 Mach-O assembly counterparts exporting the identical C ABI symbols as <code>asm/*.asm</code> (189/189 shared symbols enforced by <code>scripts/arch_parity_audit.py</code>), hardened with <code>-fstack-protector-strong -D_FORTIFY_SOURCE=2 -mbranch-protection=standard</code> and <code>F_FULLFSYNC</code> durability barriers (<code>asm/bmc_fsync.h</code>).</li>
-        <li><strong>Windows x86-64 (<code>port/win/</code>):</strong> Reuses the exact Linux x86-64 NASM assembly (assembled <code>-f win64</code>) and LLVM-retargeted C over a native Win32/NT Linux syscall emulation layer (<code>port/win/winsys/</code>), including <code>fork()</code> semantics, without WSL or Cygwin.</li>
+        <li><strong>macOS Apple Silicon (<code>port/osx/</code>):</strong> Complete AArch64 Mach-O assembly counterparts exporting the identical C ABI symbols as <code>asm/*.asm</code> (189/194 shared symbols matched 1:1 with 5 shared-C and 0 missing, enforced by <code>scripts/arch_parity_audit.py</code>), hardened with <code>-Wall -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 -mbranch-protection=standard</code>, <code>PT_DENY_ATTACH</code>, 8-thread mmap UTXO cache (<code>CRC4</code>), and <code>F_FULLFSYNC</code> + directory fsync durability barriers (<code>asm/bmc_fsync.h</code>).</li>
+        <li><strong>Windows x86-64 (<code>port/win/</code>):</strong> Reuses the exact Linux x86-64 NASM assembly (assembled <code>-f win64</code> with 0 <code>IMAGE_REL_AMD64_ADDR32</code> relocations for full 64-bit ASLR: <code>/dynamicbase /highentropyva /cetcompat /nxcompat</code>) and LLVM-retargeted C over a native Win32/NT syscall emulation layer (<code>port/win/winsys/</code>) with fail-closed Win32 DACLs, process mitigations, and cross-platform <code>libbitcoinkernel.dll</code> support (no WSL or Cygwin).</li>
       </ul>
 
       <footer class="footer">

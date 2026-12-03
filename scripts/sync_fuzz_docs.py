@@ -42,6 +42,9 @@ TARGET_TABLE_META = [
     ("fuzz_wallet_addr", "C + asm (<code>wallet_core.c</code>, <code>bech32</code>) + ASan/UBSan + <code>CRIT-08</code>", False),
     ("fuzz_miniscript", "C (<code>miniscript.c</code>) + ASan/UBSan - P2WSH &amp; Tapscript", False),
     ("fuzz_rpc_json", "C (<code>rpc_json.c</code>) + ASan/UBSan - UniValue heap + arena", False),
+    ("fuzz_wallet_crypter", "C (<code>wallet_crypter.c</code>) + ASan/UBSan - <code>BMCWENC3</code> AEAD", False),
+    ("fuzz_undo_v3", "C (<code>undo_store.h</code>) + ASan/UBSan - <code>UNDO_TAG_V3</code> CRC32C", False),
+    ("fuzz_rpc_http", "C (<code>rpc_net.c</code>, <code>rpc_acl.c</code>) + ASan/UBSan - HTTP/ACL parser", False),
 ]
 
 ARM64_TABLE_META = [
@@ -51,6 +54,9 @@ ARM64_TABLE_META = [
     ("fuzz_wallet_addr", "C + AArch64 (<code>wallet_core.c</code>, <code>bech32.S</code>) + ASan/UBSan + <code>CRIT-08</code>"),
     ("fuzz_miniscript", "C (<code>miniscript.c</code>) + ASan/UBSan (Apple Silicon arm64)"),
     ("fuzz_rpc_json", "C (<code>rpc_json.c</code>) + ASan/UBSan (Apple Silicon arm64)"),
+    ("fuzz_wallet_crypter", "C (<code>wallet_crypter.c</code>) + ASan/UBSan (Apple Silicon arm64)"),
+    ("fuzz_undo_v3", "C (<code>undo_store.h</code>) + ASan/UBSan (Apple Silicon arm64)"),
+    ("fuzz_rpc_http", "C (<code>rpc_net.c</code>, <code>rpc_acl.c</code>) + ASan/UBSan (Apple Silicon arm64)"),
 ]
 
 CORE_DIFF_TARGETS = {

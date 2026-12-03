@@ -1,9 +1,10 @@
 # `fuzz/` - Assembly-Native & In-Process Core v32.1 Differential Fuzzing Suite
 
 This directory provides continuous adversarial fuzzing specifically engineered for
-`bmc`'s **assembly-first architecture** (`BMC-GAUNTLET`: 18 Linux x86-64 `libFuzzer`
-targets + 6 native macOS Apple Silicon AArch64 targets, plus `fuzz/bitcoinfuzz/` and
-`fuzz/oss-fuzz/` scaffolding):
+`bmc`'s **assembly-first architecture** (`BMC-GAUNTLET`: 21 Linux x86-64 `libFuzzer`
+targets + 9 native macOS Apple Silicon AArch64 targets, plus `fuzz/bitcoinfuzz/`,
+`fuzz/oss-fuzz/` scaffolding, and Valgrind `ctgrind_secp256k1` + `ctgrind_custody`
+constant-time verification):
 
 - **Double-sided `PROT_NONE` guard pages (`guard_buf.h`):** Places every fuzzed input
   flush against *both* an upper `PROT_NONE` page (catches 1-byte over-reads) and a
@@ -15,10 +16,12 @@ targets + 6 native macOS Apple Silicon AArch64 targets, plus `fuzz/bitcoinfuzz/`
   asserting exact verdict and output parity on every mutated input (`EvalScript`,
   `CTransaction`, `MuHash3072`, ECDSA/ElligatorSwift, `BIP324Cipher`, `bech32`/`CSHA256`,
   and BIP158 `GCSFilter`).
-- **ASan + UBSan C boundary fuzzing:** Targets Miniscript (`fuzz_miniscript`),
+- **ASan + UBSan C boundary & custody fuzzing:** Targets Miniscript (`fuzz_miniscript`),
   wallet address validation + `CRIT-08` invariants (`fuzz_wallet_addr`),
   JSON-RPC parsing/rendering (`fuzz_rpc_json`), cluster mempool, PSBT/descriptors,
-  coin selection, and stateful LSM UTXO chaos.
+  coin selection, stateful LSM UTXO chaos, `BMCWENC3` AEAD wallet encryption (`fuzz_wallet_crypter`),
+  `UNDO_TAG_V3` CRC32C decoding (`fuzz_undo_v3`), and RPC HTTP/ACL parsing (`fuzz_rpc_http`).
+  `fuzz_script_asm` and `fuzz/bitcoinfuzz/bmc_module.cpp` also exercise real DER/ECDSA and BIP340 Schnorr script verification.
 
 ## Quick Commands
 

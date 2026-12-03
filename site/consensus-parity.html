@@ -56,8 +56,8 @@
     <div class="container">
       <h1>Consensus, Mempool &amp; Core v32.1 Parity</h1>
       <p class="lead">
-        Bitcoin Core v32.1 is the consensus oracle for <code>bmc v0.5.0</code> (synced to Core's <code>defaultAssumeValid</code> 966,143 and <code>nMinimumChainWork</code>).
-        Operators can also shadow-validate or delegate blocks to real Core v32.1 <code>libbitcoinkernel.so</code> via <code>--consensus-engine=bmc|dual|kernel</code> (verified across <strong>200,000 consecutive real mainnet blocks</strong> with 0 divergences).
+        Bitcoin Core v32.1 is the consensus oracle for <code>bmc v0.9.0-rc1</code> (synced to Core's <code>defaultAssumeValid</code> 966,143 and <code>nMinimumChainWork</code>).
+        Operators can also shadow-validate or delegate blocks to real Core v32.1 <code>libbitcoinkernel</code> (<code>.so</code> / <code>.dylib</code> / <code>.dll</code>) via <code>--consensus-engine=bmc|dual|kernel</code> (verified across <strong>200,000 consecutive real mainnet blocks</strong> with 0 divergences).
       </p>
 
       <h2 id="consensus-rules">1. Consensus Rules Enforced</h2>
@@ -99,7 +99,7 @@
             </tr>
             <tr>
               <td><strong><code>libbitcoinkernel</code> Engine</strong></td>
-              <td>Optional <code>--consensus-engine=bmc|dual|kernel</code> (<code>asm/daemon/kernel_shadow.c</code>) dynamically loading Core v32.1's <code>btck_*</code> C ABI via <code>dlopen()</code>; <code>dual</code> shadow-validates every block and halts on any 1-bit verdict divergence (<code>bmc.kernelhalt=1</code>).</td>
+              <td>Optional <code>--consensus-engine=bmc|dual|kernel</code> (<code>asm/daemon/kernel_shadow.c</code>) dynamically loading Core v32.1's <code>btck_*</code> C ABI across Linux (<code>.so</code>), macOS (<code>.dylib</code>), and Windows (<code>.dll</code> via <code>ms_abi</code>); <code>dual</code> shadow-validates every block and halts on any 1-bit verdict divergence (<code>bmc.kernelhalt=1</code>).</td>
               <td><code>test_kernel_shadow</code> (21/21 checks) + 200,000 real mainnet blocks (<code>0..199,999</code>, 0 diffs)</td>
             </tr>
             <tr>

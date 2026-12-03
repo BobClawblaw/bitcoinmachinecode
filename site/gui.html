@@ -14,7 +14,7 @@
   <meta property="og:image:width" content="1180">
   <meta property="og:image:height" content="760">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Desktop GUI (bmc-gui) - Bitcoin Machine Code (bmc) v0.5.0">
+  <meta name="twitter:title" content="Desktop GUI (bmc-gui) - Bitcoin Machine Code (bmc) v0.9.0-rc1">
   <meta name="twitter:description" content="Native cross-platform Rust wallet &amp; node GUI (~4.8 MB) for macOS, Linux &amp; Windows: Watch-Only + Hardware Signer (PSBT/HWI), Coin Control, BIP21 QR, bmcbitcoind-only.">
   <meta name="twitter:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/gui-overview.png">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
@@ -69,18 +69,19 @@
           Built Watch-Only + Hardware Signer first (BIP174/370 PSBT, USB HWI, air-gapped <code>.psbt</code> and QR).
         </p>
         <div class="hero-actions">
-          <a class="btn-primary" href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.5.0" target="_blank" rel="noopener">Download v0.5.0 (Includes bmc-gui)</a>
+          <a class="btn-primary" href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.9.0-rc1" target="_blank" rel="noopener">Download v0.9.0-rc1 (Includes bmc-gui)</a>
           <a class="btn-secondary" href="#install-run">Install &amp; Connect</a>
           <a class="btn-secondary" href="operations.html">Node &amp; RPC Operations</a>
         </div>
       </section>
 
       <div class="callout ok">
-        <div class="callout-title">Recommended Custody Posture: Watch-Only + Hardware Signer</div>
+        <div class="callout-title">Recommended Custody Posture: Watch-Only + Hardware Signer (Hardened in v0.8.0 - v0.9.0-rc1)</div>
         <p style="margin-bottom:0;">
           In watch-only mode, <code>bmcbitcoind</code> and <code>bmc-gui</code> never hold private keys.
           Import output descriptors, verify receive addresses on your hardware screen (<code>walletdisplayaddress</code>), and sign via USB HWI or air-gapped <code>.psbt</code>/QR.
-          Hot-wallet custody remains <strong>experimental</strong> (even with <code>BMCWENC3</code> Argon2id + ChaCha20-Poly1305 AEAD and <code>mlock</code>) until independent human audits are completed.
+          <code>v0.8.0</code> added zeroized secret buffers (<code>zeroize</code>), non-loopback HTTP refusal, spend confirmation dialogs with fee-cap warnings, and locked <code>Cargo.lock</code> deterministic builds.
+          Hot-wallet custody remains <strong>pre-audit</strong> until independent external human audits and the 90-day soak complete for <code>v1.0.0</code>.
         </p>
       </div>
 
@@ -165,15 +166,15 @@
       </figure>
 
       <h2 id="install-run">Install, Build &amp; Connect</h2>
-      <h3>Option A: Prebuilt <code>v0.5.0</code> Release Binary</h3>
+      <h3>Option A: Prebuilt <code>v0.9.0-rc1</code> Release Binary</h3>
       <p>
-        Download your platform archive from the <a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.5.0" target="_blank" rel="noopener"><code>v0.5.0</code> release page</a>
+        Download your platform archive from the <a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.9.0-rc1" target="_blank" rel="noopener"><code>v0.9.0-rc1</code> release page</a>
         and extract <code>bmc-gui</code> (or <code>bmc-gui.exe</code> on Windows).
       </p>
 
       <h3>Option B: Build From Source (Rust 1.75+)</h3>
       <pre><code>cd gui
-cargo build --release
+cargo build --release --locked
 ./target/release/bmc-gui</code></pre>
 
       <h3>CLI Flags &amp; Saved Connection Config</h3>

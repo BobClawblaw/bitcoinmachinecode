@@ -8,14 +8,14 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Bitcoin Machine Code (bmc)">
   <meta property="og:title" content="Bitcoin Machine Code (bmc) - Full Validating Bitcoin Node in Assembly &amp; C">
-  <meta property="og:description" content="v0.5.0 (Core v32.1 parity): Linux seccomp-bpf + CFI, txid-free UNDO_TAG_V3 (-59.5%), BMCWENC3 Argon2id AEAD wallet, 200k mainnet blocks verified via libbitcoinkernel.so, CycloneDX SBOM + SLSA, 496/496 gated tests, 1.81T+ fuzz execs (0 crashes), native Rust bmc-gui.">
+  <meta property="og:description" content="v0.9.0-rc1 (Core v32.1 parity): RFC 6979/BIP340/MuSig2/PSBT/HWI custody hardening, BMCWENC3 Argon2id AEAD + BMCWBAK1 backups, cross-platform libbitcoinkernel, CRC32C storage, Landlock/seccomp + macOS PT_DENY_ATTACH + Windows 64-bit ASLR/CET, Valgrind ctgrind_custody, 505 gated tests, 2.22T+ fuzz execs (0 crashes), native Rust bmc-gui.">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Bitcoin Machine Code (bmc) v0.5.0 - Full Validating Bitcoin Node &amp; Native GUI">
-  <meta name="twitter:description" content="v0.5.0 (Core v32.1 parity): seccomp-bpf + CFI, UNDO_TAG_V3 (-59.5%), BMCWENC3 Argon2id AEAD, 200k blocks via libbitcoinkernel.so, SBOM + SLSA, 496/496 tests, 1.81T+ fuzz execs, native Rust bmc-gui.">
+  <meta name="twitter:title" content="Bitcoin Machine Code (bmc) v0.9.0-rc1 - Full Validating Bitcoin Node &amp; Native GUI">
+  <meta name="twitter:description" content="v0.9.0-rc1 (Core v32.1 parity): custody hardening, cross-platform libbitcoinkernel, CRC32C storage, Landlock/seccomp + macOS/Windows parity, ctgrind_custody, SBOM + SLSA, 505 tests, 2.22T+ fuzz execs, native Rust bmc-gui.">
   <meta name="twitter:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="stylesheet" href="assets/style.css">
@@ -27,7 +27,7 @@
     <a class="brand" href="index.html">
       <span class="brand-badge">bmc</span>
       <span>Bitcoin Machine Code</span>
-      <span class="brand-tag">v0.5.0 &middot; Core v32.1 Parity</span>
+      <span class="brand-tag">v0.9.0-rc1 &middot; Core v32.1 Parity</span>
     </a>
   </div>
   <div class="topbar-right">
@@ -69,7 +69,7 @@
           Differentially verified against Bitcoin Core v32.1 with identical UTXO MuHash3072 digests, optional live <code>libbitcoinkernel.so</code> shadow validation, and a pure native Rust GUI.
         </p>
         <div class="hero-actions">
-          <a class="btn-primary" href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.5.0" target="_blank" rel="noopener">Download v0.5.0 + GUI</a>
+          <a class="btn-primary" href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.9.0-rc1" target="_blank" rel="noopener">Download v0.9.0-rc1 + GUI</a>
           <a class="btn-secondary" href="gui.html">Desktop GUI Screenshots</a>
           <a class="btn-secondary" href="#quickstart">Quick Start</a>
           <a class="btn-secondary" href="assessment.html">Full Technical Assessment</a>
@@ -80,9 +80,9 @@
       </section>
 
       <div class="callout warn">
-        <div class="callout-title">Experimental Software Notice</div>
-        <code>bmc</code> is 100% AI-authored software with 0 independent human audits and a bus factor of 1.
-        Use it for research, benchmarking, and study without real funds; run <a href="https://bitcoincore.org" target="_blank" rel="noopener">Bitcoin Core</a> for custody.
+        <div class="callout-title">v0.9.0-rc1 Release Candidate Notice</div>
+        All internal custody, consensus, storage, network, GUI, platform parity, Valgrind <code>ctgrind_custody</code>, and 4-suite formal verification tracks are complete across Linux, macOS, and Windows.
+        However, <code>bmc</code> is 100% AI-authored software that has <strong>not yet completed independent external human security audits or its 90-day mainnet soak</strong> (see <code>GOVERNANCE.md</code> and <code>AUDIT_SCOPE.md</code>). Do not custody significant mainnet funds until <code>v1.0.0</code>; run <a href="https://bitcoincore.org" target="_blank" rel="noopener">Bitcoin Core</a> for production custody today.
       </div>
 
       <section class="metrics">
@@ -103,12 +103,12 @@
           <div class="metric-label">UTXO set MuHash3072 identical to Core from genesis to tip</div>
         </div>
         <div class="metric">
-          <div class="metric-val">496 Tests</div>
-          <div class="metric-label">Gated verification suite + 10 static auditors, ASan/UBSan &amp; repro build CI</div>
+          <div class="metric-val">505 Tests</div>
+          <div class="metric-label">496 gated test sources + 12 static auditors, ASan/UBSan, <code>ctgrind_custody</code> &amp; repro CI</div>
         </div>
         <div class="metric">
-          <div class="metric-val green">1.81T+ Fuzz</div>
-          <div class="metric-label">196.23B+ Core v32.1 <code>EvalScript</code> diff checks &middot; 0 crashes / 0 mismatches</div>
+          <div class="metric-val green">2.22T+ Fuzz</div>
+          <div class="metric-label">232.06B+ Core v32.1 <code>EvalScript</code> diff checks &middot; 0 crashes / 0 mismatches</div>
         </div>
       </section>
 
@@ -160,7 +160,7 @@
 
       <h2 id="desktop-gui">Native Desktop GUI (<code>bmc-gui</code>)</h2>
       <p>
-        Bundled in all <code>v0.5.0</code> releases (~4.8 MB stripped, zero Electron/WebView), built for <strong>Watch-Only + Hardware Signer (PSBT/HWI)</strong> workflows
+        Bundled in all <code>v0.9.0-rc1</code> releases (~4.8 MB stripped, zero Electron/WebView), built for <strong>Watch-Only + Hardware Signer (PSBT/HWI)</strong> workflows with spend confirmation dialogs, address verification, and zeroized secrets
         (<a href="gui.html">full walkthrough &rarr;</a>).
       </p>
       <div class="gui-showcase" data-gui-tabs>
@@ -287,17 +287,17 @@
         </svg>
       </div>
 
-      <h2 id="platforms">Prebuilt <code>v0.5.0</code> Releases &amp; Multi-Platform Builds</h2>
+      <h2 id="platforms">Prebuilt <code>v0.9.0-rc1</code> Releases &amp; Multi-Platform Builds</h2>
       <p>
-        Official <a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.5.0" target="_blank" rel="noopener"><strong><code>v0.5.0</code> release archives</strong></a>
-        bundle <code>bmcbitcoind</code>, <strong><code>bmc-gui</code></strong>, <code>bmc_cli</code>, <code>bmc_wallet_cli</code>, and all 5 index helpers with <code>SHA256SUMS.txt</code>, CycloneDX SBOM, and SLSA build provenance.
+        Official <a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.9.0-rc1" target="_blank" rel="noopener"><strong><code>v0.9.0-rc1</code> release archives</strong></a>
+        bundle <code>bmcbitcoind</code>, <strong><code>bmc-gui</code></strong>, <code>bmc_cli</code>, <code>bmc_wallet_cli</code>, and all index helpers with <code>SHA256SUMS.txt</code>, CycloneDX 1.5 SBOM, and SLSA build provenance.
       </p>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>Platform</th>
-              <th><code>v0.5.0</code> Release Download (Node + GUI)</th>
+              <th><code>v0.9.0-rc1</code> Release Download (Node + GUI)</th>
               <th>Assembly Backend</th>
               <th>Build &amp; Test From Source</th>
             </tr>
@@ -305,25 +305,25 @@
           <tbody>
             <tr>
               <td><strong>Linux x86-64</strong> (Primary)</td>
-              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.5.0/bmc-v0.5.0-linux-x86_64.tar.gz" target="_blank" rel="noopener"><code>bmc-v0.5.0-linux-x86_64.tar.gz</code></a></td>
-              <td>NASM ELF64 (<code>asm/*.asm</code>, SysV ABI, <code>seccomp-bpf</code>, CET)</td>
-              <td><code>make -C asm runtime</code><br><code>cd gui &amp;&amp; cargo build --release</code></td>
+              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.9.0-rc1/bmc-v0.9.0-rc1-linux-x86_64.tar.gz" target="_blank" rel="noopener"><code>bmc-v0.9.0-rc1-linux-x86_64.tar.gz</code></a></td>
+              <td>NASM ELF64 (<code>asm/*.asm</code>, SysV ABI, Landlock + <code>seccomp-bpf</code>, CET)</td>
+              <td><code>make -C asm runtime</code><br><code>cd gui &amp;&amp; cargo build --release --locked</code></td>
             </tr>
             <tr>
               <td><strong>macOS Apple Silicon</strong> (Darwin ARM64)</td>
-              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.5.0/bmc-v0.5.0-macos-arm64.tar.gz" target="_blank" rel="noopener"><code>bmc-v0.5.0-macos-arm64.tar.gz</code></a></td>
-              <td>AArch64 Mach-O (<code>port/osx/*.S</code>, PAC/BTI, <code>F_FULLFSYNC</code>)</td>
-              <td><code>port/osx/build_daemon.sh</code><br><code>cd gui &amp;&amp; cargo build --release</code></td>
+              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.9.0-rc1/bmc-v0.9.0-rc1-macos-arm64.tar.gz" target="_blank" rel="noopener"><code>bmc-v0.9.0-rc1-macos-arm64.tar.gz</code></a></td>
+              <td>AArch64 Mach-O (<code>port/osx/*.S</code>, PAC/BTI, <code>PT_DENY_ATTACH</code>, <code>F_FULLFSYNC</code>, 8-thread mmap)</td>
+              <td><code>port/osx/build_daemon.sh</code><br><code>cd gui &amp;&amp; cargo build --release --locked</code></td>
             </tr>
             <tr>
               <td><strong>Windows 10/11 x86-64</strong></td>
-              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.5.0/bmc-v0.5.0-windows-x86_64.zip" target="_blank" rel="noopener"><code>bmc-v0.5.0-windows-x86_64.zip</code></a></td>
-              <td>Same <code>asm/*.asm</code> (<code>-f win64</code>) + <code>port/win/winsys/</code> Linux syscall layer</td>
-              <td><code>python port\win\build.py daemon:bmcbitcoind</code><br><code>cd gui &amp;&amp; cargo build --release</code></td>
+              <td><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.9.0-rc1/bmc-v0.9.0-rc1-windows-x86_64.zip" target="_blank" rel="noopener"><code>bmc-v0.9.0-rc1-windows-x86_64.zip</code></a></td>
+              <td>Same <code>asm/*.asm</code> (<code>-f win64</code>, 64-bit ASLR/CET, 0 <code>ADDR32</code> relocs) + Win32 DACLs/mitigations</td>
+              <td><code>python port\win\build.py daemon:bmcbitcoind</code><br><code>cd gui &amp;&amp; cargo build --release --locked</code></td>
             </tr>
             <tr>
               <td><strong>Checksums &amp; SBOM</strong></td>
-              <td colspan="3"><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.5.0/SHA256SUMS.txt" target="_blank" rel="noopener"><code>SHA256SUMS.txt</code></a> &middot; <a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.5.0/sbom-v0.5.0.cdx.json" target="_blank" rel="noopener"><code>sbom-v0.5.0.cdx.json</code></a> (CycloneDX 1.5, 0 runtime deps)</td>
+              <td colspan="3"><a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.9.0-rc1/SHA256SUMS.txt" target="_blank" rel="noopener"><code>SHA256SUMS.txt</code></a> &middot; <a href="https://github.com/BobClawblaw/bitcoinmachinecode/releases/download/v0.9.0-rc1/sbom-v0.9.0-rc1.cdx.json" target="_blank" rel="noopener"><code>sbom-v0.9.0-rc1.cdx.json</code></a> (CycloneDX 1.5, 0 daemon runtime deps + 397 locked GUI crates)</td>
             </tr>
           </tbody>
         </table>
@@ -385,10 +385,12 @@ WantedBy=multi-user.target</code></pre>
             <tr><th>Document</th><th>Scope</th></tr>
           </thead>
           <tbody>
-            <tr><td><code>docs/releases/v0.5.0.md</code></td><td>Official <code>v0.5.0</code> release notes: <code>seccomp-bpf</code> + CFI, txid-free <code>UNDO_TAG_V3</code> (-59.5%), <code>BMCWENC3</code> Argon2id + <code>mlock</code> + BIP329, 200k mainnet blocks via <code>libbitcoinkernel.so</code>, SBOM + SLSA, and 189/189 arch-parity gate</td></tr>
-            <tr><td><code>docs/audits/AUDIT_SCOPE.md</code></td><td>External security auditor onboarding guide mapping the ~15k LOC critical consensus, crypto, and P2P assembly attack surface</td></tr>
+            <tr><td><code>docs/releases/v0.9.0-rc1.md</code></td><td>Official <code>v0.9.0-rc1</code> release candidate notes: <code>v0.6.0</code> wallet custody hardening, <code>v0.7.0</code> consensus/storage/network/Landlock+seccomp, <code>v0.8.0</code> GUI/macOS/Windows 64-bit ASLR+CET/fuzz/<code>ctgrind_custody</code>/formal proofs, and <code>v0.9.0-rc1</code> reproducible supply chain</td></tr>
+            <tr><td><code>docs/audits/AUDIT_SCOPE.md</code></td><td>External security auditor onboarding guide mapping the 109-file (90,364 LOC) custody, consensus, storage, P2P/RPC, GUI, and platform attack surface</td></tr>
+            <tr><td><code>GOVERNANCE.md</code> / <code>CONTRIBUTING.md</code></td><td>Offline multi-party release signing quorum policy, binary compatibility matrix, <code>v1.0.0</code> promotion criteria, and contributor CI gates</td></tr>
+            <tr><td><code>docs/releases/v0.5.0.md</code></td><td><code>v0.5.0</code> release notes: <code>seccomp-bpf</code> + CFI, txid-free <code>UNDO_TAG_V3</code> (-59.5%), <code>BMCWENC3</code> Argon2id + <code>mlock</code> + BIP329, 200k mainnet blocks via <code>libbitcoinkernel.so</code>, SBOM + SLSA, and 189/189 arch-parity gate</td></tr>
             <tr><td><code>gui/README.md</code></td><td>Pure native cross-platform Rust desktop GUI (<code>egui</code>/<code>eframe</code>) for watch-only + hardware signer (PSBT/HWI) and hot wallets (<a href="gui.html">screenshots &amp; guide</a>)</td></tr>
-            <tr><td><code>docs/audits/FUZZING_ATTESTATION.md</code></td><td>Dated cumulative fuzzing ledger (1.81T+ executions, 196.23B+ in-process Core v32.1 differential script checks, 0 mismatches; <a href="fuzzing.html">web edition</a>)</td></tr>
+            <tr><td><code>docs/audits/FUZZING_ATTESTATION.md</code></td><td>Dated cumulative fuzzing ledger (2.22T+ executions, 232.06B+ in-process Core v32.1 differential script checks, 0 mismatches; <a href="fuzzing.html">web edition</a>)</td></tr>
             <tr><td><code>fuzz/README.md</code></td><td>Guard-paged assembly fuzzers, ASan/UBSan C fuzzers, in-process Core v32.1 differential fuzzer (2.13M exec/s), OSS-Fuzz scaffold, atomic <code>fuzz_stats.json</code> ledger, and 24/7 systemd service</td></tr>
             <tr><td><code>docs/reports/PROJECT_ASSESSMENT_2026-11-27.md</code></td><td>Full honest technical assessment vs Bitcoin Core v32.1, codebase health, barriers to legitimacy &amp; viability roadmap (<a href="assessment.html">web edition</a>)</td></tr>
             <tr><td><code>docs/audits/REMEDIATION_REPORT_2026-11-27.md</code></td><td>Complete release-ready remediation report for the 2026-11-27 full code audit (Wave 1 + Wave 2)</td></tr>

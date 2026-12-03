@@ -2,7 +2,7 @@
 
 [![Bitcoin Machine Code](site/assets/social-card.png)](https://bobclawblaw.github.io/bitcoinmachinecode/)
 
-> **Release Candidate [`v0.9.0-rc1`](https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.9.0-rc1)** (Core `v32.1` parity, `BMCWENC3` Argon2id AEAD + RFC 6979/BIP340/MuSig2/PSBT/HWI custody hardening, `libbitcoinkernel` across Linux/macOS/Windows, CRC32C storage integrity, Landlock/seccomp + macOS/Windows parity, Valgrind `ctgrind_custody`, SLSA + SBOM + reproducible builds) &nbsp;|&nbsp; **Docs:** https://bobclawblaw.github.io/bitcoinmachinecode/ &nbsp;|&nbsp; **Desktop GUI:** [screenshots & guide](https://bobclawblaw.github.io/bitcoinmachinecode/gui.html) &nbsp;|&nbsp; **Continuous Fuzzing (`1.81T+`):** [live ledger](https://bobclawblaw.github.io/bitcoinmachinecode/fuzzing.html) &nbsp;|&nbsp; **Security:** [`SECURITY.md`](SECURITY.md) &nbsp;|&nbsp; **Governance:** [`GOVERNANCE.md`](GOVERNANCE.md) &nbsp;|&nbsp; **Audit Scope:** [`AUDIT_SCOPE.md`](docs/audits/AUDIT_SCOPE.md)
+> **Release Candidate [`v0.9.0-rc1`](https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.9.0-rc1)** (Core `v32.1` parity, `BMCWENC3` Argon2id AEAD + RFC 6979/BIP340/MuSig2/PSBT/HWI custody hardening, `libbitcoinkernel` across Linux/macOS/Windows, CRC32C storage integrity, Landlock/seccomp + macOS/Windows parity, Valgrind `ctgrind_custody`, SLSA + SBOM + reproducible builds) &nbsp;|&nbsp; **Docs:** https://bobclawblaw.github.io/bitcoinmachinecode/ &nbsp;|&nbsp; **Desktop GUI:** [screenshots & guide](https://bobclawblaw.github.io/bitcoinmachinecode/gui.html) &nbsp;|&nbsp; **Continuous Fuzzing (`2.22T+`):** [live ledger](https://bobclawblaw.github.io/bitcoinmachinecode/fuzzing.html) &nbsp;|&nbsp; **Security:** [`SECURITY.md`](SECURITY.md) &nbsp;|&nbsp; **Governance:** [`GOVERNANCE.md`](GOVERNANCE.md) &nbsp;|&nbsp; **Audit Scope:** [`AUDIT_SCOPE.md`](docs/audits/AUDIT_SCOPE.md)
 
 Bitcoin Machine Code (`bmc`) is an independent, from-scratch validating Bitcoin node written in hand-authored assembly (x86-64 NASM + Apple Silicon AArch64) with a shared C orchestration layer and a native Rust desktop GUI (`bmc-gui`, `egui`/`eframe`, zero Electron/WebView).
 
@@ -17,11 +17,11 @@ It runs natively on **Linux x86-64**, **macOS Apple Silicon (arm64)**, and **Win
 
 ---
 
-## At a Glance (`v0.5.0` vs Bitcoin Core `v32.1`)
+## At a Glance (`v0.9.0-rc1` vs Bitcoin Core `v32.1`)
 
 Measured head-to-head on identical hardware (Ryzen 9 9950X3D, 16 cores, 123 GiB RAM, NVMe, `dbcache=8192`, `txindex` + `coinstatsindex` + `blockfilterindex`). Full report: [`CORE32_VS_BMC_V030_2026-11-30.md`](docs/reports/CORE32_VS_BMC_V030_2026-11-30.md).
 
-| Metric | `bmc` (`v0.5.0`) | Bitcoin Core `v32.1` | Notes |
+| Metric | `bmc` (`v0.9.0-rc1`) | Bitcoin Core `v32.1` | Notes |
 |---|---|---|---|
 | **Mainnet IBD (all indexes ready)** | **5h 09m 54s** (`3h 17m` peak P2P) | 9h 44m 01s | **1.88x - 3.0x faster**, identical MuHash3072 at height `978,196` |
 | **Total IBD CPU time** | **5h 44m 40s** | 13h 13m 42s | **2.30x less CPU** |
@@ -39,13 +39,13 @@ Measured head-to-head on identical hardware (Ryzen 9 9950X3D, 16 cores, 123 GiB 
 ### Consensus & Verification
 - **Full Bitcoin rules:** Legacy, P2SH, SegWit v0 (BIP141/143/144), Taproot/Tapscript (BIP340/341/342), BIP30, CSV/CLTV/NULLDUMMY, `MAX_MONEY`, and `nBits`/BIP94 rules. Script flags are auto-generated directly from Bitcoin Core (`validation/gen_script_flags.py`).
 - **MuHash3072 UTXO parity:** Matches Bitcoin Core `v32.1` entry-for-entry (`gettxoutsetinfo muhash` at height `978,196`). A full `assumevalid=0` sync from genesis completed in 8h 0m with identical per-height MuHash digests.
-- **Optional `libbitcoinkernel` mode:** `--consensus-engine=bmc|dual|kernel` dynamically loads Bitcoin Core `v32.1`'s `libbitcoinkernel.so` via `dlopen()` (verified across **200,000 real mainnet blocks**, 0 divergences, halting immediately on any mismatch).
-- **Sandboxing, CFI & continuous fuzzing:** Linux Landlock LSM + `seccomp-bpf` + `RLIMIT_CORE=0` per-worker sandboxing, macOS `PT_DENY_ATTACH`, Windows 64-bit ASLR (`/dynamicbase /highentropyva /cetcompat /nxcompat`) + Win32 process mitigations & job objects, hardware CFI (`-fcf-protection=full` / `-mbranch-protection=standard`), 44-parser cursor audit, 189/194 x86-64 vs ARM64 symbol parity gate, 24/7 dual-ISA fuzzing (**1.81T+** executions, 0 crashes), Valgrind `ctgrind_custody` (0 errors across the custody crypto stack), and 4-suite formal proofs (Z3 CT, CBMC, arithmetic, TLC2).
+- **Optional `libbitcoinkernel` mode:** `--consensus-engine=bmc|dual|kernel` dynamically loads Bitcoin Core `v32.1`'s `libbitcoinkernel` (`.so` / `.dylib` / `.dll` via `dlopen()`/`LoadLibraryA`, verified across **200,000 real mainnet blocks**, 0 divergences, halting immediately on any mismatch).
+- **Sandboxing, CFI & continuous fuzzing:** Linux Landlock LSM + `seccomp-bpf` + `RLIMIT_CORE=0` per-worker sandboxing, macOS `PT_DENY_ATTACH`, Windows 64-bit ASLR (`/dynamicbase /highentropyva /cetcompat /nxcompat`) + Win32 DACLs/mitigations & job objects, hardware CFI (`-fcf-protection=full` / `-mbranch-protection=standard`), 44-parser cursor audit, 189/194 x86-64 vs ARM64 symbol parity gate, 24/7 dual-ISA fuzzing (**2.22T+** executions, 0 crashes), Valgrind `ctgrind_secp256k1` + `ctgrind_custody` (0 errors across the custody crypto stack), and 4-suite formal proofs (Z3 CT, CBMC, arithmetic, TLC2).
 
 ### Storage, IBD & Zero-Delay Indexes
 - **Parallel headers-first IBD:** Probes 4 peers for headers, then runs 10 chunk workers (16-block chunks inside Core's 1,024-block window) with Core's 2s-to-64s stall clock. A single committer writes `blk*.dat` strictly in height order (zero holes).
-- **Custom LSM UTXO store:** Bounded anonymous-memory memtable (`dbcache`), forked async flushes, Bloom-filtered sorted runs, leveled compaction, fail-closed WAL reload, and optional `pread`/PSS-capped read modes.
-- **Txid-free compact v3 undo & auto-bounded PSS:** Packed `rev*.dat` uses `UNDO_TAG_V3` by default in `v0.5.0` (`bmc.compactundo=2`, **-59.52%** measured across 13.5M real mainnet inputs -> `~109.7 GB` parity with Core's `110 GB`; transparently reads v1/v2/v3), plus auto-bounded IBD PSS (`bmc.lsmmaxmapmb=auto`).
+- **Custom LSM UTXO store:** Bounded anonymous-memory memtable (`dbcache`), forked async flushes, Bloom-filtered sorted runs, leveled compaction, Castagnoli CRC32C (`CRC3`/`CRC4`) integrity, fail-closed WAL reload, proactive `ENOSPC` / continuous `-prune` protection, and macOS 8-thread mmap parity.
+- **Txid-free compact v3 undo & auto-bounded PSS:** Packed `rev*.dat` uses `UNDO_TAG_V3` with CRC32C integrity (`bmc.compactundo=2`, **-59.52%** measured across 13.5M real mainnet inputs -> `~109.7 GB` parity with Core's `110 GB`; transparently reads v1/v2/v3), plus auto-bounded IBD PSS (`bmc.lsmmaxmapmb=auto`).
 - **All 5 indexes built during IBD:** `txindex`, `txospenderindex`, `coinstatsindex`, `blockfilterindex`, and native `addrindex` build asynchronously as sorted runs via `posix_spawn()`. When IBD hits tip, every index is already ready.
 
 ### Mempool, P2P & Privacy Networks
@@ -77,7 +77,7 @@ Measured head-to-head on identical hardware (Ryzen 9 9950X3D, 16 cores, 123 GiB 
 ```sh
 cd asm
 make daemon/bmcbitcoind    # builds bmcbitcoind, bmc_cli, bmc_rpcd, wallet_cli, archive tools
-make test                  # 10 static audits + ASan/UBSan + full 496-command test gate
+make test                  # 12 static audits + ASan/UBSan + full 505-command test gate
 ```
 
 Deterministic builds are verified in CI via `flake.nix` and `scripts/repro_build.sh`. Key static audits run inside `make test`:
@@ -85,10 +85,10 @@ Deterministic builds are verified in CI via `flake.nix` and `scripts/repro_build
 | Audit | What It Checks |
 |---|---|
 | `abi-check` / `callee-saved-check` / `arm64-abi-check` | SysV 16-byte stack alignment, callee-saved regs, and AArch64 ABI across both assembly backends |
-| `arch-parity-check` | Enforces 1:1 symbol parity between shared x86-64 NASM and macOS ARM64 exports (189/189 matched) |
-| `cursor-audit` | Enforces checked `bmc_cursor.h` bounds across 21 untrusted binary C parsers |
+| `arch-parity-check` | Enforces 1:1 symbol parity between shared x86-64 NASM and macOS ARM64 exports (189/194 matched, 5 shared-C, 0 missing) |
+| `cursor-audit` | Enforces checked `bmc_cursor.h` bounds across 44 untrusted binary C parsers |
 | `prereq-check` / `header-check` / `link-check` | Complete Makefile dependencies, modular headers, and symbol resolution |
-| `runlist-check` / `gate-log-check` | Confirms all 496 gated tests executed and exited 0 |
+| `runlist-check` / `gate-log-check` | Confirms all 496 gated test sources (505 commands) executed and exited 0 |
 
 ### Build on macOS Apple Silicon (arm64)
 
@@ -121,7 +121,7 @@ cd gui
 cargo build --release           # produces ~4.8 MB native binary target/release/bmc-gui
 ```
 
-Prebuilt binaries for all 3 platforms (including `bmc-gui`, CycloneDX SBOM, SLSA provenance, and `SHA256SUMS.txt`) are published on the [Releases page](https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.5.0).
+Prebuilt binaries for all 3 platforms (including `bmc-gui`, CycloneDX SBOM, SLSA provenance, and `SHA256SUMS.txt`) are published on the [Releases page](https://github.com/BobClawblaw/bitcoinmachinecode/releases/tag/v0.9.0-rc1).
 
 ---
 
@@ -218,13 +218,13 @@ For Tor onion service creation, grant read access to Tor's control cookie (e.g. 
 | `zmqpub*` / `*notify` | none | Native ZMTP 3.1 publishers (`tcp://*` refused) and sanitized shell hooks |
 | `signer` / `walletdir` / `disablewallet` | none / chain dir / `0` | External HWI signer command, wallet path, or wallet disable |
 | `bmc.consensusengine` / `bmc.kernellib` / `bmc.kernelhalt` | `bmc` / auto / `1` | `bmc`, `dual` (shadow Core `libbitcoinkernel`), or `kernel` primary mode |
-| `bmc.compactundo` | `2` (default in `v0.5.0`) | Txid-free Core-compressed v3 undo (`-59.52%` on real mainnet; `1` = v2, `0` = legacy v1) |
-| `bmc.sandbox` | `1` (default in `v0.5.0`) | OS process sandboxing (Linux `seccomp-bpf` + `RLIMIT_CORE=0`; `0` disables for debugging) |
+| `bmc.compactundo` | `2` (default) | Txid-free Core-compressed v3 undo with CRC32C (`-59.52%` on real mainnet; `1` = v2, `0` = legacy v1) |
+| `bmc.sandbox` | `1` (default) | OS process sandboxing (Linux Landlock + `seccomp-bpf` + `RLIMIT_CORE=0`, macOS `PT_DENY_ATTACH`, Windows mitigations; `0` disables for debugging) |
 | `bmc.asyncflush` / `bmc.memtableanon` | `1` / `1` | Forked async UTXO flush and anonymous huge-page memtable |
 | `bmc.lsmreads` / `bmc.lsmmaxmapmb` / `bmc.dropappends` | `mmap` / `auto` / `0` | Low-PSS `pread` cache mode, auto-bounded mmap PSS cap (25% RAM, `0` = unbounded), and page-cache drop |
 | `bmc.benchlog` / `bmc.indexrunblocks` | `0` / `20000` | Per-stage timing logs and index sorted-run block interval |
 
-Wire identity: user agent `/BitcoinMachineCode:0.5.0/`, protocol version `70016` (`asm/version.inc`).
+Wire identity: user agent `/BitcoinMachineCode:0.9.0/`, protocol version `70016` (`asm/version.inc`).
 
 ---
 
@@ -246,8 +246,9 @@ Full list in [`docs/FEATURE_GAPS.md`](docs/FEATURE_GAPS.md) and [`docs/CORE_DIVE
 
 - **2026-10-23 Review & Formal Proofs:** Fixed 9 HIGH (5 consensus), 18 MEDIUM, and 36 LOW findings alongside initial Z3/CBMC/TLC2/angr formal verification ([`docs/history/2026-10-23-the-review/`](docs/history/2026-10-23-the-review/)).
 - **2026-11-27 Full 8-Track Code Audit:** Audited ~363k LOC across 258 files; remediated **15/15 CRITICAL**, **21/21 HIGH**, and **12 MEDIUM** findings across Linux x86-64, macOS ARM64, and CUDA ([`docs/audits/REMEDIATION_REPORT_2026-11-27.md`](docs/audits/REMEDIATION_REPORT_2026-11-27.md)).
+- **2026-12-02 `v0.6.0` - `v0.9.0-rc1` Custody, Platform Parity & Release Hardening:** Hardened hot/hardware custody (RFC 6979 ECDSA, hedged BIP340, MuSig2 nonce zeroing, `bmc_csprng.h`, `bmc_secmem.h`, BIP174 `non_witness_utxo` checks, atomic `BMCWBAK1` backups, per-wallet `BMCWENC3`), cross-platform `libbitcoinkernel` + Castagnoli CRC32C storage + Landlock/`seccomp-bpf`, macOS `PT_DENY_ATTACH` & 8-thread mmap parity, Windows 64-bit ASLR/CET (0 `ADDR32` relocations) + Win32 DACLs, Valgrind `ctgrind_custody` (catching and fixing 4 constant-time leaks; 0 errors/0 contexts), expanded CBMC (`P-WCRYPT`, `P-UNDOV3`) + Z3 `SC-RANGE` + TLA+ `StorageReorgEnospc.tla`, and 3-platform reproducible release CI ([`docs/releases/v0.9.0-rc1.md`](docs/releases/v0.9.0-rc1.md)).
 - **2026-11-29 Formal Re-Verification:** Re-verified all 4 formal suites against `v0.2.1+`, caught and fixed 2 real wallet/PSBT bugs (`FV-2026-11-29-01/02`), and removed the final CT branch exemption ([`docs/audits/FORMAL_VERIFICATION_2026-11-29.md`](docs/audits/FORMAL_VERIFICATION_2026-11-29.md)).
-- **24/7 Dual-ISA Continuous Fuzzing:** Nightly automated reports covering 18 Linux x86-64 `libFuzzer`/differential targets + 6 macOS Apple Silicon AArch64 workers with Valgrind `ctgrind` constant-time checks ([`docs/audits/FUZZING_ATTESTATION.md`](docs/audits/FUZZING_ATTESTATION.md)).
+- **24/7 Dual-ISA Continuous Fuzzing:** Nightly automated reports covering 21 Linux x86-64 `libFuzzer`/differential targets + 9 macOS Apple Silicon AArch64 targets with Valgrind `ctgrind_secp256k1` + `ctgrind_custody` constant-time checks ([`docs/audits/FUZZING_ATTESTATION.md`](docs/audits/FUZZING_ATTESTATION.md)).
 
 ---
 
@@ -256,8 +257,10 @@ Full list in [`docs/FEATURE_GAPS.md`](docs/FEATURE_GAPS.md) and [`docs/CORE_DIVE
 | Document | Contents |
 |---|---|
 | [GitHub Pages Docs](https://bobclawblaw.github.io/bitcoinmachinecode/) | Browsable web docs: architecture, Core parity, benchmarks, fuzzing ledger, and interactive audit table |
+| [`docs/releases/v0.9.0-rc1.md`](docs/releases/v0.9.0-rc1.md) | `v0.9.0-rc1` release candidate notes: `v0.6.0` custody, `v0.7.0` consensus/storage/network/sandbox, `v0.8.0` GUI/platform/fuzz/`ctgrind_custody`/formal, and `v0.9.0-rc1` reproducible supply chain |
+| [`docs/audits/AUDIT_SCOPE.md`](docs/audits/AUDIT_SCOPE.md) | External security auditor guide mapping the 109-file (90,364 LOC) custody, consensus, storage, GUI, and platform attack surface |
+| [`GOVERNANCE.md`](GOVERNANCE.md) / [`CONTRIBUTING.md`](CONTRIBUTING.md) | Release signing quorum policy, binary compatibility matrix, `v1.0.0` promotion criteria, and contributor gates |
 | [`docs/releases/v0.5.0.md`](docs/releases/v0.5.0.md) | `v0.5.0` release notes: sandboxing/CFI, `UNDO_TAG_V3`, `BMCWENC3` Argon2id, 200k kernel blocks, SBOM/SLSA, 189/189 arch-parity gate |
-| [`docs/audits/AUDIT_SCOPE.md`](docs/audits/AUDIT_SCOPE.md) | External security auditor guide mapping the ~15k LOC critical assembly surface |
 | [`docs/audits/REMEDIATION_REPORT_2026-11-27.md`](docs/audits/REMEDIATION_REPORT_2026-11-27.md) | 2026-11-27 full code audit remediation ledger |
 | [`docs/audits/FORMAL_VERIFICATION_2026-11-29.md`](docs/audits/FORMAL_VERIFICATION_2026-11-29.md) | 4-suite formal verification attestation (Z3 CT, CBMC, arithmetic, TLC2) |
 | [`docs/audits/FUZZING_ATTESTATION.md`](docs/audits/FUZZING_ATTESTATION.md) | Daily updated dual-ISA fuzzing ledger & bug history |

@@ -75,6 +75,10 @@ TARGET_SPECS=(
   "fuzz_psbt_descriptor:lf_psbt_descriptor:NONE:corpus_live/psbt_descriptor"
   "fuzz_wallet_coinsel:lf_wallet_coinsel:NONE:corpus_live/wallet_coinsel"
   "fuzz_utxo_lsm_chaos:lf_utxo_lsm_chaos:NONE:corpus_live/utxo_lsm_chaos"
+  # Phase 4 (v0.8.0+): Custody AEAD wallet crypter, UNDO_TAG_V3 decoder & RPC HTTP/ACL parser
+  "fuzz_wallet_crypter:lf_wallet_crypter:fuzz_wallet_crypter:corpus_live/wallet_crypter"
+  "fuzz_undo_v3:lf_undo_v3:fuzz_undo_v3:corpus_live/undo_v3"
+  "fuzz_rpc_http:lf_rpc_http:fuzz_rpc_http:corpus_live/rpc_http"
 )
 
 run_one_target() {
@@ -195,7 +199,12 @@ while true; do
       with_lock python3 "$HERE/measure_coverage.py" --stats "$STATS_FILE" 2>&1 | tee -a "$LOG_FILE" || true
     fi
     if [ -x "./ctgrind_secp256k1" ] && command -v valgrind >/dev/null 2>&1; then
-      if valgrind --quiet --error-exitcode=42 ./ctgrind_secp256k1 2>&1 | tee -a "$LOG_FILE"; then
+      ct_ok=1
+      valgrind --quiet --error-exitcode=42 ./ctgrind_secp256k1 2>&1 | tee -a "$LOG_FILE" || ct_ok=0
+      if [ -x "./ctgrind_custody" ]; then
+        valgrind --quiet --error-exitcode=42 ./ctgrind_custody 2>&1 | tee -a "$LOG_FILE" || ct_ok=0
+      fi
+      if [ "$ct_ok" -eq 1 ]; then
         with_lock python3 "$HERE/record_fuzz_stats.py" --stats "$STATS_FILE" --record-ctgrind PASS >/dev/null 2>&1 || true
       else
         with_lock python3 "$HERE/record_fuzz_stats.py" --stats "$STATS_FILE" --record-ctgrind FAIL >/dev/null 2>&1 || true
