@@ -35,6 +35,8 @@
 #include <string.h>
 #include "crypto_ellswift.h"
 #include "crypto_fe_sqrt.h"
+#include "daemon/secure_zero.h"
+#include "bmc_ctgrind.h"
 
 typedef unsigned long long u64;
 typedef u64 fe4[4];
@@ -70,13 +72,19 @@ static void be32_to_scalar(u64 r[4], const unsigned char b[32]){
     }
 }
 
+/* Constant-time 1 <= k < n check (no secret-dependent early exit). */
 static int scalar_in_range(const u64 k[4]){
-    if (fe_is_zero(k)) return 0;                 /* 0 is not a valid key */
-    for (int i = 3; i >= 0; i--){                /* k < n ? */
-        if (k[i] < ORDER_N[i]) return 1;
-        if (k[i] > ORDER_N[i]) return 0;
+    typedef unsigned __int128 u128;
+    u64 nz = k[0] | k[1] | k[2] | k[3];
+    u64 is_nz = (nz | (0ULL - nz)) >> 63;         /* 1 iff k != 0 */
+    u64 borrow = 0;
+    for (int i = 0; i < 4; i++){
+        u128 diff = (u128)k[i] - (u128)ORDER_N[i] - borrow;
+        borrow = (u64)(diff >> 64) & 1ULL;
     }
-    return 0;                                    /* k == n */
+    int ok = (int)(is_nz & borrow);               /* 1 iff 0 < k < n */
+    BMC_CT_DECLASSIFY(&ok, sizeof ok);
+    return ok;
 }
 
 /* x -> a point on the curve. Either root works (see note 2 above), so the
@@ -93,7 +101,9 @@ static int lift_x(fe4 y, const fe4 x){
 static int jac_x(fe4 x, const u64 J[12]){
     fe4 z, zi, zi2;
     memcpy(z, J + 8, 32);
-    if (fe_is_zero(z)) return 0;
+    int z_zero = fe_is_zero(z);
+    BMC_CT_DECLASSIFY(&z_zero, sizeof z_zero);
+    if (z_zero) return 0;
     fe_inv(zi, z);
     fe_sqr(zi2, zi);
     fe_mul(x, (const u64*)J, zi2);
@@ -134,7 +144,7 @@ int ellswift_create(unsigned char ellswift64[64],
     be32_to_scalar(k, seckey32);
     if (!scalar_in_range(k)) return 0;
     point_scalar_mul_gen_ct(J, k);
-    memset(k, 0, sizeof k);
+    secure_zero(k, sizeof k);
     if (!jac_x(x, J)) return 0;
     return ellswift_encode_x(ellswift64, x, rnd, rndlen);
 }
@@ -151,16 +161,16 @@ int ellswift_ecdh(unsigned char out32[32],
     unsigned char xb[32];
 
     be32_to_scalar(k, our_seckey32);
-    if (!scalar_in_range(k)) return 0;
+    if (!scalar_in_range(k)){ secure_zero(k, sizeof k); return 0; }
 
     ellswift_decode(xb, their_ellswift64);
     ellswift_be32_to_fe(x, xb);
-    if (!lift_x(y, x)){ memset(k, 0, sizeof k); return 0; }
+    if (!lift_x(y, x)){ secure_zero(k, sizeof k); return 0; }
 
     { u64 aff[8];
       memcpy(aff, x, 32); memcpy(aff + 4, y, 32);
       point_scalar_mul_glvj_ct(J, aff, k); }
-    memset(k, 0, sizeof k);
+    secure_zero(k, sizeof k);
     if (!jac_x(x, J)) return 0;                  /* our key times their point
                                                   * is infinity only if their
                                                   * point had order dividing
@@ -171,6 +181,6 @@ int ellswift_ecdh(unsigned char out32[32],
 
     if (initiating) ecdh_tagged_hash(out32, our_ellswift64, their_ellswift64, xb);
     else            ecdh_tagged_hash(out32, their_ellswift64, our_ellswift64, xb);
-    memset(xb, 0, sizeof xb);
+    secure_zero(xb, sizeof xb);
     return 1;
 }

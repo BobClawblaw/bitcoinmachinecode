@@ -86,6 +86,23 @@ def main():
         ),
     )
 
+    # 8. Wallet Crypter (BMCWENC1 / BMCWENC2 / BMCWENC3 + Argon2id)
+    write_seed("wallet_crypter", "01_bmcwenc1.bin", b"\x00\x04passBMCWENC1" + b"\x11" * 8 + struct.pack("<IH", 2, 48) + b"\x22" * 80)
+    write_seed("wallet_crypter", "02_bmcwenc2.bin", b"\x00\x04passBMCWENC2" + b"\x33" * 16 + struct.pack("<I", 2) + b"\x44" * 96)
+    write_seed("wallet_crypter", "03_bmcwenc3.bin", b"\x00\x04passBMCWENC3" + b"\x55" * 16 + struct.pack("<III", 32, 1, 1) + b"\x66" * 96)
+    write_seed("wallet_crypter", "04_argon2id.bin", b"\x02\x08testpass" + b"\xaa" * 16)
+
+    # 9. Undo v3 / v2 / CRC32C / CompressAmount / CompressScript
+    write_seed("undo_v3", "01_amount.bin", b"\x00" + struct.pack("<Q", 5000000000))
+    write_seed("undo_v3", "02_script_p2wpkh.bin", b"\x01\x02" + b"\x11" * 20)
+    write_seed("undo_v3", "03_v3_stream.bin", b"\x02\x02\x05\x80\x02\x02" + b"\x22" * 20 + b"\x00\x01CRC3\x00\x00\x00\x00")
+    write_seed("undo_v3", "04_crc32c.bin", b"\x03123456789abcdef")
+
+    # 10. Pre-auth HTTP/1.1 + RPC ACL
+    write_seed("rpc_http", "01_post_json.bin", b"\x00POST / HTTP/1.1\r\nHost: 127.0.0.1:8332\r\nContent-Length: 2\r\n\r\n{}")
+    write_seed("rpc_http", "02_reply_ok.bin", b'\x02{"result":123,"error":null,"id":1}')
+    write_seed("rpc_http", "03_acl_cidr.bin", b"\x0310.0.0.0/810.1.2.3")
+
     print(f"SEED CORPUS READY under {ROOT}")
 
 

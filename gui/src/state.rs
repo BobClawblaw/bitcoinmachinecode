@@ -1,9 +1,26 @@
-//! Background RPC worker thread and application state snapshots.
+//! Background RPC worker threads and application state snapshots.
+//!
+//! Architecture (v0.8.0 custody hardening):
+//!  - Exact integer satoshis (`u64` / `i64`) across balances, UTXOs, txs, and send flows.
+//!  - Coalesced `RefreshAll` via `AtomicBool` + bounded command channel so periodic ticks
+//!    never pile up behind slow RPCs like `rescanblockchain`.
+//!  - Dedicated urgent control channel for `LockWallet` so emergency lock works immediately
+//!    even while a long-running rescan is in flight.
+//!  - `enumeratesigners` is NEVER called inside the 5s `fetch_all()` loop; it runs only on
+//!    explicit user request or Hardware & PSBT tab entry.
+//!  - Hard `node.chain == cfg.chain` check blocks all state-changing / send / signing commands
+//!    on network mismatch.
+//!  - Hot sends flow through `walletcreatefundedpsbt` + `decodepsbt` + `analyzepsbt` for an
+//!    explicit fee/change/address review modal, then `walletprocesspsbt` + `sendrawtransaction`.
 
-use crate::rpc::{Chain, RpcClient, RpcConfig};
+use crate::rpc::{
+    json_btc_to_sats, sats_to_json_btc, zeroize_string, Chain, RpcClient, RpcConfig,
+};
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 #[derive(Clone, Debug, Default)]
@@ -11,6 +28,7 @@ pub struct NodeSnapshot {
     pub connected: bool,
     pub error: Option<String>,
     pub chain: String,
+    pub chain_mismatch: bool,
     pub blocks: i64,
     pub headers: i64,
     pub progress: f64,
@@ -50,7 +68,7 @@ pub struct UtxoItem {
     pub vout: u32,
     pub address: String,
     pub label: String,
-    pub amount_btc: f64,
+    pub amount_sats: u64,
     pub confirmations: i64,
     pub spendable: bool,
     pub locked: bool,
@@ -62,8 +80,8 @@ pub struct TxItem {
     pub txid: String,
     pub category: String,
     pub address: String,
-    pub amount_btc: f64,
-    pub fee_btc: Option<f64>,
+    pub amount_sats: i64,
+    pub fee_sats: Option<i64>,
     pub confirmations: i64,
     pub time: i64,
 }
@@ -82,9 +100,9 @@ pub struct WalletSnapshot {
     pub encrypted: bool,
     pub unlocked_until: i64,
     pub needs_rescan: bool,
-    pub trusted_btc: f64,
-    pub pending_btc: f64,
-    pub immature_btc: f64,
+    pub trusted_sats: i64,
+    pub pending_sats: i64,
+    pub immature_sats: i64,
     pub tx_count: i64,
     pub available_wallets: Vec<String>,
     pub descriptors: Vec<String>,
@@ -92,6 +110,31 @@ pub struct WalletSnapshot {
     pub txs: Vec<TxItem>,
     pub signers: Vec<SignerItem>,
     pub signer_error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct HotSendPreview {
+    pub recipient: String,
+    pub amount_sats: u64,
+    pub fee_sats: u64,
+    pub fee_rate_sat_vb: f64,
+    pub change_sats: Option<u64>,
+    pub change_address: Option<String>,
+    pub input_count: usize,
+    pub output_count: usize,
+    pub estimated_vsize: Option<i64>,
+    pub chain: String,
+    pub psbt: String,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct BumpFeePreview {
+    pub txid: String,
+    pub original_fee_sats: Option<u64>,
+    pub amount_sats: i64,
+    pub address: String,
+    pub chain: String,
 }
 
 #[derive(Clone, Debug)]
@@ -107,15 +150,19 @@ pub enum WorkerCmd {
     },
     CreateFundedPsbt {
         recipient: String,
-        amount_btc: f64,
+        amount_sats: u64,
         fee_rate_sat_vb: f64,
         selected_inputs: Vec<(String, u32)>,
         psbt_version: i64,
     },
-    HotSend {
+    PrepareHotSend {
         recipient: String,
-        amount_btc: f64,
-        comment: String,
+        amount_sats: u64,
+        fee_rate_sat_vb: f64,
+        selected_inputs: Vec<(String, u32)>,
+    },
+    ExecuteHotSend {
+        psbt: String,
     },
     ProcessPsbt {
         psbt: String,
@@ -142,7 +189,7 @@ pub enum WorkerCmd {
         vout: u32,
         unlock: bool,
     },
-    BumpFee {
+    ConfirmBumpFee {
         txid: String,
     },
     CreateWallet {
@@ -171,6 +218,10 @@ pub enum WorkerCmd {
     BackupWallet {
         destination: String,
     },
+    RestoreWallet {
+        name: String,
+        backup_file: String,
+    },
     EnumerateSigners,
     ValidateAddress {
         address: String,
@@ -192,9 +243,10 @@ pub enum WorkerEvent {
     DeviceVerified(Result<String, String>),
     PsbtCreated {
         psbt: String,
-        fee_btc: f64,
+        fee_sats: u64,
         changepos: i64,
     },
+    HotSendPrepared(HotSendPreview),
     PsbtProcessed {
         psbt: String,
         complete: bool,
@@ -221,24 +273,91 @@ pub enum WorkerEvent {
 }
 
 pub struct RpcBridge {
-    pub tx: Sender<WorkerCmd>,
+    tx: SyncSender<WorkerCmd>,
+    urgent_tx: SyncSender<WorkerCmd>,
+    refresh_pending: Arc<AtomicBool>,
     pub rx: Receiver<WorkerEvent>,
 }
 
 impl RpcBridge {
-    pub fn spawn(initial_cfg: RpcConfig, repaint: Box<dyn Fn() + Send + 'static>) -> Self {
-        let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
+    /// Send a normal command (bounded queue prevents OOM / unbounded backlog).
+    pub fn send(&self, cmd: WorkerCmd) {
+        if matches!(cmd, WorkerCmd::LockWallet) {
+            let _ = self.urgent_tx.try_send(cmd);
+            return;
+        }
+        if matches!(cmd, WorkerCmd::RefreshAll) {
+            // Coalesce periodic refreshes: drop if one is already queued or in flight.
+            if self.refresh_pending.swap(true, Ordering::AcqRel) {
+                return;
+            }
+        }
+        if self.tx.try_send(cmd).is_err() {
+            // If channel is full during a RefreshAll, release the coalescing gate.
+            self.refresh_pending.store(false, Ordering::Release);
+        }
+    }
+
+    pub fn spawn(initial_cfg: RpcConfig, repaint: Box<dyn Fn() + Send + Sync + 'static>) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::sync_channel::<WorkerCmd>(64);
+        let (urgent_tx, urgent_rx) = mpsc::sync_channel::<WorkerCmd>(16);
         let (ev_tx, ev_rx) = mpsc::channel::<WorkerEvent>();
+        let refresh_pending = Arc::new(AtomicBool::new(false));
+        let refresh_pending_worker = Arc::clone(&refresh_pending);
+        let shared_cfg = Arc::new(Mutex::new(initial_cfg.clone()));
+        let shared_cfg_urgent = Arc::clone(&shared_cfg);
+        let repaint = Arc::new(repaint);
+        let repaint_urgent = Arc::clone(&repaint);
+        let ev_tx_urgent = ev_tx.clone();
+
+        // Dedicated urgent worker for LockWallet so emergency lock executes immediately
+        // even while rescanblockchain or a slow RPC occupies the main worker.
+        thread::spawn(move || {
+            while let Ok(cmd) = urgent_rx.recv() {
+                if let WorkerCmd::LockWallet = cmd {
+                    let cfg = shared_cfg_urgent
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    let mut client = RpcClient::new(cfg);
+                    match client.call_wallet("walletlock", json!([])) {
+                        Ok(_) => {
+                            let _ = ev_tx_urgent.send(WorkerEvent::Toast {
+                                ok: true,
+                                message: "Wallet locked immediately".to_string(),
+                            });
+                            let (ns, ws) = fetch_all(&mut client);
+                            let _ = ev_tx_urgent.send(WorkerEvent::Snapshot(ns, ws));
+                        }
+                        Err(e) => {
+                            let _ = ev_tx_urgent.send(WorkerEvent::Toast {
+                                ok: false,
+                                message: format!("walletlock failed: {}", e),
+                            });
+                        }
+                    }
+                    repaint_urgent();
+                }
+            }
+        });
 
         thread::spawn(move || {
             let mut client = RpcClient::new(initial_cfg);
             let mut verified_bmc = false;
+            let mut chain_mismatch = false;
+            let mut cached_signers: Vec<SignerItem> = Vec::new();
+            let mut cached_signer_err: Option<String> = None;
+
             let send = |ev: WorkerEvent| {
                 let _ = ev_tx.send(ev);
                 repaint();
             };
 
             while let Ok(cmd) = cmd_rx.recv() {
+                if matches!(cmd, WorkerCmd::RefreshAll) {
+                    refresh_pending_worker.store(false, Ordering::Release);
+                }
+
                 if !matches!(cmd, WorkerCmd::UpdateConfig(_) | WorkerCmd::RefreshAll) && !verified_bmc {
                     send(WorkerEvent::Toast {
                         ok: false,
@@ -247,16 +366,46 @@ impl RpcBridge {
                     });
                     continue;
                 }
+
+                if !matches!(
+                    cmd,
+                    WorkerCmd::UpdateConfig(_) | WorkerCmd::RefreshAll | WorkerCmd::LockWallet
+                ) && chain_mismatch
+                {
+                    send(WorkerEvent::Toast {
+                        ok: false,
+                        message: "Blocked: connected node network does not match configured chain. Fix Network in Node & Connection."
+                            .to_string(),
+                    });
+                    continue;
+                }
+
                 match cmd {
                     WorkerCmd::UpdateConfig(cfg) => {
+                        if let Ok(mut g) = shared_cfg.lock() {
+                            *g = cfg.clone();
+                        }
                         client = RpcClient::new(cfg);
-                        let (ns, ws) = fetch_all(&client);
+                        let (mut ns, mut ws) = fetch_all(&mut client);
+                        if let Ok(mut g) = shared_cfg.lock() {
+                            g.wallet_name = client.config().wallet_name.clone();
+                        }
+                        ws.signers = cached_signers.clone();
+                        ws.signer_error = cached_signer_err.clone();
                         verified_bmc = ns.connected;
+                        chain_mismatch = ns.chain_mismatch;
+                        ns.chain_mismatch = chain_mismatch;
                         send(WorkerEvent::Snapshot(ns, ws));
                     }
                     WorkerCmd::RefreshAll => {
-                        let (ns, ws) = fetch_all(&client);
+                        let (ns, mut ws) = fetch_all(&mut client);
+                        if let Ok(mut g) = shared_cfg.lock() {
+                            g.wallet_name = client.config().wallet_name.clone();
+                        }
+                        ws.signers = cached_signers.clone();
+                        ws.signer_error = cached_signer_err.clone();
                         verified_bmc = ns.connected;
+                        chain_mismatch = ns.chain_mismatch;
                         send(WorkerEvent::Snapshot(ns, ws));
                     }
                     WorkerCmd::GenerateAddress { label, addr_type } => {
@@ -265,7 +414,7 @@ impl RpcBridge {
                         } else {
                             json!([label, addr_type])
                         };
-                        match client.call("getnewaddress", params) {
+                        match client.call_wallet("getnewaddress", params) {
                             Ok(v) => {
                                 let addr = v.as_str().unwrap_or_default().to_string();
                                 send(WorkerEvent::AddressGenerated {
@@ -293,7 +442,7 @@ impl RpcBridge {
                                         _ => "Valid legacy / P2SH address".to_string(),
                                     }
                                 } else {
-                                    "Invalid Bitcoin address".to_string()
+                                    "Invalid Bitcoin address for this network".to_string()
                                 };
                                 send(WorkerEvent::AddressValidated {
                                     address,
@@ -309,7 +458,7 @@ impl RpcBridge {
                         }
                     }
                     WorkerCmd::VerifyAddressOnDevice { address } => {
-                        match client.call("walletdisplayaddress", json!([address])) {
+                        match client.call_wallet("walletdisplayaddress", json!([address])) {
                             Ok(v) => {
                                 let confirmed = v
                                     .get("address")
@@ -323,64 +472,163 @@ impl RpcBridge {
                     }
                     WorkerCmd::CreateFundedPsbt {
                         recipient,
-                        amount_btc,
+                        amount_sats,
                         fee_rate_sat_vb,
                         selected_inputs,
                         psbt_version,
                     } => {
-                        let inputs: Vec<Value> = selected_inputs
-                            .into_iter()
-                            .map(|(txid, vout)| json!({"txid": txid, "vout": vout}))
-                            .collect();
-                        let outputs = json!([{ recipient: amount_btc }]);
-                        let mut opts = serde_json::Map::new();
-                        opts.insert("psbt_version".to_string(), json!(psbt_version));
-                        if fee_rate_sat_vb > 0.0 {
-                            opts.insert("fee_rate".to_string(), json!(fee_rate_sat_vb));
-                        }
-                        match client.call(
-                            "walletcreatefundedpsbt",
-                            json!([inputs, outputs, 0, Value::Object(opts)]),
+                        match create_funded_psbt_rpc(
+                            &client,
+                            &recipient,
+                            amount_sats,
+                            fee_rate_sat_vb,
+                            selected_inputs,
+                            psbt_version,
                         ) {
-                            Ok(v) => {
-                                let psbt = v.get("psbt").and_then(|s| s.as_str()).unwrap_or_default().to_string();
-                                let fee_btc = v.get("fee").and_then(|f| f.as_f64()).unwrap_or(0.0);
-                                let changepos = v.get("changepos").and_then(|n| n.as_i64()).unwrap_or(-1);
-                                // Automatically run descriptor updater (sign=false) so hardware signers have UTXO & origin metadata.
-                                let updated_psbt = client
-                                    .call("walletprocesspsbt", json!([psbt, false]))
-                                    .ok()
-                                    .and_then(|u| u.get("psbt").and_then(|s| s.as_str()).map(|s| s.to_string()))
-                                    .unwrap_or(psbt);
+                            Ok((updated_psbt, fee_sats, changepos)) => {
                                 send(WorkerEvent::PsbtCreated {
                                     psbt: updated_psbt,
-                                    fee_btc,
+                                    fee_sats,
                                     changepos,
                                 });
                             }
-                            Err(e) => send(WorkerEvent::Toast {
-                                ok: false,
-                                message: format!("Create PSBT failed: {}", e),
-                            }),
+                            Err(msg) => send(WorkerEvent::Toast { ok: false, message: msg }),
                         }
                     }
-                    WorkerCmd::HotSend {
+                    WorkerCmd::PrepareHotSend {
                         recipient,
-                        amount_btc,
-                        comment,
+                        amount_sats,
+                        fee_rate_sat_vb,
+                        selected_inputs,
                     } => {
-                        match client.call("sendtoaddress", json!([recipient, amount_btc, comment])) {
-                            Ok(v) => {
-                                let txid = v.as_str().unwrap_or_default().to_string();
-                                send(WorkerEvent::BroadcastResult(Ok(txid)));
-                                let (ns, ws) = fetch_all(&client);
-                                send(WorkerEvent::Snapshot(ns, ws));
+                        // Validate address on node FIRST before constructing funded PSBT
+                        let valid = client
+                            .call("validateaddress", json!([recipient]))
+                            .ok()
+                            .and_then(|v| v.get("isvalid").and_then(|b| b.as_bool()))
+                            .unwrap_or(false);
+                        if !valid {
+                            send(WorkerEvent::Toast {
+                                ok: false,
+                                message: format!("Refused send: '{}' failed node validateaddress check", recipient),
+                            });
+                            continue;
+                        }
+                        match create_funded_psbt_rpc(
+                            &client,
+                            &recipient,
+                            amount_sats,
+                            fee_rate_sat_vb,
+                            selected_inputs,
+                            0,
+                        ) {
+                            Ok((psbt, fee_sats, changepos)) => {
+                                let dec = client.call("decodepsbt", json!([psbt])).ok();
+                                let ana = client.call("analyzepsbt", json!([psbt])).ok();
+                                let input_count = dec
+                                    .as_ref()
+                                    .and_then(|d| d.pointer("/tx/vin").and_then(|v| v.as_array()))
+                                    .map(|a| a.len())
+                                    .unwrap_or(0);
+                                let vouts = dec
+                                    .as_ref()
+                                    .and_then(|d| d.pointer("/tx/vout").and_then(|v| v.as_array()));
+                                let output_count = vouts.map(|a| a.len()).unwrap_or(0);
+                                let mut change_sats = None;
+                                let mut change_address = None;
+                                if changepos >= 0 {
+                                    if let Some(ch) = vouts.and_then(|a| a.get(changepos as usize)) {
+                                        change_sats = ch
+                                            .get("value")
+                                            .and_then(json_btc_to_sats)
+                                            .map(|s| s.max(0) as u64);
+                                        change_address = ch
+                                            .pointer("/scriptPubKey/address")
+                                            .and_then(|s| s.as_str())
+                                            .map(|s| s.to_string());
+                                    }
+                                }
+                                let estimated_vsize = ana
+                                    .as_ref()
+                                    .and_then(|a| a.get("estimated_vsize").and_then(|n| n.as_i64()));
+                                let actual_rate = match estimated_vsize {
+                                    Some(vb) if vb > 0 => fee_sats as f64 / vb as f64,
+                                    _ => fee_rate_sat_vb,
+                                };
+                                let mut warnings = Vec::new();
+                                if amount_sats < 546 {
+                                    warnings.push("Recipient amount is below standard dust threshold (546 sats).".to_string());
+                                }
+                                if amount_sats > 0 && fee_sats.saturating_mul(20) > amount_sats {
+                                    warnings.push(format!(
+                                        "High fee warning: fee ({} sats) exceeds 5% of the send amount.",
+                                        fee_sats
+                                    ));
+                                }
+                                if fee_sats > 100_000 {
+                                    warnings.push(format!(
+                                        "Large absolute fee warning: {} sats (> 0.001 BTC).",
+                                        fee_sats
+                                    ));
+                                }
+                                send(WorkerEvent::HotSendPrepared(HotSendPreview {
+                                    recipient,
+                                    amount_sats,
+                                    fee_sats,
+                                    fee_rate_sat_vb: actual_rate,
+                                    change_sats,
+                                    change_address,
+                                    input_count,
+                                    output_count,
+                                    estimated_vsize,
+                                    chain: client.config().chain.display_name().to_string(),
+                                    psbt,
+                                    warnings,
+                                }));
                             }
-                            Err(e) => send(WorkerEvent::BroadcastResult(Err(e.to_string()))),
+                            Err(msg) => send(WorkerEvent::Toast { ok: false, message: msg }),
+                        }
+                    }
+                    WorkerCmd::ExecuteHotSend { psbt } => {
+                        match client.call_wallet("walletprocesspsbt", json!([psbt, true, "ALL", true, true])) {
+                            Ok(v) => {
+                                let complete = v.get("complete").and_then(|b| b.as_bool()).unwrap_or(false);
+                                let hex_opt = v.get("hex").and_then(|s| s.as_str()).map(|s| s.to_string());
+                                let out_psbt = v.get("psbt").and_then(|s| s.as_str()).unwrap_or(&psbt).to_string();
+                                let final_hex = if let Some(h) = hex_opt {
+                                    Ok(h)
+                                } else if complete {
+                                    client
+                                        .call("finalizepsbt", json!([out_psbt]))
+                                        .ok()
+                                        .and_then(|f| f.get("hex").and_then(|s| s.as_str()).map(|s| s.to_string()))
+                                        .ok_or_else(|| "PSBT finalized without raw tx hex".to_string())
+                                } else {
+                                    Err("PSBT signing incomplete (is wallet unlocked?)".to_string())
+                                };
+                                match final_hex {
+                                    Ok(hex) => match client.call("sendrawtransaction", json!([hex])) {
+                                        Ok(res) => {
+                                            let txid = res.as_str().unwrap_or_default().to_string();
+                                            send(WorkerEvent::BroadcastResult(Ok(txid)));
+                                            let (ns, mut ws) = fetch_all(&mut client);
+                                            ws.signers = cached_signers.clone();
+                                            ws.signer_error = cached_signer_err.clone();
+                                            send(WorkerEvent::Snapshot(ns, ws));
+                                        }
+                                        Err(e) => send(WorkerEvent::BroadcastResult(Err(e.to_string()))),
+                                    },
+                                    Err(msg) => send(WorkerEvent::BroadcastResult(Err(msg))),
+                                }
+                            }
+                            Err(e) => send(WorkerEvent::BroadcastResult(Err(format!(
+                                "Signing failed: {}",
+                                e
+                            )))),
                         }
                     }
                     WorkerCmd::ProcessPsbt { psbt, sign, finalize } => {
-                        match client.call(
+                        match client.call_wallet(
                             "walletprocesspsbt",
                             json!([psbt, sign, "ALL", true, finalize]),
                         ) {
@@ -389,7 +637,7 @@ impl RpcBridge {
                                 let complete = v.get("complete").and_then(|b| b.as_bool()).unwrap_or(false);
                                 let hex = v.get("hex").and_then(|s| s.as_str()).map(|s| s.to_string());
                                 let note = if complete {
-                                    "PSBT signed & finalized — ready to dry-run or broadcast".to_string()
+                                    "PSBT signed & finalized - ready to dry-run or broadcast".to_string()
                                 } else if sign {
                                     "PSBT partially signed (additional signer or finalization needed)".to_string()
                                 } else {
@@ -414,7 +662,7 @@ impl RpcBridge {
                         match (dec, ana) {
                             (Ok(d), Ok(a)) => {
                                 let next = a.get("next").and_then(|s| s.as_str()).unwrap_or("unknown");
-                                let fee = d.get("fee").and_then(|f| f.as_f64());
+                                let fee_sats = d.get("fee").and_then(json_btc_to_sats);
                                 let nin = d.pointer("/tx/vin").and_then(|v| v.as_array()).map(|v| v.len()).unwrap_or(0);
                                 let nout = d.pointer("/tx/vout").and_then(|v| v.as_array()).map(|v| v.len()).unwrap_or(0);
                                 let vsize = a.get("estimated_vsize").and_then(|v| v.as_i64());
@@ -423,7 +671,9 @@ impl RpcBridge {
                                     next,
                                     nin,
                                     nout,
-                                    fee.map(|f| format!(" | Fee: {:.8} BTC", f)).unwrap_or_default(),
+                                    fee_sats
+                                        .map(|s| format!(" | Fee: {} sats", s))
+                                        .unwrap_or_default(),
                                     vsize.map(|s| format!(" | Est. {} vB", s)).unwrap_or_default()
                                 );
                                 let raw_json = serde_json::to_string_pretty(&json!({
@@ -467,7 +717,7 @@ impl RpcBridge {
                                     .unwrap_or(&psbt)
                                     .to_string();
                                 let note = if complete {
-                                    "PSBT finalized — extracted raw transaction hex".to_string()
+                                    "PSBT finalized - extracted raw transaction hex".to_string()
                                 } else {
                                     "PSBT is not yet complete (missing signatures)".to_string()
                                 };
@@ -516,14 +766,16 @@ impl RpcBridge {
                             Ok(v) => {
                                 let txid = v.as_str().unwrap_or_default().to_string();
                                 send(WorkerEvent::BroadcastResult(Ok(txid)));
-                                let (ns, ws) = fetch_all(&client);
+                                let (ns, mut ws) = fetch_all(&mut client);
+                                ws.signers = cached_signers.clone();
+                                ws.signer_error = cached_signer_err.clone();
                                 send(WorkerEvent::Snapshot(ns, ws));
                             }
                             Err(e) => send(WorkerEvent::BroadcastResult(Err(e.to_string()))),
                         }
                     }
                     WorkerCmd::ToggleLockUtxo { txid, vout, unlock } => {
-                        match client.call("lockunspent", json!([unlock, [{"txid": txid, "vout": vout}]])) {
+                        match client.call_wallet("lockunspent", json!([unlock, [{"txid": txid, "vout": vout}]])) {
                             Ok(_) => {
                                 send(WorkerEvent::Toast {
                                     ok: true,
@@ -533,7 +785,9 @@ impl RpcBridge {
                                         "UTXO frozen (excluded from coin selection)".to_string()
                                     },
                                 });
-                                let (ns, ws) = fetch_all(&client);
+                                let (ns, mut ws) = fetch_all(&mut client);
+                                ws.signers = cached_signers.clone();
+                                ws.signer_error = cached_signer_err.clone();
                                 send(WorkerEvent::Snapshot(ns, ws));
                             }
                             Err(e) => send(WorkerEvent::Toast {
@@ -542,15 +796,17 @@ impl RpcBridge {
                             }),
                         }
                     }
-                    WorkerCmd::BumpFee { txid } => {
-                        match client.call("bumpfee", json!([txid])) {
+                    WorkerCmd::ConfirmBumpFee { txid } => {
+                        match client.call_wallet("bumpfee", json!([txid])) {
                             Ok(v) => {
                                 let new_txid = v.get("txid").and_then(|s| s.as_str()).unwrap_or("ok");
                                 send(WorkerEvent::Toast {
                                     ok: true,
                                     message: format!("RBF replacement broadcast: {}", new_txid),
                                 });
-                                let (ns, ws) = fetch_all(&client);
+                                let (ns, mut ws) = fetch_all(&mut client);
+                                ws.signers = cached_signers.clone();
+                                ws.signer_error = cached_signer_err.clone();
                                 send(WorkerEvent::Snapshot(ns, ws));
                             }
                             Err(e) => send(WorkerEvent::Toast {
@@ -565,6 +821,10 @@ impl RpcBridge {
                     } => {
                         match client.call("createwallet", json!([name, disable_private_keys])) {
                             Ok(_) => {
+                                client.set_wallet_name(name.clone());
+                                if let Ok(mut g) = shared_cfg.lock() {
+                                    g.wallet_name = name.clone();
+                                }
                                 send(WorkerEvent::Toast {
                                     ok: true,
                                     message: format!(
@@ -573,7 +833,9 @@ impl RpcBridge {
                                         name
                                     ),
                                 });
-                                let (ns, ws) = fetch_all(&client);
+                                let (ns, mut ws) = fetch_all(&mut client);
+                                ws.signers = cached_signers.clone();
+                                ws.signer_error = cached_signer_err.clone();
                                 send(WorkerEvent::Snapshot(ns, ws));
                             }
                             Err(e) => send(WorkerEvent::Toast {
@@ -585,11 +847,17 @@ impl RpcBridge {
                     WorkerCmd::LoadWallet { name } => {
                         match client.call("loadwallet", json!([name])) {
                             Ok(_) => {
+                                client.set_wallet_name(name.clone());
+                                if let Ok(mut g) = shared_cfg.lock() {
+                                    g.wallet_name = name.clone();
+                                }
                                 send(WorkerEvent::Toast {
                                     ok: true,
                                     message: format!("Loaded wallet '{}'", name),
                                 });
-                                let (ns, ws) = fetch_all(&client);
+                                let (ns, mut ws) = fetch_all(&mut client);
+                                ws.signers = cached_signers.clone();
+                                ws.signer_error = cached_signer_err.clone();
                                 send(WorkerEvent::Snapshot(ns, ws));
                             }
                             Err(e) => send(WorkerEvent::Toast {
@@ -598,13 +866,19 @@ impl RpcBridge {
                             }),
                         }
                     }
-                    WorkerCmd::UnloadWallet => match client.call("unloadwallet", json!([])) {
+                    WorkerCmd::UnloadWallet => match client.call_wallet("unloadwallet", json!([])) {
                         Ok(_) => {
+                            client.set_wallet_name(String::new());
+                            if let Ok(mut g) = shared_cfg.lock() {
+                                g.wallet_name.clear();
+                            }
                             send(WorkerEvent::Toast {
                                 ok: true,
                                 message: "Wallet unloaded".to_string(),
                             });
-                            let (ns, ws) = fetch_all(&client);
+                            let (ns, mut ws) = fetch_all(&mut client);
+                            ws.signers = cached_signers.clone();
+                            ws.signer_error = cached_signer_err.clone();
                             send(WorkerEvent::Snapshot(ns, ws));
                         }
                         Err(e) => send(WorkerEvent::Toast {
@@ -618,7 +892,7 @@ impl RpcBridge {
                             .filter(|d| !d.trim().is_empty())
                             .map(|d| json!({"desc": d.trim(), "range": range, "timestamp": "now"}))
                             .collect();
-                        match client.call("importdescriptors", json!([reqs])) {
+                        match client.call_wallet("importdescriptors", json!([reqs])) {
                             Ok(v) => {
                                 let ok_n = v
                                     .as_array()
@@ -635,7 +909,9 @@ impl RpcBridge {
                                         ok_n
                                     ),
                                 });
-                                let (ns, ws) = fetch_all(&client);
+                                let (ns, mut ws) = fetch_all(&mut client);
+                                ws.signers = cached_signers.clone();
+                                ws.signer_error = cached_signer_err.clone();
                                 send(WorkerEvent::Snapshot(ns, ws));
                             }
                             Err(e) => send(WorkerEvent::Toast {
@@ -649,14 +925,17 @@ impl RpcBridge {
                         match client.call_with_timeout("rescanblockchain", json!([start_height]), 3600) {
                             Ok(v) => {
                                 let stop = v.get("stop_height").and_then(|n| n.as_i64()).unwrap_or(0);
-                                let (ns, ws) = fetch_all(&client);
+                                let (ns, mut ws) = fetch_all(&mut client);
+                                ws.signers = cached_signers.clone();
+                                ws.signer_error = cached_signer_err.clone();
                                 let utxo_cnt = ws.utxos.len();
                                 verified_bmc = ns.connected;
+                                chain_mismatch = ns.chain_mismatch;
                                 send(WorkerEvent::Snapshot(ns, ws));
                                 send(WorkerEvent::RescanFinished {
                                     ok: true,
                                     message: format!(
-                                        "Rescan finished (blocks {}..{}) — {} UTXO(s) found.",
+                                        "Rescan finished (blocks {}..{}) - {} UTXO(s) found.",
                                         start_height, stop, utxo_cnt
                                     ),
                                 });
@@ -667,14 +946,18 @@ impl RpcBridge {
                             }),
                         }
                     }
-                    WorkerCmd::EncryptWallet { passphrase } => {
-                        match client.call("encryptwallet", json!([passphrase])) {
+                    WorkerCmd::EncryptWallet { mut passphrase } => {
+                        let res = client.call_wallet("encryptwallet", json!([passphrase.as_str()]));
+                        zeroize_string(&mut passphrase);
+                        match res {
                             Ok(_) => {
                                 send(WorkerEvent::Toast {
                                     ok: true,
-                                    message: "Wallet encrypted with passphrase (now locked)".to_string(),
+                                    message: "Wallet encrypted with Argon2id + ChaCha20-Poly1305 (now locked)".to_string(),
                                 });
-                                let (ns, ws) = fetch_all(&client);
+                                let (ns, mut ws) = fetch_all(&mut client);
+                                ws.signers = cached_signers.clone();
+                                ws.signer_error = cached_signer_err.clone();
                                 send(WorkerEvent::Snapshot(ns, ws));
                             }
                             Err(e) => send(WorkerEvent::Toast {
@@ -684,29 +967,41 @@ impl RpcBridge {
                         }
                     }
                     WorkerCmd::UnlockWallet {
-                        passphrase,
+                        mut passphrase,
                         timeout_secs,
-                    } => match client.call("walletpassphrase", json!([passphrase, timeout_secs])) {
-                        Ok(_) => {
-                            send(WorkerEvent::Toast {
-                                ok: true,
-                                message: format!("Wallet unlocked for {} seconds", timeout_secs),
-                            });
-                            let (ns, ws) = fetch_all(&client);
-                            send(WorkerEvent::Snapshot(ns, ws));
+                    } => {
+                        let clamped = timeout_secs.clamp(1, 3600);
+                        let res = client.call_wallet(
+                            "walletpassphrase",
+                            json!([passphrase.as_str(), clamped]),
+                        );
+                        zeroize_string(&mut passphrase);
+                        match res {
+                            Ok(_) => {
+                                send(WorkerEvent::Toast {
+                                    ok: true,
+                                    message: format!("Wallet unlocked for {} seconds", clamped),
+                                });
+                                let (ns, mut ws) = fetch_all(&mut client);
+                                ws.signers = cached_signers.clone();
+                                ws.signer_error = cached_signer_err.clone();
+                                send(WorkerEvent::Snapshot(ns, ws));
+                            }
+                            Err(e) => send(WorkerEvent::Toast {
+                                ok: false,
+                                message: format!("walletpassphrase failed: {}", e),
+                            }),
                         }
-                        Err(e) => send(WorkerEvent::Toast {
-                            ok: false,
-                            message: format!("walletpassphrase failed: {}", e),
-                        }),
-                    },
-                    WorkerCmd::LockWallet => match client.call("walletlock", json!([])) {
+                    }
+                    WorkerCmd::LockWallet => match client.call_wallet("walletlock", json!([])) {
                         Ok(_) => {
                             send(WorkerEvent::Toast {
                                 ok: true,
                                 message: "Wallet locked".to_string(),
                             });
-                            let (ns, ws) = fetch_all(&client);
+                            let (ns, mut ws) = fetch_all(&mut client);
+                            ws.signers = cached_signers.clone();
+                            ws.signer_error = cached_signer_err.clone();
                             send(WorkerEvent::Snapshot(ns, ws));
                         }
                         Err(e) => send(WorkerEvent::Toast {
@@ -715,7 +1010,7 @@ impl RpcBridge {
                         }),
                     },
                     WorkerCmd::BackupWallet { destination } => {
-                        match client.call("backupwallet", json!([destination])) {
+                        match client.call_wallet("backupwallet", json!([destination])) {
                             Ok(_) => send(WorkerEvent::Toast {
                                 ok: true,
                                 message: format!("Wallet backup written to {}", destination),
@@ -726,19 +1021,96 @@ impl RpcBridge {
                             }),
                         }
                     }
+                    WorkerCmd::RestoreWallet { name, backup_file } => {
+                        match client.call("restorewallet", json!([name, backup_file])) {
+                            Ok(_) => {
+                                client.set_wallet_name(name.clone());
+                                if let Ok(mut g) = shared_cfg.lock() {
+                                    g.wallet_name = name.clone();
+                                }
+                                send(WorkerEvent::Toast {
+                                    ok: true,
+                                    message: format!("Restored wallet '{}' from backup", name),
+                                });
+                                let (ns, mut ws) = fetch_all(&mut client);
+                                ws.signers = cached_signers.clone();
+                                ws.signer_error = cached_signer_err.clone();
+                                send(WorkerEvent::Snapshot(ns, ws));
+                            }
+                            Err(e) => send(WorkerEvent::Toast {
+                                ok: false,
+                                message: format!("restorewallet failed: {}", e),
+                            }),
+                        }
+                    }
                     WorkerCmd::EnumerateSigners => match client.call("enumeratesigners", json!([])) {
                         Ok(v) => {
                             let signers = parse_signers(&v);
+                            cached_signers = signers.clone();
+                            cached_signer_err = None;
                             send(WorkerEvent::SignersListed(Ok(signers)));
                         }
-                        Err(e) => send(WorkerEvent::SignersListed(Err(e.to_string()))),
+                        Err(e) => {
+                            cached_signer_err = Some(e.message.clone());
+                            send(WorkerEvent::SignersListed(Err(e.to_string())));
+                        }
                     },
                 }
             }
         });
 
-        Self { tx: cmd_tx, rx: ev_rx }
+        Self {
+            tx: cmd_tx,
+            urgent_tx,
+            refresh_pending,
+            rx: ev_rx,
+        }
     }
+}
+
+fn create_funded_psbt_rpc(
+    client: &RpcClient,
+    recipient: &str,
+    amount_sats: u64,
+    fee_rate_sat_vb: f64,
+    selected_inputs: Vec<(String, u32)>,
+    psbt_version: i64,
+) -> Result<(String, u64, i64), String> {
+    let inputs: Vec<Value> = selected_inputs
+        .into_iter()
+        .map(|(txid, vout)| json!({"txid": txid, "vout": vout}))
+        .collect();
+    let mut out_map = serde_json::Map::new();
+    out_map.insert(recipient.to_string(), sats_to_json_btc(amount_sats));
+    let outputs = Value::Array(vec![Value::Object(out_map)]);
+    let mut opts = serde_json::Map::new();
+    opts.insert("psbt_version".to_string(), json!(psbt_version));
+    if fee_rate_sat_vb.is_finite() && fee_rate_sat_vb > 0.0 {
+        opts.insert("fee_rate".to_string(), json!(fee_rate_sat_vb));
+    }
+    let v = client
+        .call_wallet(
+            "walletcreatefundedpsbt",
+            json!([inputs, outputs, 0, Value::Object(opts)]),
+        )
+        .map_err(|e| format!("Create PSBT failed: {}", e))?;
+    let psbt = v
+        .get("psbt")
+        .and_then(|s| s.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let fee_sats = v
+        .get("fee")
+        .and_then(json_btc_to_sats)
+        .unwrap_or(0)
+        .max(0) as u64;
+    let changepos = v.get("changepos").and_then(|n| n.as_i64()).unwrap_or(-1);
+    let updated_psbt = client
+        .call_wallet("walletprocesspsbt", json!([psbt, false]))
+        .ok()
+        .and_then(|u| u.get("psbt").and_then(|s| s.as_str()).map(|s| s.to_string()))
+        .unwrap_or(psbt);
+    Ok((updated_psbt, fee_sats, changepos))
 }
 
 fn parse_signers(v: &Value) -> Vec<SignerItem> {
@@ -758,6 +1130,9 @@ fn parse_signers(v: &Value) -> Vec<SignerItem> {
 fn estimate_sat_vb(client: &RpcClient, blocks: i64) -> Option<f64> {
     let v = client.call("estimatesmartfee", json!([blocks])).ok()?;
     let btc_kvb = v.get("feerate").and_then(|f| f.as_f64())?;
+    if !btc_kvb.is_finite() || btc_kvb <= 0.0 {
+        return None;
+    }
     Some((btc_kvb * 100_000.0).max(1.0))
 }
 
@@ -767,11 +1142,11 @@ pub fn is_bmc_node(subversion: &str, net_info: &Value) -> bool {
     subversion.contains("BitcoinMachineCode") || net_info.get("bmc_build_commit").is_some()
 }
 
-fn fetch_all(client: &RpcClient) -> (NodeSnapshot, WalletSnapshot) {
+fn fetch_all(client: &mut RpcClient) -> (NodeSnapshot, WalletSnapshot) {
     let mut ns = NodeSnapshot::default();
     let mut ws = WalletSnapshot::default();
 
-    // 1. Verify node identity FIRST — refuse non-BMC nodes (e.g. Bitcoin Core) before any wallet/chain calls.
+    // 1. Verify node identity FIRST - refuse non-BMC nodes (e.g. Bitcoin Core) before any wallet/chain calls.
     match client.call("getnetworkinfo", json!([])) {
         Ok(ni) => {
             let subver = ni.get("subversion").and_then(|s| s.as_str()).unwrap_or("").to_string();
@@ -781,7 +1156,7 @@ fn fetch_all(client: &RpcClient) -> (NodeSnapshot, WalletSnapshot) {
                 ns.chain = Chain::as_str(&client.config().chain).to_string();
                 let reported = if subver.is_empty() { "<unknown>" } else { &subver };
                 ns.error = Some(format!(
-                    "Connection refused: endpoint reported '{}' instead of Bitcoin Machine Code (bmcbitcoind). bmc-gui only connects to bmcbitcoind nodes — never Bitcoin Core. Update Host/Port/Datadir in Node & Connection.",
+                    "Connection refused: endpoint reported '{}' instead of Bitcoin Machine Code (bmcbitcoind). bmc-gui only connects to bmcbitcoind nodes - never Bitcoin Core. Update Host/Port/Datadir in Node & Connection.",
                     reported
                 ));
                 return (ns, ws);
@@ -803,6 +1178,7 @@ fn fetch_all(client: &RpcClient) -> (NodeSnapshot, WalletSnapshot) {
         Ok(bci) => {
             ns.connected = true;
             ns.chain = bci.get("chain").and_then(|s| s.as_str()).unwrap_or("main").to_string();
+            ns.chain_mismatch = Chain::from_chain_name(&ns.chain) != client.config().chain;
             ns.blocks = bci.get("blocks").and_then(|n| n.as_i64()).unwrap_or(0);
             ns.headers = bci.get("headers").and_then(|n| n.as_i64()).unwrap_or(0);
             ns.progress = bci.get("verificationprogress").and_then(|f| f.as_f64()).unwrap_or(0.0);
@@ -867,13 +1243,22 @@ fn fetch_all(client: &RpcClient) -> (NodeSnapshot, WalletSnapshot) {
     }
 
     if let Ok(lw) = client.call("listwallets", json!([])) {
-        if let Some(name) = lw.as_array().and_then(|a| a.first()).and_then(|s| s.as_str()) {
-            ws.loaded = true;
-            ws.name = name.to_string();
+        if let Some(arr) = lw.as_array() {
+            let cur = client.config().wallet_name.as_str();
+            let chosen = arr
+                .iter()
+                .filter_map(|s| s.as_str())
+                .find(|w| !cur.is_empty() && *w == cur)
+                .or_else(|| arr.first().and_then(|s| s.as_str()));
+            if let Some(name) = chosen.map(|s| s.to_string()) {
+                ws.loaded = true;
+                ws.name = name.clone();
+                client.set_wallet_name(name);
+            }
         }
     }
 
-    if let Ok(wi) = client.call("getwalletinfo", json!([])) {
+    if let Ok(wi) = client.call_wallet("getwalletinfo", json!([])) {
         if !ws.loaded {
             if let Some(n) = wi.get("walletname").and_then(|s| s.as_str()) {
                 if !n.is_empty() {
@@ -891,16 +1276,19 @@ fn fetch_all(client: &RpcClient) -> (NodeSnapshot, WalletSnapshot) {
     }
 
     if ws.loaded {
-        if let Ok(gb) = client.call("getbalances", json!([])) {
+        if let Ok(gb) = client.call_wallet("getbalances", json!([])) {
             if let Some(mine) = gb.get("mine") {
-                ws.trusted_btc = mine.get("trusted").and_then(|f| f.as_f64()).unwrap_or(0.0);
-                ws.pending_btc = mine.get("untrusted_pending").and_then(|f| f.as_f64()).unwrap_or(0.0);
-                ws.immature_btc = mine.get("immature").and_then(|f| f.as_f64()).unwrap_or(0.0);
+                ws.trusted_sats = mine.get("trusted").and_then(json_btc_to_sats).unwrap_or(0);
+                ws.pending_sats = mine
+                    .get("untrusted_pending")
+                    .and_then(json_btc_to_sats)
+                    .unwrap_or(0);
+                ws.immature_sats = mine.get("immature").and_then(json_btc_to_sats).unwrap_or(0);
             }
         }
 
         let mut locked_set: HashSet<(String, u32)> = HashSet::new();
-        if let Ok(lu) = client.call("listlockunspent", json!([])) {
+        if let Ok(lu) = client.call_wallet("listlockunspent", json!([])) {
             if let Some(arr) = lu.as_array() {
                 for e in arr {
                     let txid = e.get("txid").and_then(|s| s.as_str()).unwrap_or("").to_string();
@@ -910,7 +1298,7 @@ fn fetch_all(client: &RpcClient) -> (NodeSnapshot, WalletSnapshot) {
             }
         }
 
-        match client.call("listunspent", json!([])) {
+        match client.call_wallet("listunspent", json!([])) {
             Ok(utxos) => {
                 ws.needs_rescan = false;
                 if let Some(arr) = utxos.as_array() {
@@ -925,7 +1313,11 @@ fn fetch_all(client: &RpcClient) -> (NodeSnapshot, WalletSnapshot) {
                                 vout,
                                 address: u.get("address").and_then(|s| s.as_str()).unwrap_or("").to_string(),
                                 label: u.get("label").and_then(|s| s.as_str()).unwrap_or("").to_string(),
-                                amount_btc: u.get("amount").and_then(|f| f.as_f64()).unwrap_or(0.0),
+                                amount_sats: u
+                                    .get("amount")
+                                    .and_then(json_btc_to_sats)
+                                    .unwrap_or(0)
+                                    .max(0) as u64,
                                 confirmations: u.get("confirmations").and_then(|n| n.as_i64()).unwrap_or(0),
                                 spendable: u.get("spendable").and_then(|b| b.as_bool()).unwrap_or(true),
                                 locked,
@@ -941,7 +1333,7 @@ fn fetch_all(client: &RpcClient) -> (NodeSnapshot, WalletSnapshot) {
             }
         }
 
-        if let Ok(txs) = client.call("listtransactions", json!(["*", 50])) {
+        if let Ok(txs) = client.call_wallet("listtransactions", json!(["*", 50])) {
             if let Some(arr) = txs.as_array() {
                 ws.txs = arr
                     .iter()
@@ -950,8 +1342,8 @@ fn fetch_all(client: &RpcClient) -> (NodeSnapshot, WalletSnapshot) {
                         txid: t.get("txid").and_then(|s| s.as_str()).unwrap_or("").to_string(),
                         category: t.get("category").and_then(|s| s.as_str()).unwrap_or("").to_string(),
                         address: t.get("address").and_then(|s| s.as_str()).unwrap_or("").to_string(),
-                        amount_btc: t.get("amount").and_then(|f| f.as_f64()).unwrap_or(0.0),
-                        fee_btc: t.get("fee").and_then(|f| f.as_f64()),
+                        amount_sats: t.get("amount").and_then(json_btc_to_sats).unwrap_or(0),
+                        fee_sats: t.get("fee").and_then(json_btc_to_sats),
                         confirmations: t.get("confirmations").and_then(|n| n.as_i64()).unwrap_or(0),
                         time: t.get("time").and_then(|n| n.as_i64()).unwrap_or(0),
                     })
@@ -959,7 +1351,7 @@ fn fetch_all(client: &RpcClient) -> (NodeSnapshot, WalletSnapshot) {
             }
         }
 
-        if let Ok(ld) = client.call("listdescriptors", json!([])) {
+        if let Ok(ld) = client.call_wallet("listdescriptors", json!([])) {
             if let Some(arr) = ld.get("descriptors").and_then(|d| d.as_array()) {
                 ws.descriptors = arr
                     .iter()
@@ -969,10 +1361,9 @@ fn fetch_all(client: &RpcClient) -> (NodeSnapshot, WalletSnapshot) {
         }
     }
 
-    match client.call("enumeratesigners", json!([])) {
-        Ok(v) => ws.signers = parse_signers(&v),
-        Err(e) => ws.signer_error = Some(e.message),
-    }
+    // NOTE: `enumeratesigners` is deliberately NOT called inside the 5s polling loop
+    // (avoids spawning HWI Python/USB enumeration every 5 seconds). It is triggered
+    // explicitly via WorkerCmd::EnumerateSigners on button click or PSBT tab entry.
 
     (ns, ws)
 }

@@ -101,6 +101,7 @@ typedef struct ws_desc {
 	char *ppath;                /* FT_MEM / FT_MEMDIR: the /proc path it was opened as */                /* FT_EVENTFD: EFD_SEMAPHORE (counter in off, event in h) */
 } ws_desc;
 void ws_fd_init(void);
+void *ws_owner_only_sd(void);
 int ws_fd_list_shared(HANDLE proc, void (*emit)(void *ctx, int fd), void *ctx);
 int ws_fd_same_file(int fd1, int fd2);
 int ws_procfs_other_fd(const char *path);

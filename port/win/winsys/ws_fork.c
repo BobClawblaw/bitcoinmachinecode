@@ -73,7 +73,7 @@ static clone_fn clone_proc;
 
 static int box_new(boxref *b)
 {
-	SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+	SECURITY_ATTRIBUTES sa = { sizeof sa, ws_owner_only_sd(), TRUE };
 	b->sec = CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, 4096, NULL);
 	b->ev = CreateEventW(&sa, FALSE, FALSE, NULL);
 	b->box = b->sec ? MapViewOfFile(b->sec, FILE_MAP_WRITE, 0, 0, 4096) : NULL;
@@ -136,7 +136,7 @@ static void pub_name(wchar_t *out, const wchar_t *kind, DWORD pid)
 	*o = 0;
 }
 
-static void pub_oa(nt_oattr *oa, nt_ustr *us, wchar_t *name)
+static void pub_oa(nt_oattr *oa, nt_ustr *us, wchar_t *name, void *sd)
 {
 	us->Length = (USHORT)(ws_wcslen(name) * sizeof(wchar_t));
 	us->MaximumLength = (USHORT)(us->Length + sizeof(wchar_t));
@@ -145,6 +145,7 @@ static void pub_oa(nt_oattr *oa, nt_ustr *us, wchar_t *name)
 	oa->Length = sizeof *oa;
 	oa->ObjectName = us;
 	oa->Attributes = 0x40;                       /* OBJ_CASE_INSENSITIVE */
+	oa->SecurityDescriptor = sd;
 }
 
 static void pub_box_create(void)
@@ -155,19 +156,20 @@ static void pub_box_create(void)
 	__ws_memset(&pub_box, 0, sizeof pub_box);
 	if (!cs || !ce)
 		return;
+	void *sd = ws_owner_only_sd();
 	wchar_t name[160];
 	nt_ustr us;
 	nt_oattr oa;
 	DWORD pid = GetCurrentProcessId();
 	pub_name(name, L"sig", pid);
-	pub_oa(&oa, &us, name);
+	pub_oa(&oa, &us, name, sd);
 	LARGE_INTEGER sz;
 	sz.QuadPart = 4096;
 	HANDLE sec = NULL, ev = NULL;
 	if (cs(&sec, SECTION_ALL_ACCESS, &oa, &sz, PAGE_READWRITE, SEC_COMMIT, NULL) < 0)
 		return;
 	pub_name(name, L"sigev", pid);
-	pub_oa(&oa, &us, name);
+	pub_oa(&oa, &us, name, sd);
 	if (ce(&ev, EVENT_ALL_ACCESS, &oa, 1 /* SynchronizationEvent */, FALSE) < 0) {
 		CloseHandle(sec);
 		return;
@@ -198,11 +200,11 @@ static int pub_post(DWORD pid, int sig)
 	boxref b;
 	__ws_memset(&b, 0, sizeof b);
 	pub_name(name, L"sig", pid);
-	pub_oa(&oa, &us, name);
+	pub_oa(&oa, &us, name, NULL);
 	if (os(&b.sec, SECTION_MAP_WRITE | SECTION_MAP_READ, &oa) < 0)
 		return 0;
 	pub_name(name, L"sigev", pid);
-	pub_oa(&oa, &us, name);
+	pub_oa(&oa, &us, name, NULL);
 	int ok = 0;
 	if (oe(&b.ev, EVENT_MODIFY_STATE, &oa) >= 0) {
 		b.box = MapViewOfFile(b.sec, FILE_MAP_WRITE, 0, 0, 4096);

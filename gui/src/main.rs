@@ -1,4 +1,4 @@
-//! Entry point for `bmc-gui` — native cross-platform Bitcoin Machine Code desktop app.
+//! Entry point for `bmc-gui` - native cross-platform Bitcoin Machine Code desktop app.
 
 mod qr;
 mod rpc;
@@ -36,9 +36,12 @@ fn parse_cli_config() -> RpcConfig {
         } else if let Some(v) = arg.strip_prefix("--rpcuser=") {
             cfg.username = v.to_string();
             cfg.use_cookie = false;
-        } else if let Some(v) = arg.strip_prefix("--rpcpassword=") {
-            cfg.password = v.to_string();
-            cfg.use_cookie = false;
+        } else if arg.starts_with("--rpcpassword=") || arg == "--rpcpassword" {
+            eprintln!(
+                "[bmc-gui] WARNING: --rpcpassword CLI argument is disabled for security (exposes secrets in process list). Use local .cookie auth or enter the RPC password in Node & Connection."
+            );
+        } else if arg == "--allow-insecure-remote-rpc" {
+            cfg.allow_insecure_remote_http = true;
         }
     }
     cfg
@@ -48,7 +51,7 @@ fn main() -> eframe::Result<()> {
     let cfg = parse_cli_config();
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Bitcoin Machine Code (bmc) — Wallet & Node")
+            .with_title("Bitcoin Machine Code (bmc) - Wallet & Node")
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([900.0, 600.0]),
         ..Default::default()

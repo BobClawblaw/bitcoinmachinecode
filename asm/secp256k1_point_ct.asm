@@ -792,7 +792,8 @@ point_scalar_mul_gen_ct:
     NIBBLE_OF_K rbp-0x120          ; ebx = digit
     POINTH_SET_IDENTITY rbp-0x100  ; T = identity: what digit 0 selects
     imul r15, r14, 960             ; column j = 15 entries * 64 bytes
-    lea  r15, [G_COMB_TABLE + r15]
+    lea  rax, [rel G_COMB_TABLE]
+    add  r15, rax
     mov  r10, 1
     mov  ecx, 1                    ; i = 1..15
 .scan:

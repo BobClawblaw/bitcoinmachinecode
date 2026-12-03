@@ -129,6 +129,45 @@ static void ws_check_tls(void)
 typedef SV int (*ws_start_fn)(int, char **, char **);
 SV int __bmc_start(int argc, char **argv, char **envp);
 
+typedef BOOL (WINAPI *spmp_fn)(int, PVOID, SIZE_T);
+
+/* Apply Win32 process exploit mitigations (v0.8.0):
+ *  - bit 0 (1): ProcessExtensionPointDisablePolicy (block legacy AppInit/hook DLLs)
+ *  - bit 1 (2): ProcessImageLoadPolicy (NoRemoteImages + NoLowMandatoryLabelImages)
+ *  - bit 2 (4): Job Object assigned (KILL_ON_JOB_CLOSE, plus ACTIVE_PROCESS=1 if !allow_exec)
+ */
+WSAPI int __bmc_win_apply_mitigations(int allow_exec)
+{
+	int mask = 0;
+	HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+	spmp_fn spmp = k32 ? (spmp_fn)(void *)GetProcAddress(k32, "SetProcessMitigationPolicy") : NULL;
+	if (spmp) {
+		DWORD ext_flags = 0x1; /* DisableExtensionPoints */
+		if (spmp(6 /* ProcessExtensionPointDisablePolicy */, &ext_flags, sizeof ext_flags))
+			mask |= 1;
+		DWORD img_flags = 0x1 | 0x2; /* NoRemoteImages | NoLowMandatoryLabelImages */
+		if (spmp(10 /* ProcessImageLoadPolicy */, &img_flags, sizeof img_flags))
+			mask |= 2;
+	}
+	if (!allow_exec) {
+		HANDLE job = CreateJobObjectW(NULL, NULL);
+		if (job) {
+			JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
+			__ws_memset(&jeli, 0, sizeof jeli);
+			jeli.BasicLimitInformation.LimitFlags =
+				JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+			jeli.BasicLimitInformation.ActiveProcessLimit = 1;
+			if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof jeli) &&
+			    AssignProcessToJobObject(job, GetCurrentProcess())) {
+				mask |= 4;
+			} else {
+				CloseHandle(job);
+			}
+		}
+	}
+	return mask;
+}
+
 /* PE entry point (/entry:__bmc_win_entry) */
 WSAPI void __bmc_win_entry(void)
 {
@@ -140,6 +179,7 @@ WSAPI void __bmc_win_entry(void)
 	if (ws_getrandom(&ck, sizeof ck) == sizeof ck && ck)
 		__security_cookie = ck & 0x0000FFFFFFFFFFFFULL;
 	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+	(void)__bmc_win_apply_mitigations(1);
 	SetConsoleOutputCP(CP_UTF8);
 	ws_sig_init();
 	ws_fork_init();

@@ -12,7 +12,9 @@ UNAME_S := $(shell uname -s)
 CC ?= cc
 CXX ?= g++
 SAN_FLAGS ?= -fsanitize=address,undefined -fno-omit-frame-pointer
-BASE_CFLAGS := -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -I. -I../asm
+EXTRA_CFLAGS ?=
+LIBFUZZER_FLAGS ?= -fsanitize=fuzzer
+BASE_CFLAGS := -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -I. -I../asm $(EXTRA_CFLAGS)
 
 ifeq ($(UNAME_S),Darwin)
   OBJ_DIR := ../port/osx/daemon_out
@@ -20,10 +22,17 @@ ifeq ($(UNAME_S),Darwin)
   TX_OBJS     := $(OBJ_DIR)/px_bitcoin_tx.o $(OBJ_DIR)/px_bitcoin_hash.o $(OBJ_DIR)/px_sha256.o
   CONS_OBJS   := $(OBJ_DIR)/px_bitcoin_cons.o $(OBJ_DIR)/px_bitcoin_tx.o \
                  $(OBJ_DIR)/px_bitcoin_hash.o $(OBJ_DIR)/px_sha256.o
+  SECP_VERIFY := $(OBJ_DIR)/px_secp256k1_fe.o $(OBJ_DIR)/px_secp256k1_point.o $(OBJ_DIR)/secp256k1_glv_c.o \
+                 $(OBJ_DIR)/px_secp256k1_point_ct.o $(OBJ_DIR)/px_secp256k1_scalar.o \
+                 $(OBJ_DIR)/secp256k1_scalar_c.o $(OBJ_DIR)/px_secp256k1_ecdsa.o \
+                 $(OBJ_DIR)/px_secp256k1_schnorr.o $(OBJ_DIR)/px_bitcoin_pubkey.o \
+                 $(OBJ_DIR)/px_g_comb_table_data.o
   INTERP_OBJS := $(OBJ_DIR)/px_bitcoin_interp.o $(OBJ_DIR)/px_tls_bitcoin_interp.o \
                  $(OBJ_DIR)/px_bitcoin_scriptcodec.o $(OBJ_DIR)/px_tls_bitcoin_scriptcodec.o \
                  $(OBJ_DIR)/px_sha256.o $(OBJ_DIR)/px_sha1.o $(OBJ_DIR)/px_ripemd160.o \
-                 $(OBJ_DIR)/px_bitcoin_hash.o $(OBJ_DIR)/px_bitcoin_sighash.o
+                 $(OBJ_DIR)/px_bitcoin_hash.o $(OBJ_DIR)/px_bitcoin_sighash.o $(SECP_VERIFY)
+  CRYPTER_OBJS := ../asm/daemon/wallet_crypter.c ../asm/bitcoin_aes.c \
+                  $(OBJ_DIR)/px_sha256.o $(OBJ_DIR)/px_sha512.o
   WALLET_OBJS := $(OBJ_DIR)/wallet_core.o $(OBJ_DIR)/px_bech32.o $(OBJ_DIR)/px_bitcoin_addr.o \
                  $(OBJ_DIR)/px_bitcoin_keys.o $(OBJ_DIR)/px_bitcoin_pubkey.o $(OBJ_DIR)/px_bitcoin_hash.o \
                  $(OBJ_DIR)/px_sha256.o $(OBJ_DIR)/px_ripemd160.o $(OBJ_DIR)/px_sha512.o \
@@ -43,9 +52,15 @@ else
   NOPIE := -no-pie
   TX_OBJS     := $(OBJ_DIR)/bitcoin_tx.o $(OBJ_DIR)/bitcoin_hash.o $(OBJ_DIR)/sha256.o
   CONS_OBJS   := $(OBJ_DIR)/bitcoin_cons.o $(OBJ_DIR)/bitcoin_tx.o $(OBJ_DIR)/bitcoin_hash.o $(OBJ_DIR)/sha256.o
+  SECP_VERIFY := $(OBJ_DIR)/secp256k1_fe.o $(OBJ_DIR)/secp256k1_point.o $(OBJ_DIR)/secp256k1_glv_c.o \
+                 $(OBJ_DIR)/secp256k1_point_ct.o $(OBJ_DIR)/secp256k1_scalar.o \
+                 $(OBJ_DIR)/secp256k1_scalar_c.o $(OBJ_DIR)/secp256k1_ecdsa.o \
+                 $(OBJ_DIR)/secp256k1_schnorr.o $(OBJ_DIR)/bitcoin_pubkey.o
   INTERP_OBJS := $(OBJ_DIR)/bitcoin_interp.o $(OBJ_DIR)/bitcoin_scriptcodec.o \
                  $(OBJ_DIR)/sha256.o $(OBJ_DIR)/sha1.o $(OBJ_DIR)/ripemd160.o \
-                 $(OBJ_DIR)/bitcoin_hash.o $(OBJ_DIR)/bitcoin_sighash.o
+                 $(OBJ_DIR)/bitcoin_hash.o $(OBJ_DIR)/bitcoin_sighash.o $(SECP_VERIFY)
+  CRYPTER_OBJS := $(OBJ_DIR)/daemon/wallet_crypter.c $(OBJ_DIR)/bitcoin_aes.c \
+                  $(OBJ_DIR)/sha256.o $(OBJ_DIR)/sha512.o
   WALLET_OBJS := $(OBJ_DIR)/wallet_core.c $(OBJ_DIR)/bip32_ckdpub.c $(OBJ_DIR)/wallet_msgsign.c \
                  $(OBJ_DIR)/wallet_store.c $(OBJ_DIR)/daemon/wallet_crypter.c $(OBJ_DIR)/bitcoin_aes.c \
                  $(OBJ_DIR)/wallet_bnb.c $(OBJ_DIR)/wallet_coinsel.c $(OBJ_DIR)/daemon/wallet_pass.c \
@@ -74,11 +89,14 @@ CORE_LIBS  := $(CORE_BUILD)/lib/libbitcoin_consensus.a \
               $(CORE_BUILD)/lib/libbitcoin_clientversion.a
 CORE_NODE_LIBS := $(CORE_BUILD)/lib/libbitcoin_node.a $(CORE_LIBS) $(CORE_BUILD)/lib/libbitcoin_common.a $(CORE_BUILD)/lib/libbitcoin_crypto.a $(CORE_BUILD)/lib/libbitcoin_util.a $(CORE_BUILD)/lib/libbitcoin_clientversion.a $(CORE_BUILD)/src/univalue/libunivalue.a
 
-TARGETS := fuzz_tx_asm fuzz_script_asm fuzz_cons_asm fuzz_miniscript fuzz_wallet_addr fuzz_rpc_json
+TARGETS := fuzz_tx_asm fuzz_script_asm fuzz_cons_asm fuzz_miniscript fuzz_wallet_addr fuzz_rpc_json \
+           fuzz_wallet_crypter fuzz_undo_v3 fuzz_rpc_http
 
-.PHONY: all prep seeds replay smoke diff-inproc libfuzzer clean
+.PHONY: all prep seeds replay smoke diff-inproc libfuzzer oss-fuzz ctgrind clean
 
 all: prep $(TARGETS)
+
+$(TARGETS): | prep
 
 prep:
 ifeq ($(UNAME_S),Darwin)
@@ -139,22 +157,48 @@ fuzz_wallet_addr: fuzz_wallet_addr.c fuzz_main_standalone.c
 fuzz_rpc_json: fuzz_rpc_json.c fuzz_main_standalone.c ../asm/rpc_json.c
 	$(CC) $(NOPIE) $(BASE_CFLAGS) $(SAN_FLAGS) -o $@ fuzz_rpc_json.c fuzz_main_standalone.c ../asm/rpc_json.c $(LDFLAGS_EXTRA)
 
-# In-process Bitcoin Core v31.1 differential fuzzer (Linux x86-64 with Core build)
+fuzz_wallet_crypter: fuzz_wallet_crypter.c fuzz_main_standalone.c
+	$(CC) $(NOPIE) $(BASE_CFLAGS) $(SAN_FLAGS) -I../asm/daemon -o $@ fuzz_wallet_crypter.c fuzz_main_standalone.c $(CRYPTER_OBJS) $(LDFLAGS_EXTRA)
+
+fuzz_undo_v3: fuzz_undo_v3.c fuzz_main_standalone.c ../asm/daemon/undo_store.h
+	$(CC) $(NOPIE) $(BASE_CFLAGS) $(SAN_FLAGS) -I../asm/daemon -o $@ fuzz_undo_v3.c fuzz_main_standalone.c $(LDFLAGS_EXTRA)
+
+fuzz_rpc_http: fuzz_rpc_http.c fuzz_main_standalone.c ../asm/rpc_net.c ../asm/rpc_json.c ../asm/daemon/rpc_acl.c ../asm/daemon/subnet.c
+	$(CC) $(NOPIE) $(BASE_CFLAGS) $(SAN_FLAGS) -I../asm/daemon -o $@ fuzz_rpc_http.c fuzz_main_standalone.c ../asm/rpc_net.c ../asm/rpc_json.c ../asm/daemon/rpc_acl.c ../asm/daemon/subnet.c $(LDFLAGS_EXTRA)
+
+# In-process Bitcoin Core v32.1 differential fuzzer (Linux x86-64 with Core build)
 diff-inproc: prep fuzz_script_diff_inproc
 
 fuzz_script_diff_inproc: fuzz_script_diff_inproc.cpp fuzz_main_standalone.c guard_buf.h abi_poison.h abi_poison.o
-	$(CC) $(NOPIE) $(BASE_CFLAGS) -c fuzz_main_standalone.c -o fuzz_main_standalone.o
-	$(CXX) $(NOPIE) -std=c++20 -O2 -g -I. -I$(CORE_SRC)/src -I$(CORE_BUILD)/src \
+	$(CC) $(NOPIE) $(BASE_CFLAGS) $(SAN_FLAGS) -c fuzz_main_standalone.c -o fuzz_main_standalone.o
+	$(CXX) $(NOPIE) -std=c++20 -O2 -g $(SAN_FLAGS) -I. -I$(CORE_SRC)/src -I$(CORE_BUILD)/src \
 	  -o $@ fuzz_script_diff_inproc.cpp fuzz_main_standalone.o abi_poison.o $(INTERP_OBJS) $(CORE_LIBS) $(LDFLAGS_EXTRA)
 
 # Coverage-guided Clang libFuzzer targets (Linux x86-64 / Clang 17+ with compiler-rt fuzzer)
 libfuzzer: prep abi_poison.o
-	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer -o lf_tx_asm fuzz_tx_asm.c abi_poison.o $(TX_OBJS) $(LDFLAGS_EXTRA)
-	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer -o lf_script_asm fuzz_script_asm.c abi_poison.o $(INTERP_OBJS) $(LDFLAGS_EXTRA)
-	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer -o lf_cons_asm fuzz_cons_asm.c abi_poison.o $(CONS_OBJS) $(LDFLAGS_EXTRA)
-	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer,address,undefined -o lf_miniscript fuzz_miniscript.c ../asm/miniscript.c $(MINI_EXTRA) $(LDFLAGS_EXTRA)
-	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer,address,undefined -I../asm/daemon -o lf_wallet_addr fuzz_wallet_addr.c $(WALLET_OBJS) $(LDFLAGS_EXTRA)
-	clang $(NOPIE) $(BASE_CFLAGS) -fsanitize=fuzzer,address,undefined -o lf_rpc_json fuzz_rpc_json.c ../asm/rpc_json.c $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) -o lf_tx_asm fuzz_tx_asm.c abi_poison.o $(TX_OBJS) $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) -o lf_script_asm fuzz_script_asm.c abi_poison.o $(INTERP_OBJS) $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) -o lf_cons_asm fuzz_cons_asm.c abi_poison.o $(CONS_OBJS) $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) $(SAN_FLAGS) -o lf_miniscript fuzz_miniscript.c ../asm/miniscript.c $(MINI_EXTRA) $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) $(SAN_FLAGS) -I../asm/daemon -o lf_wallet_addr fuzz_wallet_addr.c $(WALLET_OBJS) $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) $(SAN_FLAGS) -o lf_rpc_json fuzz_rpc_json.c ../asm/rpc_json.c $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) $(SAN_FLAGS) -I../asm/daemon -o lf_wallet_crypter fuzz_wallet_crypter.c $(CRYPTER_OBJS) $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) $(SAN_FLAGS) -I../asm/daemon -o lf_undo_v3 fuzz_undo_v3.c $(LDFLAGS_EXTRA)
+	clang $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) $(SAN_FLAGS) -I../asm/daemon -o lf_rpc_http fuzz_rpc_http.c ../asm/rpc_net.c ../asm/rpc_json.c ../asm/daemon/rpc_acl.c ../asm/daemon/subnet.c $(LDFLAGS_EXTRA)
+
+# OSS-Fuzz aligned target set (uses CC, EXTRA_CFLAGS, LIBFUZZER_FLAGS from oss-fuzz/build.sh)
+oss-fuzz: prep abi_poison.o
+	$(CC) $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) -o lf_tx_asm fuzz_tx_asm.c abi_poison.o $(TX_OBJS) $(LDFLAGS_EXTRA)
+	$(CC) $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) -o lf_script_asm fuzz_script_asm.c abi_poison.o $(INTERP_OBJS) $(LDFLAGS_EXTRA)
+	$(CC) $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) -o lf_cons_asm fuzz_cons_asm.c abi_poison.o $(CONS_OBJS) $(LDFLAGS_EXTRA)
+	$(CC) $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) -o lf_rpc_json fuzz_rpc_json.c ../asm/rpc_json.c $(LDFLAGS_EXTRA)
+	$(CC) $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) -I../asm/daemon -o lf_rpc_http fuzz_rpc_http.c ../asm/rpc_net.c ../asm/rpc_json.c ../asm/daemon/rpc_acl.c ../asm/daemon/subnet.c $(LDFLAGS_EXTRA)
+	$(CC) $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) -o lf_miniscript fuzz_miniscript.c ../asm/miniscript.c $(MINI_EXTRA) $(LDFLAGS_EXTRA)
+	$(CC) $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) -I../asm/daemon -o lf_psbt_descriptor fuzz_psbt_descriptor.c $(DESCR_SRCS) $(WALLET_OBJS) $(OBJ_DIR)/secp256k1_schnorr.o $(LDFLAGS_EXTRA)
+	$(CC) $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) -o lf_p2p_cmpct_asm fuzz_p2p_cmpct_asm.c abi_poison.o $(P2P_OBJS) $(LDFLAGS_EXTRA)
+	$(CC) $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) -o lf_wallet_coinsel fuzz_wallet_coinsel.c $(OBJ_DIR)/wallet_bnb.c $(OBJ_DIR)/wallet_coinsel.c $(LDFLAGS_EXTRA)
+	$(CC) $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) -I../asm/daemon -o lf_wallet_crypter fuzz_wallet_crypter.c $(CRYPTER_OBJS) $(LDFLAGS_EXTRA)
+	$(CC) $(NOPIE) $(BASE_CFLAGS) $(LIBFUZZER_FLAGS) -I../asm/daemon -o lf_undo_v3 fuzz_undo_v3.c $(LDFLAGS_EXTRA)
 
 libfuzzer-diff: prep abi_poison.o
 	clang++ $(NOPIE) -std=c++20 -O2 -g -fsanitize=fuzzer -I. -I$(CORE_SRC)/src -I$(CORE_BUILD)/src \
@@ -187,6 +231,15 @@ gauntlet: prep abi_poison.o libfuzzer libfuzzer-diff coverage-bins ctgrind_secp2
 ctgrind_secp256k1: prep ctgrind_secp256k1.c
 	$(CC) $(NOPIE) -O1 -g -Wall -Wextra -o $@ ctgrind_secp256k1.c $(SECP_OBJS) $(LDFLAGS_EXTRA)
 
+ctgrind_custody: prep ctgrind_custody.c
+	$(CC) $(NOPIE) -O1 -g -DBMC_CTGRIND -Wall -Wextra -I../asm -I../asm/daemon -o $@ ctgrind_custody.c \
+	  $(OBJ_DIR)/bip340_sign.c $(OBJ_DIR)/crypto_chacha20.c $(OBJ_DIR)/crypto_poly1305.c \
+	  $(OBJ_DIR)/chacha20_avx2.o $(ELL_SRCS) $(WALLET_OBJS) $(OBJ_DIR)/secp256k1_schnorr.o $(LDFLAGS_EXTRA)
+
+ctgrind: ctgrind_secp256k1 ctgrind_custody
+	valgrind --error-exitcode=42 --track-origins=yes ./ctgrind_secp256k1
+	valgrind --error-exitcode=42 --track-origins=yes ./ctgrind_custody
+
 # Source-based LLVM coverage binaries for C boundary targets (llvm-cov report/export)
 coverage-bins: prep
 	clang $(NOPIE) $(BASE_CFLAGS) -fprofile-instr-generate -fcoverage-mapping \
@@ -212,6 +265,9 @@ replay: all seeds
 	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./fuzz_miniscript corpus/miniscript
 	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./fuzz_wallet_addr corpus/wallet_addr
 	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./fuzz_rpc_json corpus/rpc_json
+	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./fuzz_wallet_crypter corpus/wallet_crypter
+	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./fuzz_undo_v3 corpus/undo_v3
+	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./fuzz_rpc_http corpus/rpc_http
 
 smoke: all seeds
 	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 ./fuzz_tx_asm --mutate=25000 --seed=0x20261127 corpus/tx
@@ -220,6 +276,9 @@ smoke: all seeds
 	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 ./fuzz_miniscript --mutate=15000 --seed=0x20261127 corpus/miniscript
 	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 ./fuzz_wallet_addr --mutate=15000 --seed=0x20261127 corpus/wallet_addr
 	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 ./fuzz_rpc_json --mutate=25000 --seed=0x20261127 corpus/rpc_json
+	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 ./fuzz_wallet_crypter --mutate=15000 --seed=0x20261127 corpus/wallet_crypter
+	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 ./fuzz_undo_v3 --mutate=25000 --seed=0x20261127 corpus/undo_v3
+	@ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 ./fuzz_rpc_http --mutate=25000 --seed=0x20261127 corpus/rpc_http
 
 clean:
-	rm -f $(TARGETS) fuzz_script_diff_inproc fuzz_main_standalone.o abi_poison.o lf_* cov_* *.profraw *.profdata
+	rm -f $(TARGETS) ctgrind_secp256k1 ctgrind_custody fuzz_script_diff_inproc fuzz_main_standalone.o abi_poison.o lf_* cov_* *.profraw *.profdata

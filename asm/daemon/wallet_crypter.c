@@ -544,6 +544,7 @@ static int wc_parse(const u8* blob, long len, wc_container_t* c){
  * Returns seed length, 0 = wrong passphrase or auth tag failure, -1 = malformed. */
 long wcrypt_open(const char* pass, long passlen, const u8* blob, long len,
                  u8* seed_out, long cap){
+    if (cap < 0 || (!seed_out && cap > 0)) return -1;
     int ver = wcrypt_format_version(blob, len);
     if (ver == 3){
         const u8* salt = blob + 8;
@@ -557,7 +558,9 @@ long wcrypt_open(const char* pass, long passlen, const u8* blob, long len,
         const u8* mkt = wmk + WC_MKLEN;
         const u8* seed_nonce = mkt + WC_TAG2;
         u32 sl = 0; memcpy(&sl, seed_nonce + WC_NONCE2, 4);
-        if ((long)sl + WC3_MIN_LEN != len || (long)sl > cap) return -1;
+        if (len < WC3_MIN_LEN || (unsigned long long)sl != (unsigned long long)(len - WC3_MIN_LEN) ||
+            (unsigned long long)sl > (unsigned long long)cap)
+            return -1;
         const u8* sct = seed_nonce + WC_NONCE2 + 4;
         const u8* stg = sct + sl;
 
@@ -589,7 +592,9 @@ long wcrypt_open(const char* pass, long passlen, const u8* blob, long len,
         const u8* mkt = wmk + WC_MKLEN;
         const u8* seed_nonce = mkt + WC_TAG2;
         u32 sl = 0; memcpy(&sl, seed_nonce + WC_NONCE2, 4);
-        if ((long)sl + WC2_MIN_LEN != len || (long)sl > cap) return -1;
+        if (len < WC2_MIN_LEN || (unsigned long long)sl != (unsigned long long)(len - WC2_MIN_LEN) ||
+            (unsigned long long)sl > (unsigned long long)cap)
+            return -1;
         const u8* sct = seed_nonce + WC_NONCE2 + 4;
         const u8* stg = sct + sl;
 

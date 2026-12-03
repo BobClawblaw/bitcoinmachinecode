@@ -114,6 +114,41 @@ cfg mut-punchBeforeIdx MUT='"punchBeforeIdx"'
 cfg mut-noRunFsync     MUT='"noRunFsync"'
 for m in noWalFsync noUndoSync noDirSync truncBeforeDir punchBeforeIdx noRunFsync; do tlc mut-$m VIOLATED; done
 
+# ---- 5b. v0.8.0 Reorg + ENOSPC + CRC3/CRC4/UNDO_TAG_V3 bit-rot model ----
+tlc_reorg(){
+    local name=$1 expect=$2 want=$3 enospc=$4 rot=$5 crc=$6 fc=$7
+    [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]] && return
+    waitmem
+    local s=$(date +%s) log="$SCRATCH/$name.log"
+    cat > "$SCRATCH/$name.cfg" << EOF
+CONSTANTS
+  MaxHeight = 2
+  AllowEnospc = $enospc
+  AllowBitRot = $rot
+  CheckCRC = $crc
+  FailClosedEnospc = $fc
+SPECIFICATION Spec
+INVARIANTS UtxoConsistent NoSilentCorruption UndoMatchesHeight
+CHECK_DEADLOCK FALSE
+EOF
+    ( cd "$here/tla" && $LIM timeout 600 "$FORMAL_TOOLS/jre/bin/java" -Xmx4g -XX:+UseParallelGC \
+        -cp "$FORMAL_TOOLS/tla2tools.jar" tlc2.TLC -workers 4 -metadir "$SCRATCH/meta-$name" \
+        -config "$SCRATCH/$name.cfg" StorageReorgEnospc.tla ) > "$log" 2>&1
+    local got=OTHER inv=$(grep -oE 'Invariant [A-Za-z]+ is violated' "$log" | awk '{print $2}')
+    if [ -n "$inv" ]; then got=VIOLATED
+    elif grep -q 'No error has been found' "$log"; then got=PASS; fi
+    local st=$(grep -oE '[0-9,]+ distinct states found' "$log" | tail -1 | cut -d' ' -f1)
+    local ok=1
+    [ "$got" = "$expect" ] || ok=0
+    [ -n "$want" ] && [ "$inv" != "$want" ] && ok=0
+    printf '%-34s expect %-8s got %-8s %-16s %10s states %5ss %s\n' "$name" "$expect" "$got" "${inv:-}" "${st:-?}" $(( $(date +%s) - s )) \
+        "$([ $ok = 1 ] && echo ok || echo MISMATCH)"
+    [ $ok = 1 ] || fail=1
+}
+tlc_reorg reorg-enospc-fixed PASS     ""                 TRUE  TRUE  TRUE  TRUE
+tlc_reorg reorg-mut-nocrc    VIOLATED NoSilentCorruption TRUE  TRUE  FALSE TRUE
+tlc_reorg reorg-mut-enospc   VIOLATED UndoMatchesHeight  TRUE  FALSE TRUE  FALSE
+
 # ---- 6. crash injection on the real code ----
 EXPECT=${STORAGE_EXPECT:-fixed}
 crash_found(){

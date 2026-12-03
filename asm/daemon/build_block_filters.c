@@ -35,7 +35,7 @@
 
 typedef unsigned char u8;
 typedef unsigned int u32;
-typedef unsigned long u64;   /* matches txi_format.h uint64_t on x86-64 -- incident #49: no same-width type schisms */
+typedef uint64_t u64;        /* matches txi_format.h uint64_t across Linux/macOS/Windows */
 
 #include "../block_filter.h"
 #include "txi_format.h"

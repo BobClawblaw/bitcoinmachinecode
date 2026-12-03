@@ -466,7 +466,8 @@ bip39_parse:
     cmp  r13, 24
     jae  .invalid
     mov  rcx, r13
-    mov  [m39_idx + rcx*4], eax
+    lea  rdx, [rel m39_idx]
+    mov  [rdx + rcx*4], eax
     inc  r13
     mov  r15, r14
     jmp  .tokloop
@@ -508,7 +509,8 @@ bip39_parse:
 .wbin:
     cmp  r12, r13
     jae  .wbin_done
-    mov  eax, [m39_idx + r12*4]
+    lea  rax, [rel m39_idx]
+    mov  eax, [rax + r12*4]
     mov  rbx, rax                   ; index (survives set_bit calls)
     mov  rax, r12
     imul rax, 11
@@ -573,7 +575,8 @@ bip39_parse:
 .bybit_done:
     mov  eax, ebx
     mov  rcx, r12
-    mov  [m39_salt + rcx], al       ; entropy byte (scratch)
+    lea  rdx, [rel m39_salt]
+    mov  [rdx + rcx], al       ; entropy byte (scratch)
     inc  r12
     jmp  .entb
 .entb_done:
@@ -887,10 +890,10 @@ bip39_mnemonic_to_seed:
     inc  r14
     jmp  .fm
 .fm_done:
-    mov  byte [m39_msg+rbx+0], 0
-    mov  byte [m39_msg+rbx+1], 0
-    mov  byte [m39_msg+rbx+2], 0
-    mov  byte [m39_msg+rbx+3], 1
+    mov  byte [rsi+rbx+0], 0
+    mov  byte [rsi+rbx+1], 0
+    mov  byte [rsi+rbx+2], 0
+    mov  byte [rsi+rbx+3], 1
     ; first message length = saltlen + 4
     lea  rax, [rbx+4]
     mov  [rbp-0x38], rax             ; msg1_len

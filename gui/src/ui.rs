@@ -1,12 +1,18 @@
 //! Native `egui` desktop UI for Bitcoin Machine Code (`bmc-gui`).
 
 use crate::qr::paint_qr;
-use crate::rpc::{btc_to_sats, build_bip21_uri, format_btc, format_sats, Chain, RpcConfig};
-use crate::state::{NodeSnapshot, RpcBridge, WalletSnapshot, WorkerCmd, WorkerEvent};
+use crate::rpc::{
+    build_bip21_uri, chunk_address, decode_psbt_file_bytes, encode_psbt_file_bytes, format_sats,
+    format_sats_as_btc, format_signed_sats_as_btc, is_loopback_host, parse_btc_to_sats,
+    validate_address_for_chain, zeroize_string, Chain, RpcConfig,
+};
+use crate::state::{
+    BumpFeePreview, HotSendPreview, NodeSnapshot, RpcBridge, WalletSnapshot, WorkerCmd, WorkerEvent,
+};
 use eframe::egui::{self, Color32, RichText, Rounding, Stroke, Vec2};
 use std::collections::HashSet;
 use std::fs;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BTC_ORANGE: Color32 = Color32::from_rgb(242, 146, 32);
 const GREEN: Color32 = Color32::from_rgb(74, 194, 107);
@@ -157,11 +163,14 @@ pub struct BmcApp {
     send_amount_btc: String,
     send_comment: String,
     send_fee_sat_vb: f64,
+    fee_initialized_from_node: bool,
     send_psbt_version: i64,
     send_coin_control: bool,
     selected_utxos: HashSet<(String, u32)>,
     send_addr_check: Option<(String, bool, String)>,
-    confirm_hot_send: bool,
+    hot_send_preview: Option<HotSendPreview>,
+    confirm_psbt_broadcast: bool,
+    pending_bump_fee: Option<BumpFeePreview>,
 
     // Hardware & PSBT workbench
     psbt_text: String,
@@ -172,19 +181,31 @@ pub struct BmcApp {
     psbt_decoded_summary: String,
     psbt_decoded_json: String,
     psbt_show_qr: bool,
+    hwi_scanned_once: bool,
     last_broadcast_txid: Option<String>,
 
     // Wallets & Security tab
     new_wallet_name: String,
     new_wallet_watchonly: bool,
+    hot_wallet_ack: bool,
     import_desc_text: String,
     import_range: i64,
     rescan_start_height: String,
     rescan_in_progress: Option<i64>,
     last_rescan_status: Option<(bool, String)>,
     passphrase_input: String,
+    passphrase_confirm: String,
     unlock_timeout_secs: i64,
     backup_path: String,
+    restore_wallet_name: String,
+    restore_backup_path: String,
+}
+
+impl Drop for BmcApp {
+    fn drop(&mut self) {
+        zeroize_string(&mut self.passphrase_input);
+        zeroize_string(&mut self.passphrase_confirm);
+    }
 }
 
 impl BmcApp {
@@ -196,7 +217,7 @@ impl BmcApp {
                 ctx.request_repaint();
             }),
         );
-        let _ = bridge.tx.send(WorkerCmd::RefreshAll);
+        bridge.send(WorkerCmd::RefreshAll);
 
         let port_text = cfg.port.to_string();
         Self {
@@ -219,11 +240,14 @@ impl BmcApp {
             send_amount_btc: String::new(),
             send_comment: String::new(),
             send_fee_sat_vb: 5.0,
+            fee_initialized_from_node: false,
             send_psbt_version: 0,
             send_coin_control: false,
             selected_utxos: HashSet::new(),
             send_addr_check: None,
-            confirm_hot_send: false,
+            hot_send_preview: None,
+            confirm_psbt_broadcast: false,
+            pending_bump_fee: None,
             psbt_text: String::new(),
             psbt_combine_input: String::new(),
             psbt_file_path: "unsigned.psbt".to_string(),
@@ -232,17 +256,22 @@ impl BmcApp {
             psbt_decoded_summary: String::new(),
             psbt_decoded_json: String::new(),
             psbt_show_qr: false,
+            hwi_scanned_once: false,
             last_broadcast_txid: None,
             new_wallet_name: "cold_vault".to_string(),
             new_wallet_watchonly: true,
+            hot_wallet_ack: false,
             import_desc_text: String::new(),
             import_range: 1000,
             rescan_start_height: "0".to_string(),
             rescan_in_progress: None,
             last_rescan_status: None,
             passphrase_input: String::new(),
+            passphrase_confirm: String::new(),
             unlock_timeout_secs: 300,
             backup_path: "bmcwallet.backup".to_string(),
+            restore_wallet_name: "restored_wallet".to_string(),
+            restore_backup_path: "bmcwallet.backup".to_string(),
         }
     }
 
@@ -254,9 +283,10 @@ impl BmcApp {
         while let Ok(ev) = self.bridge.rx.try_recv() {
             match ev {
                 WorkerEvent::Snapshot(ns, ws) => {
-                    if self.send_fee_sat_vb <= 5.0 {
+                    if !self.fee_initialized_from_node {
                         if let Some(f) = ns.fee_normal_sat_vb {
                             self.send_fee_sat_vb = f.round().max(1.0);
+                            self.fee_initialized_from_node = true;
                         }
                     }
                     self.node = ns;
@@ -299,7 +329,7 @@ impl BmcApp {
                 },
                 WorkerEvent::PsbtCreated {
                     psbt,
-                    fee_btc,
+                    fee_sats,
                     changepos,
                 } => {
                     self.psbt_text = psbt.clone();
@@ -309,11 +339,15 @@ impl BmcApp {
                     self.set_toast(
                         true,
                         format!(
-                            "Unsigned PSBT created (fee: {:.8} BTC, changepos: {}) — ready for hardware or air-gapped signing",
-                            fee_btc, changepos
+                            "Unsigned PSBT created (fee: {}, changepos: {}) - ready for hardware or air-gapped signing",
+                            format_sats(fee_sats as i64),
+                            changepos
                         ),
                     );
-                    let _ = self.bridge.tx.send(WorkerCmd::DecodeAndAnalyzePsbt { psbt });
+                    self.bridge.send(WorkerCmd::DecodeAndAnalyzePsbt { psbt });
+                }
+                WorkerEvent::HotSendPrepared(preview) => {
+                    self.hot_send_preview = Some(preview);
                 }
                 WorkerEvent::PsbtProcessed {
                     psbt,
@@ -327,7 +361,7 @@ impl BmcApp {
                         self.psbt_final_hex = h;
                     }
                     self.set_toast(true, note);
-                    let _ = self.bridge.tx.send(WorkerCmd::DecodeAndAnalyzePsbt { psbt });
+                    self.bridge.send(WorkerCmd::DecodeAndAnalyzePsbt { psbt });
                 }
                 WorkerEvent::PsbtDecoded { summary, raw_json } => {
                     self.psbt_decoded_summary = summary;
@@ -435,15 +469,30 @@ impl BmcApp {
 
                     if self.wallet.loaded {
                         let posture = if self.wallet.watch_only {
-                            format!("WATCH-ONLY · {}", self.wallet.name)
+                            format!("WATCH-ONLY - {}", self.wallet.name)
                         } else {
-                            format!("HOT WALLET · {}", self.wallet.name)
+                            format!("HOT WALLET - {}", self.wallet.name)
                         };
                         badge(
                             ui,
                             &posture,
                             if self.wallet.watch_only { GREEN } else { AMBER },
                         );
+                        if self.wallet.encrypted && !self.wallet.watch_only {
+                            let now_s = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map(|d| d.as_secs() as i64)
+                                .unwrap_or(0);
+                            if self.wallet.unlocked_until > now_s {
+                                let rem = self.wallet.unlocked_until - now_s;
+                                badge(ui, &format!("UNLOCKED ({}s)", rem), AMBER);
+                                if ui.small_button("Lock").clicked() {
+                                    self.bridge.send(WorkerCmd::LockWallet);
+                                }
+                            } else {
+                                badge(ui, "LOCKED", GREEN);
+                            }
+                        }
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -454,7 +503,7 @@ impl BmcApp {
                             self.dark_mode = !self.dark_mode;
                         }
                         if ui.button("Refresh").clicked() {
-                            let _ = self.bridge.tx.send(WorkerCmd::RefreshAll);
+                            self.bridge.send(WorkerCmd::RefreshAll);
                             self.last_poll = Instant::now();
                         }
                     });
@@ -592,31 +641,31 @@ impl BmcApp {
                 "No wallet scan has completed yet for this wallet. Run a rescan so bmc can track your UTXOs (after the first scan, new blocks and reorgs track automatically).",
             );
             if ui.button("Run rescanblockchain(0) Now").clicked() {
-                let _ = self.bridge.tx.send(WorkerCmd::RescanBlockchain { start_height: 0 });
+                self.bridge.send(WorkerCmd::RescanBlockchain { start_height: 0 });
                 self.set_toast(true, "Started blockchain rescan...");
             }
         }
 
-        // Balance cards
+        // Balance cards (exact integer satoshis)
         ui.columns(3, |cols| {
             metric_card(
                 &mut cols[0],
                 "CONFIRMED BALANCE",
-                &format_btc(self.wallet.trusted_btc),
-                &format_sats(btc_to_sats(self.wallet.trusted_btc)),
+                &format_sats_as_btc(self.wallet.trusted_sats),
+                &format_sats(self.wallet.trusted_sats),
                 GREEN,
             );
             metric_card(
                 &mut cols[1],
                 "UNCONFIRMED (MEMPOOL)",
-                &format_btc(self.wallet.pending_btc),
-                &format_sats(btc_to_sats(self.wallet.pending_btc)),
+                &format_sats_as_btc(self.wallet.pending_sats),
+                &format_sats(self.wallet.pending_sats),
                 BLUE,
             );
             metric_card(
                 &mut cols[2],
                 "IMMATURE COINBASE",
-                &format_btc(self.wallet.immature_btc),
+                &format_sats_as_btc(self.wallet.immature_sats),
                 &format!("{} UTXO(s)", self.wallet.utxos.len()),
                 AMBER,
             );
@@ -669,7 +718,7 @@ impl BmcApp {
                     egui::ProgressBar::new(frac)
                         .fill(bar_fill)
                         .text(format!(
-                            "{:.2}% — Block {} / {} {}",
+                            "{:.2}% - Block {} / {} {}",
                             frac * 100.0,
                             self.node.blocks,
                             self.node.headers,
@@ -755,9 +804,9 @@ impl BmcApp {
                         ui.strong("TXID");
                         ui.end_row();
                         for tx in self.wallet.txs.iter().take(8) {
-                            let col = if tx.amount_btc >= 0.0 { GREEN } else { BTC_ORANGE };
+                            let col = if tx.amount_sats >= 0 { GREEN } else { BTC_ORANGE };
                             ui.colored_label(col, &tx.category);
-                            ui.monospace(format!("{:+.8} BTC", tx.amount_btc));
+                            ui.monospace(format_signed_sats_as_btc(tx.amount_sats));
                             ui.monospace(tx.confirmations.to_string());
                             ui.monospace(short_str(&tx.address, 22));
                             ui.monospace(short_str(&tx.txid, 18));
@@ -770,7 +819,7 @@ impl BmcApp {
 
     fn render_receive(&mut self, ui: &mut egui::Ui) {
         ui.heading("Receive Bitcoin (Standard BIP44/49/84/86)");
-        ui.weak("Each click derives a fresh unused address index (persisted in wallet.idx — never reuses index 0).");
+        ui.weak("Each click derives a fresh unused address index (persisted in wallet.idx - never reuses index 0).");
         ui.add_space(10.0);
 
         ui.columns(2, |cols| {
@@ -799,7 +848,7 @@ impl BmcApp {
 
                 ui.horizontal(|ui| {
                     if primary_btn(ui, "Generate Fresh Address").clicked() {
-                        let _ = self.bridge.tx.send(WorkerCmd::GenerateAddress {
+                        self.bridge.send(WorkerCmd::GenerateAddress {
                             label: self.recv_label.clone(),
                             addr_type: if self.wallet.watch_only {
                                 String::new()
@@ -824,7 +873,7 @@ impl BmcApp {
                     );
                     ui.add_space(6.0);
                     if ui.button("Verify on Hardware Wallet Screen (walletdisplayaddress)").clicked() {
-                        let _ = self.bridge.tx.send(WorkerCmd::VerifyAddressOnDevice {
+                        self.bridge.send(WorkerCmd::VerifyAddressOnDevice {
                             address: self.recv_address.clone(),
                         });
                     }
@@ -877,6 +926,12 @@ impl BmcApp {
         ui.heading("Send Bitcoin & Coin Control");
         ui.add_space(6.0);
 
+        let active_chain = Chain::from_chain_name(if self.node.chain.is_empty() {
+            self.cfg.chain.as_str()
+        } else {
+            &self.node.chain
+        });
+
         card(ui, "Transaction Details", |ui| {
             ui.horizontal(|ui| {
                 ui.label("Recipient Address:");
@@ -888,18 +943,29 @@ impl BmcApp {
                 if (resp.lost_focus() || ui.button("Validate").clicked())
                     && !self.send_recipient.trim().is_empty()
                 {
-                    let _ = self.bridge.tx.send(WorkerCmd::ValidateAddress {
+                    self.bridge.send(WorkerCmd::ValidateAddress {
                         address: self.send_recipient.trim().to_string(),
                     });
                 }
             });
-            if let Some((addr, valid, detail)) = &self.send_addr_check {
-                if addr == self.send_recipient.trim() {
-                    ui.colored_label(if *valid { GREEN } else { RED }, detail);
+            let recip_trimmed = self.send_recipient.trim();
+            let local_addr_res = if recip_trimmed.is_empty() {
+                Err("Enter a recipient address".to_string())
+            } else {
+                validate_address_for_chain(recip_trimmed, &active_chain)
+            };
+            if !recip_trimmed.is_empty() {
+                if let Err(err) = &local_addr_res {
+                    ui.colored_label(RED, err);
+                } else if let Some((addr, valid, detail)) = &self.send_addr_check {
+                    if addr == recip_trimmed {
+                        ui.colored_label(if *valid { GREEN } else { RED }, detail);
+                    }
                 }
             }
 
             ui.add_space(6.0);
+            let parsed_sats = parse_btc_to_sats(&self.send_amount_btc);
             ui.horizontal(|ui| {
                 ui.label("Amount (BTC):     ");
                 ui.add(
@@ -907,10 +973,17 @@ impl BmcApp {
                         .font(egui::TextStyle::Monospace)
                         .desired_width(180.0),
                 );
-                if let Ok(v) = self.send_amount_btc.trim().parse::<f64>() {
-                    if v > 0.0 {
-                        ui.weak(format!("= {}", format_sats(btc_to_sats(v))));
+                match &parsed_sats {
+                    Ok(sats) if *sats > 0 => {
+                        ui.weak(format!("= {}", format_sats(*sats as i64)));
+                        if *sats < 546 {
+                            ui.colored_label(AMBER, "(below dust threshold: 546 sats)");
+                        }
                     }
+                    Err(e) if !self.send_amount_btc.trim().is_empty() => {
+                        ui.colored_label(RED, e);
+                    }
+                    _ => {}
                 }
             });
 
@@ -926,23 +999,26 @@ impl BmcApp {
                 if let Some(f) = self.node.fee_fast_sat_vb {
                     if ui.small_button(format!("Fast ({:.0})", f)).clicked() {
                         self.send_fee_sat_vb = f.max(1.0);
+                        self.fee_initialized_from_node = true;
                     }
                 }
                 if let Some(f) = self.node.fee_normal_sat_vb {
                     if ui.small_button(format!("Normal ({:.0})", f)).clicked() {
                         self.send_fee_sat_vb = f.max(1.0);
+                        self.fee_initialized_from_node = true;
                     }
                 }
                 if let Some(f) = self.node.fee_econ_sat_vb {
                     if ui.small_button(format!("Econ ({:.0})", f)).clicked() {
                         self.send_fee_sat_vb = f.max(1.0);
+                        self.fee_initialized_from_node = true;
                     }
                 }
             });
 
             ui.horizontal(|ui| {
                 ui.label("PSBT Version:");
-                ui.radio_value(&mut self.send_psbt_version, 0, "v0 (BIP174 — max hardware compat)");
+                ui.radio_value(&mut self.send_psbt_version, 0, "v0 (BIP174 - max hardware compat)");
                 ui.radio_value(&mut self.send_psbt_version, 2, "v2 (BIP370)");
             });
 
@@ -951,7 +1027,7 @@ impl BmcApp {
 
             if self.send_coin_control {
                 ui.add_space(4.0);
-                let mut selected_sum = 0.0;
+                let mut selected_sum_sats: u64 = 0;
                 egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
                     for u in &self.wallet.utxos {
                         let key = (u.txid.clone(), u.vout);
@@ -967,9 +1043,9 @@ impl BmcApp {
                                 }
                             });
                             if checked {
-                                selected_sum += u.amount_btc;
+                                selected_sum_sats = selected_sum_sats.saturating_add(u.amount_sats);
                             }
-                            ui.monospace(format!("{:.8} BTC", u.amount_btc));
+                            ui.monospace(format_sats_as_btc(u.amount_sats as i64));
                             ui.monospace(format!("{}:{}", short_str(&u.txid, 14), u.vout));
                             ui.weak(format!("{} confs", u.confirmations));
                             if u.locked {
@@ -979,75 +1055,129 @@ impl BmcApp {
                     }
                 });
                 ui.monospace(format!(
-                    "Selected: {} input(s) totaling {:.8} BTC",
+                    "Selected: {} input(s) totaling {} ({})",
                     self.selected_utxos.len(),
-                    selected_sum
+                    format_sats_as_btc(selected_sum_sats as i64),
+                    format_sats(selected_sum_sats as i64)
                 ));
             }
 
+            let rpc_addr_rejected = matches!(
+                &self.send_addr_check,
+                Some((addr, false, _)) if addr == recip_trimmed
+            );
+            let can_submit = self.node.connected
+                && !self.node.chain_mismatch
+                && self.wallet.loaded
+                && local_addr_res.is_ok()
+                && !rpc_addr_rejected
+                && matches!(parsed_sats, Ok(s) if s > 0);
+
             ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if primary_btn(ui, "Build Unsigned PSBT (Hardware / Air-Gapped)").clicked() {
-                    match self.send_amount_btc.trim().parse::<f64>() {
-                        Ok(amt) if amt > 0.0 && !self.send_recipient.trim().is_empty() => {
+            ui.add_enabled_ui(can_submit, |ui| {
+                ui.horizontal(|ui| {
+                    if primary_btn(ui, "Build Unsigned PSBT (Hardware / Air-Gapped)").clicked() {
+                        if let Ok(sats) = parsed_sats {
                             let inputs = if self.send_coin_control {
                                 self.selected_utxos.iter().cloned().collect()
                             } else {
                                 Vec::new()
                             };
-                            let _ = self.bridge.tx.send(WorkerCmd::CreateFundedPsbt {
+                            self.bridge.send(WorkerCmd::CreateFundedPsbt {
                                 recipient: self.send_recipient.trim().to_string(),
-                                amount_btc: amt,
+                                amount_sats: sats,
                                 fee_rate_sat_vb: self.send_fee_sat_vb,
                                 selected_inputs: inputs,
                                 psbt_version: self.send_psbt_version,
                             });
                         }
-                        _ => self.set_toast(false, "Enter a valid recipient address and positive BTC amount"),
                     }
-                }
 
-                if !self.wallet.watch_only {
-                    if ui.button("Direct Hot-Wallet Send...").clicked() {
-                        if self.send_amount_btc.trim().parse::<f64>().unwrap_or(0.0) > 0.0
-                            && !self.send_recipient.trim().is_empty()
-                        {
-                            self.confirm_hot_send = true;
-                        } else {
-                            self.set_toast(false, "Enter a valid recipient address and positive BTC amount");
+                    if !self.wallet.watch_only {
+                        if ui.button("Review & Send (Hot Wallet)...").clicked() {
+                            if let Ok(sats) = parsed_sats {
+                                let inputs = if self.send_coin_control {
+                                    self.selected_utxos.iter().cloned().collect()
+                                } else {
+                                    Vec::new()
+                                };
+                                self.bridge.send(WorkerCmd::PrepareHotSend {
+                                    recipient: self.send_recipient.trim().to_string(),
+                                    amount_sats: sats,
+                                    fee_rate_sat_vb: self.send_fee_sat_vb,
+                                    selected_inputs: inputs,
+                                });
+                            }
                         }
                     }
-                }
+                });
             });
         });
 
-        if self.confirm_hot_send {
-            egui::Window::new("Confirm Direct Hot-Wallet Broadcast")
+        if let Some(preview) = self.hot_send_preview.clone() {
+            egui::Window::new("Confirm Hot-Wallet Transaction Broadcast")
                 .collapsible(false)
                 .resizable(false)
                 .show(ui.ctx(), |ui| {
                     ui.colored_label(
                         AMBER,
-                        "Double-check every character before signing & broadcasting!",
+                        "Verify every character of the recipient, exact fee, and change output before signing!",
                     );
                     ui.add_space(6.0);
-                    ui.monospace(format!("To:     {}", self.send_recipient.trim()));
-                    ui.monospace(format!("Amount: {} BTC", self.send_amount_btc.trim()));
-                    ui.monospace(format!("Chain:  {}", self.node.chain));
+                    ui.monospace(format!("Network:   {}", preview.chain));
+                    ui.monospace(format!("Recipient: {}", chunk_address(&preview.recipient)));
+                    ui.monospace(format!(
+                        "Amount:    {} ({})",
+                        format_sats_as_btc(preview.amount_sats as i64),
+                        format_sats(preview.amount_sats as i64)
+                    ));
+                    let fee_pct = if preview.amount_sats > 0 {
+                        (preview.fee_sats as f64 / preview.amount_sats as f64) * 100.0
+                    } else {
+                        0.0
+                    };
+                    ui.monospace(format!(
+                        "Fee:       {} ({:.1} sat/vB, {:.2}% of send)",
+                        format_sats(preview.fee_sats as i64),
+                        preview.fee_rate_sat_vb,
+                        fee_pct
+                    ));
+                    ui.monospace(format!(
+                        "Inputs:    {} | Outputs: {}{}",
+                        preview.input_count,
+                        preview.output_count,
+                        preview
+                            .estimated_vsize
+                            .map(|v| format!(" | Est. {} vB", v))
+                            .unwrap_or_default()
+                    ));
+                    if let Some(ch_sats) = preview.change_sats {
+                        ui.monospace(format!(
+                            "Change:    {} -> {}",
+                            format_sats_as_btc(ch_sats as i64),
+                            preview
+                                .change_address
+                                .as_deref()
+                                .map(chunk_address)
+                                .unwrap_or_else(|| "<wallet change>".to_string())
+                        ));
+                    } else {
+                        ui.monospace("Change:    none (exact spend)");
+                    }
+                    for w in &preview.warnings {
+                        ui.add_space(4.0);
+                        ui.colored_label(RED, format!("WARNING: {}", w));
+                    }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        if primary_btn(ui, "Confirm & Broadcast").clicked() {
-                            if let Ok(amt) = self.send_amount_btc.trim().parse::<f64>() {
-                                let _ = self.bridge.tx.send(WorkerCmd::HotSend {
-                                    recipient: self.send_recipient.trim().to_string(),
-                                    amount_btc: amt,
-                                    comment: self.send_comment.clone(),
-                                });
-                            }
-                            self.confirm_hot_send = false;
+                        if primary_btn(ui, "Confirm, Sign & Broadcast").clicked() {
+                            self.bridge.send(WorkerCmd::ExecuteHotSend {
+                                psbt: preview.psbt.clone(),
+                            });
+                            self.hot_send_preview = None;
                         }
                         if ui.button("Cancel").clicked() {
-                            self.confirm_hot_send = false;
+                            self.hot_send_preview = None;
                         }
                     });
                 });
@@ -1055,6 +1185,11 @@ impl BmcApp {
     }
 
     fn render_psbt(&mut self, ui: &mut egui::Ui) {
+        if !self.hwi_scanned_once && self.node.connected && !self.node.chain_mismatch {
+            self.hwi_scanned_once = true;
+            self.bridge.send(WorkerCmd::EnumerateSigners);
+        }
+
         ui.heading("Hardware Signer (HWI) & PSBT Workbench");
         ui.weak("Create, update, inspect, hardware-sign (via -signer=hwi), combine, finalize, dry-run, and broadcast PSBTs.");
         ui.add_space(8.0);
@@ -1063,7 +1198,7 @@ impl BmcApp {
         card(ui, "Connected Hardware Signers (HWI)", |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Scan USB Hardware Signers").clicked() {
-                    let _ = self.bridge.tx.send(WorkerCmd::EnumerateSigners);
+                    self.bridge.send(WorkerCmd::EnumerateSigners);
                 }
                 if self.wallet.signers.is_empty() {
                     ui.weak(
@@ -1082,41 +1217,50 @@ impl BmcApp {
 
         ui.add_space(8.0);
 
-        card(ui, "PSBT Base64 Payload", |ui| {
+        card(ui, "PSBT Payload (Binary BIP174 File & Base64)", |ui| {
             ui.add(
                 egui::TextEdit::multiline(&mut self.psbt_text)
                     .font(egui::TextStyle::Monospace)
                     .desired_rows(4)
                     .desired_width(f32::INFINITY)
-                    .hint_text("Paste a base64 PSBT here, load a .psbt file, or build one in the Send tab..."),
+                    .hint_text("Paste a base64 PSBT here, load a binary/base64 .psbt file, or build one in the Send tab..."),
             );
             ui.add_space(6.0);
 
-            // File save / load row
+            // File save / load row (standard binary BIP174 .psbt on save; auto-detect binary or base64 on load)
             ui.horizontal(|ui| {
                 ui.label("PSBT File:");
                 ui.text_edit_singleline(&mut self.psbt_file_path);
-                if ui.button("Save .psbt").clicked() {
-                    match fs::write(&self.psbt_file_path, self.psbt_text.trim()) {
-                        Ok(_) => self.set_toast(true, format!("Saved PSBT to {}", self.psbt_file_path)),
-                        Err(e) => self.set_toast(false, format!("Save failed: {}", e)),
+                if ui.button("Save .psbt (Binary BIP174)").clicked() {
+                    match encode_psbt_file_bytes(&self.psbt_text) {
+                        Ok(raw) => match fs::write(&self.psbt_file_path, raw) {
+                            Ok(_) => self.set_toast(
+                                true,
+                                format!("Saved binary BIP174 PSBT to {}", self.psbt_file_path),
+                            ),
+                            Err(e) => self.set_toast(false, format!("Save failed: {}", e)),
+                        },
+                        Err(e) => self.set_toast(false, e),
                     }
                 }
                 if ui.button("Load .psbt").clicked() {
-                    match fs::read_to_string(&self.psbt_file_path) {
-                        Ok(txt) => {
-                            self.psbt_text = txt.trim().to_string();
-                            let _ = self.bridge.tx.send(WorkerCmd::DecodeAndAnalyzePsbt {
-                                psbt: self.psbt_text.clone(),
-                            });
-                            self.set_toast(true, format!("Loaded PSBT from {}", self.psbt_file_path));
-                        }
+                    match fs::read(&self.psbt_file_path) {
+                        Ok(bytes) => match decode_psbt_file_bytes(&bytes) {
+                            Ok(b64) => {
+                                self.psbt_text = b64;
+                                self.bridge.send(WorkerCmd::DecodeAndAnalyzePsbt {
+                                    psbt: self.psbt_text.clone(),
+                                });
+                                self.set_toast(true, format!("Loaded PSBT from {}", self.psbt_file_path));
+                            }
+                            Err(e) => self.set_toast(false, format!("Invalid PSBT file: {}", e)),
+                        },
                         Err(e) => self.set_toast(false, format!("Load failed: {}", e)),
                     }
                 }
-                if ui.button("Copy PSBT").clicked() {
+                if ui.button("Copy Base64").clicked() {
                     ui.ctx().copy_text(self.psbt_text.clone());
-                    self.set_toast(true, "PSBT copied to clipboard");
+                    self.set_toast(true, "PSBT base64 copied to clipboard");
                 }
                 ui.checkbox(&mut self.psbt_show_qr, "Show QR");
             });
@@ -1124,13 +1268,13 @@ impl BmcApp {
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 let psbt = self.psbt_text.trim().to_string();
-                let has_psbt = !psbt.is_empty();
+                let has_psbt = !psbt.is_empty() && !self.node.chain_mismatch;
                 ui.add_enabled_ui(has_psbt, |ui| {
                     if ui.button("1. Inspect (Decode + Analyze)").clicked() {
-                        let _ = self.bridge.tx.send(WorkerCmd::DecodeAndAnalyzePsbt { psbt: psbt.clone() });
+                        self.bridge.send(WorkerCmd::DecodeAndAnalyzePsbt { psbt: psbt.clone() });
                     }
                     if ui.button("2. Update Metadata (Air-Gap Export)").clicked() {
-                        let _ = self.bridge.tx.send(WorkerCmd::ProcessPsbt {
+                        self.bridge.send(WorkerCmd::ProcessPsbt {
                             psbt: psbt.clone(),
                             sign: false,
                             finalize: false,
@@ -1146,14 +1290,14 @@ impl BmcApp {
                     )
                     .clicked()
                     {
-                        let _ = self.bridge.tx.send(WorkerCmd::ProcessPsbt {
+                        self.bridge.send(WorkerCmd::ProcessPsbt {
                             psbt: psbt.clone(),
                             sign: true,
                             finalize: true,
                         });
                     }
                     if ui.button("4. Finalize PSBT").clicked() {
-                        let _ = self.bridge.tx.send(WorkerCmd::FinalizePsbt { psbt: psbt.clone() });
+                        self.bridge.send(WorkerCmd::FinalizePsbt { psbt: psbt.clone() });
                     }
                 });
             });
@@ -1163,7 +1307,7 @@ impl BmcApp {
                 if let Err(e) = paint_qr(ui, self.psbt_text.trim(), 240.0) {
                     ui.colored_label(
                         AMBER,
-                        format!("PSBT exceeds single static QR capacity ({}) — use Save .psbt for SD-card air-gap transfer.", e),
+                        format!("PSBT exceeds single static QR capacity ({}) - use Save .psbt for SD-card air-gap transfer.", e),
                     );
                 }
             }
@@ -1192,7 +1336,7 @@ impl BmcApp {
                     && !self.psbt_text.trim().is_empty()
                     && !self.psbt_combine_input.trim().is_empty()
                 {
-                    let _ = self.bridge.tx.send(WorkerCmd::CombinePsbts {
+                    self.bridge.send(WorkerCmd::CombinePsbts {
                         psbts: vec![
                             self.psbt_text.trim().to_string(),
                             self.psbt_combine_input.trim().to_string(),
@@ -1212,19 +1356,49 @@ impl BmcApp {
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Dry-Run (testmempoolaccept)").clicked() {
-                        let _ = self.bridge.tx.send(WorkerCmd::TestMempoolAccept {
-                            raw_hex: self.psbt_final_hex.trim().to_string(),
-                        });
-                    }
-                    if primary_btn(ui, "Broadcast to Bitcoin Network").clicked() {
-                        let _ = self.bridge.tx.send(WorkerCmd::BroadcastRawTx {
-                            raw_hex: self.psbt_final_hex.trim().to_string(),
-                        });
-                    }
+                ui.add_enabled_ui(!self.node.chain_mismatch, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("Dry-Run (testmempoolaccept)").clicked() {
+                            self.bridge.send(WorkerCmd::TestMempoolAccept {
+                                raw_hex: self.psbt_final_hex.trim().to_string(),
+                            });
+                        }
+                        if primary_btn(ui, "Review & Broadcast to Network...").clicked() {
+                            self.confirm_psbt_broadcast = true;
+                        }
+                    });
                 });
             });
+        }
+
+        if self.confirm_psbt_broadcast {
+            egui::Window::new("Confirm PSBT Transaction Broadcast")
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.colored_label(
+                        AMBER,
+                        "Broadcasting a signed transaction is irreversible. Verify decoded outputs & fee!",
+                    );
+                    ui.add_space(6.0);
+                    ui.monospace(format!("Network: {}", self.node.chain));
+                    if !self.psbt_decoded_summary.is_empty() {
+                        ui.monospace(&self.psbt_decoded_summary);
+                    }
+                    ui.monospace(format!("Raw TX bytes: {}", self.psbt_final_hex.trim().len() / 2));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if primary_btn(ui, "Confirm Broadcast").clicked() {
+                            self.bridge.send(WorkerCmd::BroadcastRawTx {
+                                raw_hex: self.psbt_final_hex.trim().to_string(),
+                            });
+                            self.confirm_psbt_broadcast = false;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.confirm_psbt_broadcast = false;
+                        }
+                    });
+                });
         }
 
         if let Some(txid) = &self.last_broadcast_txid {
@@ -1266,7 +1440,7 @@ impl BmcApp {
                             ui.end_row();
 
                             for u in &self.wallet.utxos {
-                                ui.monospace(format!("{:.8} BTC", u.amount_btc));
+                                ui.monospace(format_sats_as_btc(u.amount_sats as i64));
                                 ui.monospace(u.confirmations.to_string());
                                 ui.monospace(short_str(&u.address, 24));
                                 ui.monospace(format!("{}:{}", short_str(&u.txid, 14), u.vout));
@@ -1279,7 +1453,7 @@ impl BmcApp {
                                 }
                                 let lbl = if u.locked { "Unfreeze" } else { "Freeze" };
                                 if ui.small_button(lbl).clicked() {
-                                    let _ = self.bridge.tx.send(WorkerCmd::ToggleLockUtxo {
+                                    self.bridge.send(WorkerCmd::ToggleLockUtxo {
                                         txid: u.txid.clone(),
                                         vout: u.vout,
                                         unlock: u.locked,
@@ -1311,16 +1485,20 @@ impl BmcApp {
                             ui.strong("RBF");
                             ui.end_row();
                             for tx in &self.wallet.txs {
-                                let col = if tx.amount_btc >= 0.0 { GREEN } else { BTC_ORANGE };
+                                let col = if tx.amount_sats >= 0 { GREEN } else { BTC_ORANGE };
                                 ui.colored_label(col, &tx.category);
-                                ui.monospace(format!("{:+.8} BTC", tx.amount_btc));
+                                ui.monospace(format_signed_sats_as_btc(tx.amount_sats));
                                 ui.monospace(tx.confirmations.to_string());
                                 ui.monospace(short_str(&tx.address, 22));
                                 ui.monospace(short_str(&tx.txid, 18));
-                                if tx.confirmations == 0 && tx.category == "send" {
-                                    if ui.small_button("Bump Fee").clicked() {
-                                        let _ = self.bridge.tx.send(WorkerCmd::BumpFee {
+                                if tx.confirmations == 0 && tx.category == "send" && !self.node.chain_mismatch {
+                                    if ui.small_button("Bump Fee...").clicked() {
+                                        self.pending_bump_fee = Some(BumpFeePreview {
                                             txid: tx.txid.clone(),
+                                            original_fee_sats: tx.fee_sats.map(|f| f.unsigned_abs()),
+                                            amount_sats: tx.amount_sats,
+                                            address: tx.address.clone(),
+                                            chain: self.node.chain.clone(),
                                         });
                                     }
                                 } else {
@@ -1332,6 +1510,38 @@ impl BmcApp {
                 });
             }
         });
+
+        if let Some(bump) = self.pending_bump_fee.clone() {
+            egui::Window::new("Confirm RBF Fee Bump")
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.colored_label(
+                        AMBER,
+                        "Replace-By-Fee will create and broadcast a higher-fee replacement transaction.",
+                    );
+                    ui.add_space(6.0);
+                    ui.monospace(format!("Network: {}", bump.chain));
+                    ui.monospace(format!("TXID:    {}", bump.txid));
+                    ui.monospace(format!("To:      {}", chunk_address(&bump.address)));
+                    ui.monospace(format!("Amount:  {}", format_signed_sats_as_btc(bump.amount_sats)));
+                    if let Some(of) = bump.original_fee_sats {
+                        ui.monospace(format!("Old Fee: {}", format_sats(of as i64)));
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if primary_btn(ui, "Confirm RBF Bump").clicked() {
+                            self.bridge.send(WorkerCmd::ConfirmBumpFee {
+                                txid: bump.txid.clone(),
+                            });
+                            self.pending_bump_fee = None;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.pending_bump_fee = None;
+                        }
+                    });
+                });
+        }
     }
 
     fn render_wallets(&mut self, ui: &mut egui::Ui) {
@@ -1350,7 +1560,7 @@ impl BmcApp {
                             if self.wallet.watch_only { GREEN } else { AMBER },
                         );
                         if ui.small_button("Unload").clicked() {
-                            let _ = self.bridge.tx.send(WorkerCmd::UnloadWallet);
+                            self.bridge.send(WorkerCmd::UnloadWallet);
                         }
                     });
                 } else {
@@ -1365,7 +1575,7 @@ impl BmcApp {
                     ui.horizontal_wrapped(|ui| {
                         for wname in self.wallet.available_wallets.clone() {
                             if ui.button(&wname).clicked() {
-                                let _ = self.bridge.tx.send(WorkerCmd::LoadWallet { name: wname });
+                                self.bridge.send(WorkerCmd::LoadWallet { name: wname });
                             }
                         }
                     });
@@ -1381,15 +1591,29 @@ impl BmcApp {
                 });
                 ui.checkbox(
                     &mut self.new_wallet_watchonly,
-                    "Watch-Only (disable private keys — Recommended for Hardware Wallets)",
+                    "Watch-Only (disable private keys - Recommended for Hardware Wallets)",
                 );
+                if !self.new_wallet_watchonly {
+                    ui.colored_label(
+                        AMBER,
+                        "Hot wallet custody ceremony: encrypt with Argon2id passphrase and create a verified backup immediately before funding.",
+                    );
+                    ui.checkbox(
+                        &mut self.hot_wallet_ack,
+                        "I understand I must encrypt and back up this hot wallet before receiving BTC",
+                    );
+                }
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if primary_btn(ui, "Create Wallet").clicked() && !self.new_wallet_name.trim().is_empty() {
-                        let _ = self.bridge.tx.send(WorkerCmd::CreateWallet {
+                let can_create = !self.new_wallet_name.trim().is_empty()
+                    && (self.new_wallet_watchonly || self.hot_wallet_ack)
+                    && !self.node.chain_mismatch;
+                ui.add_enabled_ui(can_create, |ui| {
+                    if primary_btn(ui, "Create Wallet").clicked() {
+                        self.bridge.send(WorkerCmd::CreateWallet {
                             name: self.new_wallet_name.trim().to_string(),
                             disable_private_keys: self.new_wallet_watchonly,
                         });
+                        self.hot_wallet_ack = false;
                     }
                 });
             });
@@ -1434,10 +1658,10 @@ impl BmcApp {
                         !busy,
                         egui::TextEdit::singleline(&mut self.rescan_start_height).desired_width(96.0),
                     );
-                    ui.add_enabled_ui(!busy && self.wallet.loaded, |ui| {
+                    ui.add_enabled_ui(!busy && self.wallet.loaded && !self.node.chain_mismatch, |ui| {
                         if primary_btn(ui, "Start Rescan").clicked() {
                             let h = self.rescan_start_height.trim().parse::<i64>().unwrap_or(0).max(0);
-                            let _ = self.bridge.tx.send(WorkerCmd::RescanBlockchain { start_height: h });
+                            self.bridge.send(WorkerCmd::RescanBlockchain { start_height: h });
                         }
                     });
                     if busy {
@@ -1470,38 +1694,97 @@ impl BmcApp {
                 ui.separator();
                 ui.add_space(6.0);
                 ui.label(RichText::new("Wallet Encryption & Lock").strong());
-                ui.horizontal(|ui| {
-                    ui.label("Passphrase:");
-                    ui.add(egui::TextEdit::singleline(&mut self.passphrase_input).password(true));
-                });
-                ui.horizontal(|ui| {
-                    if !self.wallet.encrypted {
-                        if ui.button("Encrypt Wallet").clicked() && !self.passphrase_input.is_empty() {
-                            let pass = std::mem::take(&mut self.passphrase_input);
-                            let _ = self.bridge.tx.send(WorkerCmd::EncryptWallet { passphrase: pass });
+                if !self.wallet.loaded {
+                    ui.weak("Load a wallet to manage encryption and lock state.");
+                } else if self.wallet.watch_only {
+                    ui.weak("Watch-only wallet holds no private keys (encryption not applicable).");
+                } else {
+                    if self.wallet.encrypted {
+                        let now_s = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0);
+                        if self.wallet.unlocked_until > now_s {
+                            ui.colored_label(
+                                AMBER,
+                                format!(
+                                    "Status: UNLOCKED ({} seconds remaining before auto-lock)",
+                                    self.wallet.unlocked_until - now_s
+                                ),
+                            );
+                        } else {
+                            ui.colored_label(GREEN, "Status: LOCKED (keys encrypted at rest with BMCWENC3)");
                         }
                     } else {
-                        ui.add(egui::DragValue::new(&mut self.unlock_timeout_secs).suffix("s"));
-                        if ui.button("Unlock").clicked() && !self.passphrase_input.is_empty() {
-                            let pass = std::mem::take(&mut self.passphrase_input);
-                            let _ = self.bridge.tx.send(WorkerCmd::UnlockWallet {
-                                passphrase: pass,
-                                timeout_secs: self.unlock_timeout_secs,
-                            });
-                        }
-                        if ui.button("Lock Now").clicked() {
-                            let _ = self.bridge.tx.send(WorkerCmd::LockWallet);
-                        }
+                        ui.colored_label(RED, "Status: UNENCRYPTED hot wallet - set a strong passphrase now!");
                     }
-                });
+                    ui.horizontal(|ui| {
+                        ui.label("Passphrase:");
+                        ui.add(egui::TextEdit::singleline(&mut self.passphrase_input).password(true));
+                    });
+                    if !self.wallet.encrypted {
+                        ui.horizontal(|ui| {
+                            ui.label("Confirm:   ");
+                            ui.add(egui::TextEdit::singleline(&mut self.passphrase_confirm).password(true));
+                        });
+                    }
+                    ui.horizontal(|ui| {
+                        if !self.wallet.encrypted {
+                            if ui.button("Encrypt Wallet").clicked() {
+                                if self.passphrase_input.len() < 8 {
+                                    self.set_toast(false, "Passphrase must be at least 8 characters");
+                                } else if self.passphrase_input != self.passphrase_confirm {
+                                    self.set_toast(false, "Passphrases do not match");
+                                } else {
+                                    let pass = std::mem::take(&mut self.passphrase_input);
+                                    zeroize_string(&mut self.passphrase_confirm);
+                                    self.bridge.send(WorkerCmd::EncryptWallet { passphrase: pass });
+                                }
+                            }
+                        } else {
+                            ui.add(
+                                egui::DragValue::new(&mut self.unlock_timeout_secs)
+                                    .range(10..=3600)
+                                    .suffix("s"),
+                            );
+                            if ui.button("Unlock").clicked() && !self.passphrase_input.is_empty() {
+                                let pass = std::mem::take(&mut self.passphrase_input);
+                                let secs = self.unlock_timeout_secs.clamp(10, 3600);
+                                self.bridge.send(WorkerCmd::UnlockWallet {
+                                    passphrase: pass,
+                                    timeout_secs: secs,
+                                });
+                            }
+                            if ui.button("Lock Now").clicked() {
+                                zeroize_string(&mut self.passphrase_input);
+                                self.bridge.send(WorkerCmd::LockWallet);
+                            }
+                        }
+                    });
+                }
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label("Backup file:");
                     ui.text_edit_singleline(&mut self.backup_path);
                     if ui.button("Backup").clicked() && !self.backup_path.trim().is_empty() {
-                        let _ = self.bridge.tx.send(WorkerCmd::BackupWallet {
+                        self.bridge.send(WorkerCmd::BackupWallet {
                             destination: self.backup_path.trim().to_string(),
+                        });
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Restore as:");
+                    ui.add(egui::TextEdit::singleline(&mut self.restore_wallet_name).desired_width(110.0));
+                    ui.label("from:");
+                    ui.add(egui::TextEdit::singleline(&mut self.restore_backup_path).desired_width(130.0));
+                    if ui.button("Restore").clicked()
+                        && !self.restore_wallet_name.trim().is_empty()
+                        && !self.restore_backup_path.trim().is_empty()
+                    {
+                        self.bridge.send(WorkerCmd::RestoreWallet {
+                            name: self.restore_wallet_name.trim().to_string(),
+                            backup_file: self.restore_backup_path.trim().to_string(),
                         });
                     }
                 });
@@ -1528,7 +1811,7 @@ impl BmcApp {
                         .filter(|l| !l.is_empty())
                         .collect();
                     if !descs.is_empty() {
-                        let _ = self.bridge.tx.send(WorkerCmd::ImportDescriptors {
+                        self.bridge.send(WorkerCmd::ImportDescriptors {
                             descriptors: descs,
                             range: self.import_range,
                         });
@@ -1595,6 +1878,16 @@ impl BmcApp {
                 ui.label("Port:");
                 ui.add(egui::TextEdit::singleline(&mut self.port_text).desired_width(70.0));
             });
+            if !is_loopback_host(&self.cfg.host) {
+                ui.colored_label(
+                    RED,
+                    "Non-loopback RPC host sends plaintext HTTP credentials! Prefer an SSH/WireGuard tunnel to 127.0.0.1.",
+                );
+                ui.checkbox(
+                    &mut self.cfg.allow_insecure_remote_http,
+                    "Allow insecure plaintext HTTP to non-loopback RPC host (NOT recommended)",
+                );
+            }
             ui.checkbox(&mut self.cfg.use_cookie, "Authenticate via local .cookie file (recommended)");
             if self.cfg.use_cookie {
                 ui.horizontal(|ui| {
@@ -1619,7 +1912,7 @@ impl BmcApp {
                     self.cfg.port = p;
                 }
                 let _ = self.cfg.save();
-                let _ = self.bridge.tx.send(WorkerCmd::UpdateConfig(self.cfg.clone()));
+                self.bridge.send(WorkerCmd::UpdateConfig(self.cfg.clone()));
                 self.set_toast(true, format!("Saved & connecting to {}:{}...", self.cfg.host, self.cfg.port));
             }
         });
@@ -1687,7 +1980,7 @@ impl eframe::App for BmcApp {
         self.drain_events();
 
         if self.last_poll.elapsed() >= Duration::from_secs(self.poll_secs) {
-            let _ = self.bridge.tx.send(WorkerCmd::RefreshAll);
+            self.bridge.send(WorkerCmd::RefreshAll);
             self.last_poll = Instant::now();
         }
         ctx.request_repaint_after(Duration::from_secs(1));
@@ -1707,6 +2000,18 @@ impl eframe::App for BmcApp {
                     .inner_margin(egui::Margin::symmetric(20.0, 16.0)),
             )
             .show(ctx, |ui| {
+                if self.node.connected && self.node.chain_mismatch {
+                    callout(
+                        ui,
+                        RED,
+                        "NETWORK MISMATCH - ALL WALLET & SEND OPERATIONS BLOCKED",
+                        &format!(
+                            "Configured network is {} but connected node reported '{}'. Select the matching network in Node & Connection before transacting.",
+                            self.cfg.chain.display_name(),
+                            self.node.chain
+                        ),
+                    );
+                }
                 if let Some((ok, msg, ts)) = self.toast.clone() {
                     if ts.elapsed() < Duration::from_secs(12) {
                         callout(ui, if ok { GREEN } else { RED }, if ok { "Status" } else { "Error" }, &msg);

@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include "daemon/secure_zero.h"   /* CRY-3: the signer wipes its secrets */
 #include "bmc_csprng.h"           /* v0.6.0: unified fail-closed OS CSPRNG */
+#include "bmc_ctgrind.h"          /* v0.8.0: ctgrind public-output declassify */
 
 /* ---------------- verified asm primitives (declared, resolved at link) ------ */
 extern void scalar_to_pubkey(unsigned char pub[33], const unsigned char k[32]);
@@ -231,7 +232,9 @@ int wallet_ecdsa_sign_ex(uint64_t out_r[4], uint64_t out_s[4],
     if (!out_r || !out_s || !z_be || !priv_be) return 0;
 
     be32_to_limbs(d, priv_be);
-    if (!wc_scalar_valid_ct(d)) goto out;
+    int d_ok = wc_scalar_valid_ct(d);
+    BMC_CT_DECLASSIFY(&d_ok, sizeof d_ok);
+    if (!d_ok) goto out;
 
     be32_to_limbs(zraw, z_be);
     wc_reduce_n_ct(z, zraw);
@@ -239,7 +242,9 @@ int wallet_ecdsa_sign_ex(uint64_t out_r[4], uint64_t out_s[4],
 
     /* Precompute public key Q = d*G for mandatory verify-after-sign */
     point_scalar_mul_gen_ct(Q, d);
-    if ((Q[8] | Q[9] | Q[10] | Q[11]) == 0) goto out;
+    int q_fin = ((Q[8] | Q[9] | Q[10] | Q[11]) != 0);
+    BMC_CT_DECLASSIFY(&q_fin, sizeof q_fin);
+    if (!q_fin) goto out;
     fe_sqr(z2, Q + 8);
     fe_mul(z3, z2, Q + 8);
     fe_inv(zi2, z2);
@@ -268,20 +273,28 @@ int wallet_ecdsa_sign_ex(uint64_t out_r[4], uint64_t out_s[4],
     for (int tries = 0; tries < 1000; tries++) {
         wc_hmac_sha256(V, K, 32, V, 32);
         be32_to_limbs(k, V);
-        if (wc_scalar_valid_ct(k)) {
+        int k_ok = wc_scalar_valid_ct(k);
+        BMC_CT_DECLASSIFY(&k_ok, sizeof k_ok);
+        if (k_ok) {
             /* R = k*G (Jacobian 12 limbs) - constant time in k */
             point_scalar_mul_gen_ct(R, k);
-            if ((R[8] | R[9] | R[10] | R[11]) != 0) {
+            int r_fin = ((R[8] | R[9] | R[10] | R[11]) != 0);
+            BMC_CT_DECLASSIFY(&r_fin, sizeof r_fin);
+            if (r_fin) {
                 fe_sqr(z2, R + 8);
                 fe_inv(zi2, z2);
                 fe_mul(px, R, zi2);
                 wc_reduce_n_ct(r, px);
-                if ((r[0] | r[1] | r[2] | r[3]) != 0) {
+                int r_nz = ((r[0] | r[1] | r[2] | r[3]) != 0);
+                BMC_CT_DECLASSIFY(&r_nz, sizeof r_nz);
+                if (r_nz) {
                     sc_mul(rd, r, d);
                     sc_add(zrd, z, rd);
                     sc_inv(k, k);
                     sc_mul(sval, zrd, k);
-                    if ((sval[0] | sval[1] | sval[2] | sval[3]) != 0) {
+                    int s_nz = ((sval[0] | sval[1] | sval[2] | sval[3]) != 0);
+                    BMC_CT_DECLASSIFY(&s_nz, sizeof s_nz);
+                    if (s_nz) {
                         /* Branchless low-S normalization: if sval > N_HALF then n - sval */
                         uint64_t tmp[4];
                         uint64_t hi_borrow = wc_sub4(tmp, N_HALF, sval); /* 1 iff sval > N_HALF */
@@ -289,7 +302,11 @@ int wallet_ecdsa_sign_ex(uint64_t out_r[4], uint64_t out_s[4],
                         wc_sel4(sval, (uint64_t)0 - hi_borrow, negs, sval);
                         secure_zero(tmp, sizeof tmp);
 
-                        /* Verify-after-sign (fail closed) */
+                        /* Verify-after-sign (fail closed): only public signature/pubkey enter */
+                        BMC_CT_DECLASSIFY(r, sizeof r);
+                        BMC_CT_DECLASSIFY(sval, sizeof sval);
+                        BMC_CT_DECLASSIFY(qx, sizeof qx);
+                        BMC_CT_DECLASSIFY(qy, sizeof qy);
                         if (ecdsa_verify(z, r, sval, qx, qy) == 1) {
                             memcpy(out_r, r, 32);
                             memcpy(out_s, sval, 32);

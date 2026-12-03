@@ -94,13 +94,13 @@ int main(void){
          r && S(r,"address") && !strcmp(S(r,"address"), want));
       rj_free(r); }
 
-    { /* a descriptor carrying a single quote -- the quoting idiom's own
-       * worst case -- and shell metacharacters that must NOT execute */
-      const char* EVIL = "addr(bc1q');echo pwned;'x)";
+    { /* a descriptor carrying a single quote and POSIX/cmd.exe metacharacters
+       * that must NOT execute under zero-shell execve */
+      const char* EVIL = "addr(bc1q');$(echo pwned);`echo pwned`;%COMSPEC%&echo|cat^'x)";
       r = NULL;
       int rc = rpc_signer_display(NULL, EVIL, &r, &ec, &em);
       char want[300]; snprintf(want, sizeof want, "ECHO:%s", EVIL);
-      ck("a descriptor with quotes and ; survives unexecuted",
+      ck("a descriptor with POSIX and cmd.exe metacharacters survives unexecuted",
          rc == 1 && r && S(r,"address") && !strcmp(S(r,"address"), want));
       rj_free(r); }
 

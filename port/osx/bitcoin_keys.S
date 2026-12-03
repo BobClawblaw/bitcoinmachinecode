@@ -144,14 +144,10 @@ _scalar_to_pubkey:
     cmp     w22, #4
     b.lt    .Lser_limb
 
-    // ---- prefix: 0x02 if ay even else 0x03; written last like the x86 ----
+    // ---- prefix: 0x02 if ay even else 0x03 (branchless) ----
     ldr     x9, [sp, #0x120]            // ay limb 0
-    tbz     x9, #0, .Lpre_even
-    mov     w10, #3
-    b       .Lpre_store
-.Lpre_even:
-    mov     w10, #2
-.Lpre_store:
+    and     w10, w9, #1
+    add     w10, w10, #2
     strb    w10, [x19]
 
     // Wipe secret scalar limbs [sp+0..31] before returning.

@@ -173,15 +173,13 @@ proof  P-CFGHEX     cfg.c "$D/node_config.c" "-DFP_STUB_PRINTF -DFP_HEX --unwind
 #OPEN mutant M-CFG-hcap   cfg.c "$D/node_config.c" 's/if(!hl || hl >= hcap) return 0;/if(!hl || hl > hcap) return 0;/' "" "-DFP_STUB_PRINTF -DFP_N=8 --unwind 10 --unwindset cfg_addlist.0:34"
 mutant M-CFG-hex    cfg.c "$D/node_config.c" 's/if(n==0 || n>64) return 0;/if(n==0 || n>66) return 0;/' "1..64 hex digits" "-DFP_STUB_PRINTF -DFP_HEX --unwind 72"
 
-# ---------------------------------------------------------------- wallet / PSBT (v0.2.1 additions)
-# MODEL CHANGE: PU_MAXIO 1000 -> 4 in a scratch copy so input_spk()'s static
-# ti[]/to[] stay small for CBMC; every check in walk_tx/input_spk is written
-# against PU_MAXIO.
-PSBT_M='s/#define PU_MAXIO 1000/#define PU_MAXIO 4/'
-proofm P-PSBTUPD      psbt_update.c "$A/psbt_update.c" "$PSBT_M" "--sat-solver cadical --unwind 10 --unwindset parse_map.0:14,walk_tx.0:6,walk_tx.1:6,rd_varint_b.0:9"
-mutant M-PSBT-wuwrap  psbt_update.c "$A/psbt_update.c" "$PSBT_M;s/sl <= wu->vl - 8 - cc/8 + cc + sl <= wu->vl/" "overflow" "--sat-solver cadical --unwind 10 --unwindset parse_map.0:14,walk_tx.0:6,walk_tx.1:6,rd_varint_b.0:9"
-mutant M-PSBT-txwrap  psbt_update.c "$A/psbt_update.c" "$PSBT_M;s/if (sl > len - p || len - p - sl < 4) return 0;/if (p + sl + 4 > len) return 0;/" "overflow" "--sat-solver cadical --unwind 10 --unwindset parse_map.0:14,walk_tx.0:6,walk_tx.1:6,rd_varint_b.0:9"
-mutant M-PSBT-varint  psbt_update.c "$A/psbt_update.c" "$PSBT_M;s/if (avail < 9) return 0;/if (avail < 1) return 0;/" "dereference failure" "--sat-solver cadical --unwind 10 --unwindset parse_map.0:14,walk_tx.0:6,walk_tx.1:6,rd_varint_b.0:9"
+# ---------------------------------------------------------------- wallet / PSBT (v0.2.1 + v0.6.0 BIP174 txid verification)
+# MODEL CHANGE: PU_MAXIO 1000 -> 4, sbuf[4096] -> sbuf[128], and verify_nwu's
+# 100000 loop caps -> 2 in a scratch copy so all loops stay inside small bounds.
+PSBT_M='s/#define PU_MAXIO 1000/#define PU_MAXIO 4/;s/u8 sbuf\[4096\];/u8 sbuf[128];/;s/100000/2/g'
+proofm P-PSBTUPD      psbt_update.c "$A/psbt_update.c" "$PSBT_M" "--sat-solver cadical --slice-formula --unwind 10 --unwindset parse_map.0:14,walk_tx.0:6,walk_tx.1:6,bmc_cur_u64le.0:10,sha256_full.0:34,memcmp.0:34,verify_nwu.0:4,verify_nwu.1:4,verify_nwu.2:4,verify_nwu.3:4"
+mutant M-PSBT-wuwrap  psbt_update.c "$A/psbt_update.c" "$PSBT_M;s/if (!bmc_cur_cs_relaxed(&cur, &sl) || sl > bmc_cur_rem(&cur)) return 0;/if (!bmc_cur_cs_relaxed(\&cur, \&sl)) return 0;/" "in bounds" "--sat-solver cadical --slice-formula --unwind 10 --unwindset parse_map.0:14,walk_tx.0:6,walk_tx.1:6,bmc_cur_u64le.0:10,sha256_full.0:34,memcmp.0:34,verify_nwu.0:4,verify_nwu.1:4,verify_nwu.2:4,verify_nwu.3:4"
+mutant M-PSBT-txwrap  psbt_update.c "$A/psbt_update.c" "$PSBT_M;s/if (bmc_cur_rem(&cur) < 36) return 0;/if (bmc_cur_rem(\&cur) < 35) return 0;/" "input outpoint in bounds" "--sat-solver cadical --slice-formula --unwind 10 --unwindset parse_map.0:14,walk_tx.0:6,walk_tx.1:6,bmc_cur_u64le.0:10,sha256_full.0:34,memcmp.0:34,verify_nwu.0:4,verify_nwu.1:4,verify_nwu.2:4,verify_nwu.3:4"
 
 # MODEL CHANGE: wallet_coinsel.c static scratch arrays 4096 -> 6, approx_best
 # passes 1000 -> 2, and rng() / Fisher-Yates modulo abstracted to 8-bit
@@ -198,3 +196,19 @@ BNB_M='s/#define WBNB_TOTAL_TRIES 100000/#define WBNB_TOTAL_TRIES 64/;s/#define 
 proofm P-COINSEL-BNB  wallet_bnb.c "$A/wallet_bnb.c" "$BNB_M" "@noconv --sat-solver cadical --unwind 10 --unwindset wallet_bnb_select.4:40,main.4:18"
 mutant M-BNB-over     wallet_bnb.c "$A/wallet_bnb.c" "$BNB_M;s/if (sum > target + cost_of_change) backtrack = 1;/if (sum > target + cost_of_change + 1) backtrack = 1;/" "BnB exact changeless window" "@noconv --sat-solver cadical --unwind 10 --unwindset wallet_bnb_select.4:40,main.4:18"
 mutant M-BNB-sort     wallet_bnb.c "$A/wallet_bnb.c" "$BNB_M;s/if (i && eff\[i\] > eff\[i-1\]) return -1;/(void)0;/" "BnB rejects unsorted effective values" "@noconv --sat-solver cadical --unwind 10 --unwindset wallet_bnb_select.4:40,main.4:18"
+
+# ---------------------------------------------------------------- custody wallet crypter & UNDO_TAG_V3 (v0.8.0 additions)
+# MODEL CHANGE: WC_ITERS_MAX 10000000 -> 2 so the SHA-512 KDF loop stays inside
+# CBMC unwind bounds while every DoS guard (> WC_ITERS_MAX, == 0) is checked,
+# and wc_aead_dec calls bounds-checked nondeterministic oracle stubs.
+WC_M='s/#define WC_ITERS_MAX 10000000u/#define WC_ITERS_MAX 2u/;s/wc_aead_tag(want, aad, alen, ct, len, key, nonce);/wc_stub_aead_tag(want, aad, alen, ct, len, key, nonce);/;s/wc_chacha_xor(pt, ct, len, key, nonce, 1);/wc_stub_chacha_xor(pt, ct, len, key, nonce, 1);/'
+proofm P-WCRYPT       wallet_crypter.c "$D/wallet_crypter.c" "$WC_M" "@noconv -DFP_STUB_PRINTF -DFP_N=176 --sat-solver cadical --slice-formula --unwind 20 --unwindset sha256_full.0:34,sha256_full.1:34,sha512_full.0:66,bmc_argon2id.0:34,memcmp.0:34,wc_derive_v2.0:4,wc_derive_n.0:4,wc_ct_eq16.0:18,wc_stub_aead_tag.0:18,wc_stub_chacha_xor.0:34"
+mutant M-WC-memmax    wallet_crypter.c "$D/wallet_crypter.c" "$WC_M;s/mem_kib > WC_A2_MEM_MAX/mem_kib > WC_A2_MEM_MAX + 1u/" "Argon2id memory DoS bound enforced" "@noconv -DFP_STUB_PRINTF -DFP_N=176 --sat-solver cadical --slice-formula --unwind 20 --unwindset sha256_full.0:34,sha256_full.1:34,sha512_full.0:66,bmc_argon2id.0:34,memcmp.0:34,wc_derive_v2.0:4,wc_derive_n.0:4,wc_ct_eq16.0:18,wc_stub_aead_tag.0:18,wc_stub_chacha_xor.0:34"
+mutant M-WC-sl        wallet_crypter.c "$D/wallet_crypter.c" "$WC_M;s/(unsigned long long)sl > (unsigned long long)cap/0/" "wcrypt_open return within" "@noconv -DFP_STUB_PRINTF -DFP_N=176 --sat-solver cadical --slice-formula --unwind 20 --unwindset sha256_full.0:34,sha256_full.1:34,sha512_full.0:66,bmc_argon2id.0:34,memcmp.0:34,wc_derive_v2.0:4,wc_derive_n.0:4,wc_ct_eq16.0:18,wc_stub_aead_tag.0:18,wc_stub_chacha_xor.0:34"
+
+# MODEL CHANGE: UNDO_REC_MAXSCRIPT 10000 -> 34 in a scratch copy so the script
+# cap and oversized-script rejection are reached within a 40-byte symbolic buffer.
+UV3_M='s/#define UNDO_REC_MAXSCRIPT 10000/#define UNDO_REC_MAXSCRIPT 34/'
+proofm P-UNDOV3       undo_v3.c "$D/undo_store.h" "$UV3_M" "@noconv --sat-solver cadical --slice-formula --unwind 16 --unwindset bmc_crc32c_update.0:10,bmc_crc32c_update.1:10"
+mutant M-UNDOV3-slen  undo_v3.c "$D/undo_store.h" "$UV3_M;s/if (sl > UNDO_REC_MAXSCRIPT) return (size_t)-1;/(void)0;/" "decompressed slen within UNDO_REC_MAXSCRIPT" "@noconv --sat-solver cadical --slice-formula --unwind 16 --unwindset bmc_crc32c_update.0:10,bmc_crc32c_update.1:10"
+mutant M-UNDOV3-tag   undo_v3.c "$D/undo_store.h" "$UV3_M;s/return (size_t)-1;/return 0;/" "unknown script tag rejected" "@noconv --sat-solver cadical --slice-formula --unwind 16 --unwindset bmc_crc32c_update.0:10,bmc_crc32c_update.1:10"

@@ -10,14 +10,24 @@ static char g_sandbox_status[160] = "disabled";
 
 #if defined(BMC_WIN)
 
+extern __attribute__((ms_abi)) int __bmc_win_apply_mitigations(int allow_exec);
+
 int bmc_sandbox_disable_coredumps(void){
     return 0;
 }
 
 int bmc_sandbox_apply_worker_ex(const char* role, const char* datadir, int allow_exec, int fs_mode){
-    (void)role; (void)datadir; (void)allow_exec; (void)fs_mode;
+    (void)datadir; (void)fs_mode;
+    int m = __bmc_win_apply_mitigations(allow_exec);
+    /* Honest reporting: Win32 process mitigations + Job Object harden worker
+     * execution, but no OS filesystem sandbox (like Linux Landlock) is active yet. */
     g_sandbox_active = 0;
-    snprintf(g_sandbox_status, sizeof g_sandbox_status, "win32-noop");
+    snprintf(g_sandbox_status, sizeof g_sandbox_status,
+             "win32-mitigations(role=%s,ext_pt=%s,img_load=%s,job=%s)",
+             role ? role : "worker",
+             (m & 1) ? "off" : "default",
+             (m & 2) ? "hardened" : "default",
+             (m & 4) ? "active-proc-1" : "none");
     return 0;
 }
 
@@ -27,8 +37,14 @@ int bmc_sandbox_apply_worker(const char* role, const char* datadir, int allow_ex
 
 #else
 
+#include <stdlib.h>
 #include <sys/resource.h>
 #include <unistd.h>
+
+#ifdef __APPLE__
+#include <sys/types.h>
+#include <sys/ptrace.h>
+#endif
 
 #ifdef __linux__
 #include <stddef.h>
@@ -354,8 +370,19 @@ int bmc_sandbox_apply_worker_ex(const char* role, const char* datadir, int allow
      * syscall/filesystem sandbox is active on this platform yet. */
     g_sandbox_active = 0;
 #ifdef __APPLE__
+    /* Deny debugger attach (PT_DENY_ATTACH) unless developer explicitly opts in
+     * via BMC_ALLOW_PTRACE=1. Still report g_sandbox_active = 0 because Darwin
+     * lacks Linux seccomp-bpf + Landlock syscall/filesystem confinement here. */
+    int pt_denied = 0;
+    const char* allow_pt = getenv("BMC_ALLOW_PTRACE");
+    if (!allow_pt || strcmp(allow_pt, "1") != 0){
+        if (ptrace(PT_DENY_ATTACH, 0, 0, 0) == 0) pt_denied = 1;
+    }
     snprintf(g_sandbox_status, sizeof g_sandbox_status,
-             "darwin-rlimit-core-only(role=%s,core=0)", role ? role : "worker");
+             "darwin-rlimit-core%s(role=%s,core=0,ptrace=%s)",
+             pt_denied ? "+pt-deny-attach" : "-only",
+             role ? role : "worker",
+             pt_denied ? "denied" : "allowed");
 #else
     snprintf(g_sandbox_status, sizeof g_sandbox_status,
              "posix-rlimit-core-only(role=%s,core=0)", role ? role : "worker");

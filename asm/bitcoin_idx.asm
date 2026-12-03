@@ -388,7 +388,8 @@ idx_build_from_file:
     jge  .afterscan
     mov  rax, rcx
     imul rax, 48
-    lea  rax, [idxbuild_buf + rax]                ; record ptr (absolute base+index: no RIP form with an index register; byte-identical to the old `rel` spelling)
+    lea  rdx, [rel idxbuild_buf]
+    add  rax, rdx                                 ; RIP-relative record ptr (64-bit ASLR safe)
     mov  edx, [rax]
     test edx, edx
     jz   .nextrec                                  ; hole, skip

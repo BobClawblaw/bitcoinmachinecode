@@ -247,7 +247,7 @@ def _clang_resource_inc():
 
 
 # ---------------------------------------------------------------- compilers
-SYSV_COMMON = ['--target=x86_64-pc-linux-gnu', '-fno-pic', '-fno-pie', '-fno-plt',
+SYSV_COMMON = ['--target=x86_64-pc-linux-gnu', '-fPIE', '-fno-plt',
                '-mstack-protector-guard=global', '-fno-asynchronous-unwind-tables',
                '-ffunction-sections', '-fdata-sections']
 
@@ -415,7 +415,7 @@ def build_winsys():
 
 
 # ---------------------------------------------------------------- bmc
-BMC_CFLAGS = ['-Wall', '-Werror', '-Wno-unknown-warning-option', '-DBMC_WIN=1',
+BMC_CFLAGS = ['-Wall', '-Werror', '-fstack-protector-strong', '-Wno-unknown-warning-option', '-DBMC_WIN=1',
               # clang-only diagnostics the gcc gate (asm/Makefile) does not have
               '-Wno-unused-but-set-global', '-Wno-unused-but-set-variable',
               '-Wno-tautological-overlap-compare', '-Wno-uninitialized-const-pointer']
@@ -545,8 +545,9 @@ def link(exe, objs, base='0x10000000', wraps=()):
     musl = build_musl()
     os.makedirs(os.path.dirname(exe), exist_ok=True)
     cmd = [LLD, '/nologo', '/lldmingw', '/out:' + exe, '/entry:__bmc_win_entry', '/subsystem:console',
-           '/nodefaultlib', '/libpath:' + _winsdk_lib(), '/base:' + base, '/fixed',
-           '/dynamicbase:no', '/largeaddressaware', '/stack:0x1000000,0x1000000',
+           '/nodefaultlib', '/libpath:' + _winsdk_lib(),
+           '/dynamicbase', '/highentropyva', '/cetcompat', '/nxcompat', '/largeaddressaware',
+           '/stack:0x1000000,0x1000000',
            '/alternatename:__executable_start=__ImageBase', '/opt:ref', '/debug:none', '/map:' + exe[:-4] + '.map', '/pdbaltpath:%_PDB%', '/Brepro']
     builtins = os.path.join(os.path.dirname(_clang_resource_inc()), 'lib', 'windows',
                             'clang_rt.builtins-x86_64.lib')

@@ -87,7 +87,7 @@ cbmc_mutant CS-segwit        "$here" cs/cs_segwit.c         gen/cs_segwit.inc   
 cbmc_mutant CS-signet        "$here" cs/cs_signet_block.c   gen/cs_signet_block.inc   's/0xfdUL :/0xfcUL :/' -DNO_RANGE $U
 cbmc_mutant CS-txval_modern  "$here" cs/cs_txval_modern.c   gen/cs_txval_modern.inc   's/if \(f < 0xfd\) v = f;/if (f < 0xfc) v = f;/' -DSUPERSET $U
 cbmc_mutant CS-tx_accept     "$here" cs/cs_tx_accept.c      gen/cs_tx_accept.inc      's/if \(f < 0xfd\) v = f;/if (f < 0xfc) v = f;/' -DSUPERSET $U
-cbmc_mutant CS-blk_submit    "$here" cs/cs_blk_submit.c     gen/cs_blk_submit.inc     's/if \(p\[0\] == 0xfe\)\{ if \(rem < 5\)/if (p[0] == 0xfe){ if (rem < 6)/' -DSUPERSET $U
+cbmc_mutant CS-blk_submit    "$here" cs/cs_blk_submit.c     gen/cs_blk_submit.inc     's/if \(tag < 0xfd\)/if (tag < 0xfc)/' -DSUPERSET $U
 
 # tx_parse (bitcoin_tx.asm), the asm splitter, vs Core's deserializer
 run_expect TXP-canonical diff 1 "$B/cs_txparse_diff" 1000000 0x1234 canonical

@@ -165,7 +165,8 @@ bech32_polymod:
     jge  .gennext
     bt   ecx, r10d
     jnc  .genskip
-    mov  r11d, dword [BECH32_GEN + r10*4]
+    lea  r11, [rel BECH32_GEN]
+    mov  r11d, dword [r11 + r10*4]
     xor  eax, r11d
 .genskip:
     inc  r10d
@@ -252,12 +253,15 @@ bech32_create_checksum:
     call bech32_hrp_expand
     mov  r12, rax          ; expand_len
 
-    lea  rdi, [WS + r12]
+    lea  rdi, [rel WS]
+    add  rdi, r12
     mov  rsi, r14
     mov  rcx, r15
     rep  movsb
 
-    lea  rdi, [WS + r12 + r15]
+    lea  rdi, [rel WS]
+    add  rdi, r12
+    add  rdi, r15
     xor  eax, eax
     mov  ecx, 6
     rep  stosb
@@ -329,7 +333,8 @@ bech32_verify_checksum:
     call bech32_hrp_expand
     mov  rbx, rax          ; expand_len
 
-    lea  rdi, [WS + rbx]
+    lea  rdi, [rel WS]
+    add  rdi, rbx
     mov  rsi, r13
     mov  rcx, r14
     rep  movsb
@@ -509,7 +514,8 @@ bech32_encode:
 .ck_loop:
     cmp  r9, 6
     jae  .finish
-    movzx edx, byte [WS + r9]
+    lea  rdx, [rel WS]
+    movzx edx, byte [rdx + r9]
     mov  dl, byte [r11 + rdx]
     mov  byte [rax + r9], dl
     inc  r9
@@ -644,7 +650,8 @@ bech32_decode:
     ; non-NUL-terminated buffer (it would read OOB, but never write OOB).
     cmp  r9, 90
     jae  .err
-    movzx ecx, byte [CHAR2IDX + rax]
+    lea  rcx, [rel CHAR2IDX]
+    movzx ecx, byte [rcx + rax]
     cmp  cl, 0xFF
     je   .err
     mov  byte [rdi + r9], cl

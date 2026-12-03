@@ -7,7 +7,7 @@ set -u
 cd "$(dirname "$0")/../../asm"
 OUT=../port/osx/daemon_out
 mkdir -p "$OUT"
-CC="cc -O2 -Wall -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 -arch arm64 -I. -Idaemon -I../port/osx/compat -D_DARWIN_C_SOURCE -Dst_mtim=st_mtimespec"
+CC="cc -O2 -Wall -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 -mbranch-protection=standard -arch arm64 -I. -Idaemon -I../port/osx/compat -D_DARWIN_C_SOURCE -Dst_mtim=st_mtimespec"
 $CC -o "$OUT/bmc_wallet_cli" \
     daemon/wallet_cli.c wallet_core.c wallet_store.c daemon/wallet_crypter.c \
     bitcoin_aes.c wallet_book.c wallet_txlog.c wallet_msgsign.c \

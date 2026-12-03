@@ -968,7 +968,8 @@ point_scalar_mul_fixed:
     imul r14, r14, 15
     add  r14, rax           ; (j*15)+(d-1)
     imul r14, r14, 64
-    lea  r14, [G_COMB_TABLE + r14]
+    lea  rax, [rel G_COMB_TABLE]
+    add  r14, rax
     lea  rdi, [rbp-0x98]    ; R
     mov  rsi, r14
     mov  rcx, 8
@@ -996,7 +997,8 @@ point_scalar_mul_fixed:
     imul r14, r14, 15
     add  r14, rax
     imul r14, r14, 64
-    lea  r14, [G_COMB_TABLE + r14]
+    lea  rax, [rel G_COMB_TABLE]
+    add  r14, rax
     ; Rcopy = R
     lea  rdi, [rbp-0x140]
     lea  rsi, [rbp-0x98]

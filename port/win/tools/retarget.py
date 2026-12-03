@@ -233,6 +233,8 @@ def retarget_text(text, triple='x86_64-pc-windows-msvc'):
             pass
         else:
             ln = _code_only(ln, lambda s: _LIBCALL_RE.sub(lambda m: '@__bmc_sv_' + m.group(1), s))
+            if 'extern_weak' in ln:
+                ln = ln.replace('extern_weak dso_local ', 'extern_weak ')
             if ln.startswith('define') or ln.startswith('declare'):
                 ln = _fix_defdecl(ln)
             elif not ln.startswith('@') and ('call ' in ln or 'invoke ' in ln):

@@ -20,7 +20,7 @@ $x "$a/bitcoin_segwit.c" func read_cs > "$g/cs_segwit.inc"
 $x "$a/bitcoin_txval_modern.c" func rd_cs > "$g/cs_txval_modern.inc"
 $x "$a/daemon/tx_accept.c" func txacc_varint > "$g/cs_tx_accept.inc"
 $x "$a/daemon/signet_block.c" func rd_cs > "$g/cs_signet_block.inc"
-$x "$a/daemon/blk_submit.c" func bsub_varint > "$g/cs_blk_submit.inc"
+cp "$a/bmc_cursor.h" "$g/cs_blk_submit.inc"
 # ---- block size / weight (utxo_live.c Phase 0.10 and Phase 0.27) ----
 ul=$a/daemon/utxo_live.c
 $x "$ul" block 'const u64 MAX_BLOCK_WEIGHT = 4000000ULL;'   > "$g/w_phase010.inc"

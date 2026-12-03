@@ -91,6 +91,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <pthread.h>
+#include "bmc_crc32c.h"
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #endif
@@ -111,12 +112,13 @@ typedef uint64_t u64;
 #define MAGIC_RUN   0x4E555255u   /* "URUN" */
 #define MAGIC_RUN2  0x32555255u   /* "URU2" */
 #define MAGIC_RUN3  0x33555255u   /* "URU3" */
+#define MAGIC_RUN_CRC4 0x43524334u /* "CRC4" 12-byte integrity trailer */
 
 #define SPARSE_ENT_SIZE  44
 #define KEY_SIZE         36
 #define SCRIPT_MAX_BYTES 65536
 
-#define LSM_MM_SLOTS 64
+#define LSM_MM_SLOTS 512
 
 typedef struct {
     int   valid;
@@ -131,29 +133,16 @@ typedef struct {
     u64   last_use;      /* this thread's lookup tick at the last hit: LRU eviction */
 } lsm_run_t;
 
-/* Cache epoch. utxo_lsm_init / utxo_lsm_reload bump this; every thread
- * notices the change on its next lookup and drops its whole cache.
- *
- * This is what makes run_no reuse ACROSS LSM instances safe. Within one
- * instance next_run_no only climbs, so a live run_no is never reassigned --
- * but a fresh utxo_lsm_init in the same directory restarts run_no and gen at
- * 0 while writing entirely different files, so (run_no, gen) alone is NOT a
- * unique key over process lifetime. tests/test_utxo_lsm.c does exactly this
- * (several init cycles in one temp dir) and caught it: 4 stress mismatches,
- * including a lookup answered with another key's record, from mappings left
- * over from the previous instance.
- *
- * A plain non-atomic counter is enough here: the bump happens in init/reload,
- * which by this module's own single-writer architecture never runs
- * concurrently with get(). Readers only ever compare for inequality, so a
- * torn or stale read can at worst cost one extra cache drop, never a stale
- * hit. */
-static volatile unsigned long g_epoch = 1;
+/* Cache epoch. utxo_lsm_init / utxo_lsm_reload bump this with release semantics;
+ * every thread reads with acquire semantics (required on ARM64 weakly-ordered
+ * memory) and drops its whole cache on change. */
+static unsigned long g_epoch = 1;
 static __thread unsigned long t_epoch;
 
-static __thread lsm_run_t g_cache[LSM_MM_SLOTS];
-static __thread u64       g_tick;
-static __thread u8        g_script[SCRIPT_MAX_BYTES];
+static __thread lsm_run_t *g_cache = NULL;
+static __thread int        t_cache_high = 0;
+static __thread u64        g_tick;
+static __thread u8         g_script[SCRIPT_MAX_BYTES];
 
 /* RECORDS BY pread (2026-10-11, the memory row of the release report)
  * ------------------------------------------------------------------
@@ -185,7 +174,7 @@ static int g_reads_cfg = -1;                    /* lsm_mm_set_reads: -1 unset (e
 static __thread int g_reads_env = -1;
 static __thread u64 g_stat_pread;
 static __thread u64 g_stat_pcache_hit;
-static volatile unsigned long g_max_mapped_mb = 0;   /* 0 = unlimited (legacy); >0 = MADV_DONTNEED cold records */
+static unsigned long g_max_mapped_mb = 0;   /* 0 = unlimited (legacy); >0 = MADV_DONTNEED cold records */
 static __thread u64 g_stat_advise_drop;
 
 /* v0.3.0: Per-thread 256-entry 4 KiB direct/LRU block cache for pread mode
@@ -201,27 +190,30 @@ typedef struct {
     u32  page_len;
     u8   data[LSM_PCACHE_PAGE];
 } lsm_pcache_ent_t;
-static __thread lsm_pcache_ent_t g_pcache[LSM_PCACHE_SLOTS];
-static __thread unsigned long    t_pcache_epoch;
+static __thread lsm_pcache_ent_t *g_pcache = NULL;
+static __thread unsigned long     t_pcache_epoch;
+static pthread_key_t              g_pcache_key;
 
 static void pcache_clear(void){
+    if (!g_pcache) return;
     for (int i = 0; i < LSM_PCACHE_SLOTS; i++) g_pcache[i].valid = 0;
 }
 
 static int reads_pread(void){
-    if (g_reads_cfg >= 0) return g_reads_cfg;
+    int cfg = __atomic_load_n(&g_reads_cfg, __ATOMIC_ACQUIRE);
+    if (cfg >= 0) return cfg;
     if (g_reads_env < 0){ const char *e = getenv("BMC_LSM_READS"); g_reads_env = (e && !strcmp(e, "pread")) ? 1 : 0; }
     return g_reads_env;
 }
 /* Process-wide switch (the daemon: bmc.lsmreads; tests). Takes effect on
  * the next lookup of every thread; the mapping cache is unchanged either
  * way (both modes map the file; pread mode only reads the records elsewhere). */
-void lsm_mm_set_reads(int pread_mode){ g_reads_cfg = pread_mode ? 1 : 0; }
+void lsm_mm_set_reads(int pread_mode){ __atomic_store_n(&g_reads_cfg, pread_mode ? 1 : 0, __ATOMIC_RELEASE); }
 int  lsm_mm_reads_pread(void){ return reads_pread(); }
 unsigned long long lsm_mm_pread_count(void){ return g_stat_pread; }
 unsigned long long lsm_mm_pread_cache_hits(void){ return g_stat_pcache_hit; }
-void lsm_mm_set_max_mapped_mb(unsigned long mb){ g_max_mapped_mb = mb; }
-unsigned long lsm_mm_max_mapped_mb(void){ return g_max_mapped_mb; }
+void lsm_mm_set_max_mapped_mb(unsigned long mb){ __atomic_store_n(&g_max_mapped_mb, mb, __ATOMIC_RELEASE); }
+unsigned long lsm_mm_max_mapped_mb(void){ return __atomic_load_n(&g_max_mapped_mb, __ATOMIC_ACQUIRE); }
 unsigned long long lsm_mm_advise_drops(void){ return g_stat_advise_drop; }
 
 /* Auto-tuned soft PSS cap (v0.5.0): 25% of host physical RAM, clamped to
@@ -249,14 +241,8 @@ static void slot_release(lsm_run_t *s);
 static __thread int g_enabled = -1;
 static int mm_enabled(void){
     if (g_enabled < 0) {
-#ifdef __APPLE__
-        g_enabled = 0;
-        const char *e = getenv("BMC_LSM_MMAP");
-        if (e && e[0] == '1') g_enabled = 1;
-#else
         const char *e = getenv("BMC_LSM_MMAP");
         g_enabled = (e && e[0] == '0') ? 0 : 1;
-#endif
     }
     return g_enabled;
 }
@@ -265,9 +251,11 @@ static int mm_enabled(void){
  * path (tests/test_lsm_mmap_diff.c). Disabling also drops the cache, so a
  * later re-enable cannot serve anything mapped under different state. */
 void lsm_mm_set_enabled(int on){
-    if (!on)
-        for (int i = 0; i < LSM_MM_SLOTS; i++)
+    if (!on && g_cache){
+        for (int i = 0; i < t_cache_high; i++)
             if (g_cache[i].valid) slot_release(&g_cache[i]);
+        t_cache_high = 0;
+    }
     g_enabled = on ? 1 : 0;
 }
 
@@ -281,7 +269,7 @@ void lsm_mm_stats(u64 *maps, u64 *hits, u64 *fallbacks){
 void lsm_mm_stats_reset(void){ g_stat_map = g_stat_hit = g_stat_fallback = 0; }
 
 /* Called from utxo_lsm_init / utxo_lsm_reload (bitcoin_utxo_lsm.asm). */
-void lsm_mm_invalidate_all(void){ g_epoch++; }
+void lsm_mm_invalidate_all(void){ (void)__atomic_add_fetch(&g_epoch, 1UL, __ATOMIC_RELEASE); }
 
 static void slot_release(lsm_run_t *s){
     if (s->base) { munmap((void*)s->base, s->len); s->base = NULL; }
@@ -290,22 +278,45 @@ static void slot_release(lsm_run_t *s){
 }
 
 /* MED-11: release per-thread cached run mmaps and FDs when a worker thread
- * exits so short-lived threads never leak up to LSM_MM_SLOTS descriptors/mmaps. */
+ * exits so short-lived threads never leak descriptors/mmaps. Heap-allocated
+ * per thread so static TLS stays compact (critical on macOS pthreads). */
 static pthread_key_t  g_mm_key;
 static pthread_once_t g_mm_key_once = PTHREAD_ONCE_INIT;
-static __thread int   g_mm_dtor_armed = 0;
 static void mm_thread_dtor(void *p){
     lsm_run_t *cache = (lsm_run_t*)p;
     if (!cache) return;
     for (int i = 0; i < LSM_MM_SLOTS; i++)
         if (cache[i].valid) slot_release(&cache[i]);
+    free(cache);
 }
-static void mm_key_init(void){ (void)pthread_key_create(&g_mm_key, mm_thread_dtor); }
-static void mm_arm_dtor(void){
-    if (g_mm_dtor_armed) return;
-    pthread_once(&g_mm_key_once, mm_key_init);
-    (void)pthread_setspecific(g_mm_key, g_cache);
-    g_mm_dtor_armed = 1;
+static void mm_key_init(void){
+    (void)pthread_key_create(&g_mm_key, mm_thread_dtor);
+    (void)pthread_key_create(&g_pcache_key, free);
+}
+static lsm_run_t *cache_get(void){
+    if (!g_cache){
+        g_cache = calloc(LSM_MM_SLOTS, sizeof *g_cache);
+        if (g_cache){
+            for (int i = 0; i < LSM_MM_SLOTS; i++) g_cache[i].fd = -1;
+            pthread_once(&g_mm_key_once, mm_key_init);
+            (void)pthread_setspecific(g_mm_key, g_cache);
+        }
+    }
+    return g_cache;
+}
+static lsm_pcache_ent_t *pcache_get(void){
+    if (!g_pcache){
+        g_pcache = calloc(LSM_PCACHE_SLOTS, sizeof *g_pcache);
+        if (g_pcache){
+            pthread_once(&g_mm_key_once, mm_key_init);
+            (void)pthread_setspecific(g_pcache_key, g_pcache);
+        }
+    }
+    return g_pcache;
+}
+static size_t mm_page_size(void){
+    long p = sysconf(_SC_PAGESIZE);
+    return (p > 0 && (p & (p - 1)) == 0) ? (size_t)p : 4096u;
 }
 
 static u32 rd32(const u8 *p){ u32 v; memcpy(&v, p, 4); return v; }
@@ -349,50 +360,68 @@ static int parse_header(lsm_run_t *s){
      * with sparse_n == 0, a sparse_off past the file let the scan run off the
      * mapping (SIGBUS) and one inside the header ended it before it began. */
     if (s->sparse_off && (s->sparse_off < s->records_start || s->sparse_off > s->len)) return -1;
+    u64 end = s->sparse_off ? s->sparse_off : (u64)s->len;
     if (s->sparse_n) {
-        u64 end;
-        if (__builtin_mul_overflow(s->sparse_n, (u64)SPARSE_ENT_SIZE, &end)) return -1;
-        if (__builtin_add_overflow(end, s->sparse_off, &end)) return -1;
+        u64 sp_bytes;
+        if (__builtin_mul_overflow(s->sparse_n, (u64)SPARSE_ENT_SIZE, &sp_bytes)) return -1;
+        if (__builtin_add_overflow(sp_bytes, s->sparse_off, &end)) return -1;
         if (end > s->len) return -1;
+    }
+    /* Verify CRC4 integrity trailer when present (header + sparse always; full
+     * file for runs <= 64 MiB so large runs avoid RSS page-fault storms).
+     * Return -2 on CRC mismatch so lookup fails closed (LSM_MM_ERR) instead of
+     * falling back to unchecked asm. */
+    if (s->sparse_off && s->len == end + 12 && rd32(s->base + end) == MAGIC_RUN_CRC4){
+        u32 want_hs = rd32(s->base + end + 4);
+        u32 want_full = rd32(s->base + end + 8);
+        u32 got_hs = bmc_crc32c(s->base, (size_t)s->header_size);
+        if (s->sparse_n)
+            got_hs = bmc_crc32c_update(got_hs, s->base + s->sparse_off, (size_t)(s->sparse_n * SPARSE_ENT_SIZE));
+        if (got_hs != want_hs) return -2;
+        if (end <= (64ULL << 20)){
+            u32 got_full = bmc_crc32c(s->base, (size_t)end);
+            if (got_full != want_full) return -2;
+        }
     }
     return 0;
 }
 
 /* Acquire a mapping for (run_no, gen), reusing the cache when possible. */
+static __thread int g_mm_last_corrupt = 0;
 static lsm_run_t *slot_get(u64 run_no, u64 gen){
-    if (t_epoch != g_epoch) {                 /* new LSM instance -- drop all */
-        for (int i = 0; i < LSM_MM_SLOTS; i++)
-            if (g_cache[i].valid) slot_release(&g_cache[i]);
-        t_epoch = g_epoch;
+    g_mm_last_corrupt = 0;
+    lsm_run_t *cache = cache_get();
+    if (!cache) return NULL;
+    unsigned long ep = __atomic_load_n(&g_epoch, __ATOMIC_ACQUIRE);
+    if (t_epoch != ep) {                      /* new LSM instance -- drop all */
+        for (int i = 0; i < t_cache_high; i++)
+            if (cache[i].valid) slot_release(&cache[i]);
+        t_cache_high = 0;
+        t_epoch = ep;
     }
-    /* 2026-09-24 (bmc_osx): FULLY ASSOCIATIVE, least-recently-used. The
-     * cache was direct-mapped (slot = run_no % 64) on the premise, in the
-     * header above, that ~12 live runs make collisions essentially absent.
-     * A mid-catchup manifest holds up to 24 runs with scattered numbers --
-     * 24 into 64 slots collide ~99% of the time -- and on the Mac Studio the
-     * 15 GB base run (9040) shared slot 16 with a fresh run (9232). A
-     * lookup checks the newer run, then finds an old coin in the base, so
-     * EVERY lookup unmapped and re-mapped both: about half the apply
-     * thread in munmap/open/mmap (tests/test_lsm_mm_collide: 2,001 maps for
-     * 2,000 lookups). A 64-entry scan is noise next to one syscall, and 64
-     * slots hold every live run (the manifest waits under 24 runs), so a
-     * live run is never evicted by another. A stale gen of this run_no is
-     * released on the spot. */
     g_tick++;
     lsm_run_t *s = NULL, *free_slot = NULL, *lru = NULL;
-    for (int i = 0; i < LSM_MM_SLOTS; i++) {
-        lsm_run_t *c = &g_cache[i];
-        if (!c->valid) { if (!free_slot) free_slot = c; continue; }
+    int free_idx = -1;
+    for (int i = 0; i < t_cache_high; i++) {
+        lsm_run_t *c = &cache[i];
+        if (!c->valid) { if (!free_slot) { free_slot = c; free_idx = i; } continue; }
         if (c->run_no == run_no) {
             if (c->gen == gen) { c->last_use = g_tick; g_stat_hit++; return c; }
             slot_release(c);                  /* stale gen: this run_no was reused */
-            if (!free_slot) free_slot = c;
+            if (!free_slot) { free_slot = c; free_idx = i; }
             continue;
         }
         if (!lru || c->last_use < lru->last_use) lru = c;
     }
-    s = free_slot ? free_slot : lru;
-    if (s->valid) slot_release(s);           /* all 64 live: evict the least recently used */
+    if (free_slot) {
+        s = free_slot;
+    } else if (t_cache_high < LSM_MM_SLOTS) {
+        free_idx = t_cache_high;
+        s = &cache[t_cache_high];
+    } else {
+        s = lru;
+    }
+    if (s->valid) slot_release(s);           /* all slots live: evict LRU */
 
     memset(s, 0, sizeof *s);
     s->fd = -1;
@@ -408,14 +437,28 @@ static lsm_run_t *slot_get(u64 run_no, u64 gen){
     void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0);
     if (m == MAP_FAILED) { close(fd); return NULL; }
 
+    int pr = reads_pread();
+    /* In mmap mode we do not need to keep the file descriptor open after
+     * mmap() succeeds (POSIX keeps the mapping pinned). Closing fd immediately
+     * avoids EMFILE under macOS default 256-fd limits with many worker threads. */
+    if (!pr) {
+        close(fd);
+        fd = -1;
+    }
+
     s->fd   = fd;
     s->base = (const u8*)m;
     s->len  = (size_t)st.st_size;
     /* pread mode: the records are never read through this mapping, and a
      * Bloom or sparse touch must not fault the records around it in */
-    if (reads_pread()) (void)madvise(m, (size_t)st.st_size, MADV_RANDOM);
+    if (pr) (void)madvise(m, (size_t)st.st_size, MADV_RANDOM);
 
-    if (parse_header(s) != 0) { slot_release(s); return NULL; }
+    int ph = parse_header(s);
+    if (ph != 0) {
+        if (ph == -2) g_mm_last_corrupt = 1;
+        slot_release(s);
+        return NULL;
+    }
 
     /* The file's own generation must be the one the manifest promised.
      * Guards against a run_no whose file was replaced underneath us. */
@@ -424,24 +467,24 @@ static lsm_run_t *slot_get(u64 run_no, u64 gen){
     s->run_no   = run_no;
     s->valid    = 1;
     s->last_use = g_tick;
-    mm_arm_dtor();
+    if (free_idx >= t_cache_high) t_cache_high = free_idx + 1;
     g_stat_map++;
 
     /* v0.3.0: Bounded mmap PSS budget. If total mapped bytes across cached
      * runs exceed g_max_mapped_mb, advise the kernel to release cold record
      * pages (keeping header, Bloom filter, and sparse index resident). */
-    unsigned long max_mb = g_max_mapped_mb;
-    if (max_mb > 0 && !reads_pread()){
+    unsigned long max_mb = __atomic_load_n(&g_max_mapped_mb, __ATOMIC_ACQUIRE);
+    if (max_mb > 0 && !pr){
         u64 total_bytes = 0;
-        for (int i = 0; i < LSM_MM_SLOTS; i++)
-            if (g_cache[i].valid) total_bytes += (u64)g_cache[i].len;
+        for (int i = 0; i < t_cache_high; i++)
+            if (cache[i].valid) total_bytes += (u64)cache[i].len;
         u64 cap_bytes = (u64)max_mb << 20;
         if (total_bytes > cap_bytes){
-            size_t ps = 4096;
+            size_t ps = mm_page_size();
             lsm_run_t *cold = NULL;
             u64 cold_a = 0, cold_b = 0;
-            for (int i = 0; i < LSM_MM_SLOTS; i++){
-                lsm_run_t *c = &g_cache[i];
+            for (int i = 0; i < t_cache_high; i++){
+                lsm_run_t *c = &cache[i];
                 if (!c->valid || c == s || !c->base) continue;
                 u64 rec_end = c->sparse_off ? c->sparse_off : (u64)c->len;
                 if (rec_end <= c->records_start) continue;
@@ -511,29 +554,50 @@ static int cmp_key(const u8 *a, const u8 *b){ return memcmp(a, b, KEY_SIZE); }
  * rec_end. NULL = the read came up short (a truncated run): fall back. */
 static const u8 *rec_at(lsm_run_t *s, u64 pos, u64 need, u64 rec_end, int pr){
     if (!pr) return s->base + pos;
-    if (t_pcache_epoch != g_epoch){ pcache_clear(); t_pcache_epoch = g_epoch; }
+    if (s->fd < 0){
+        /* Slot was originally mapped in mmap mode and runtime switched to pread:
+         * lazily reopen the run file and verify its header/size matches. */
+        char path[32];
+        snprintf(path, sizeof path, "utxo_run_%06u.dat", (unsigned)s->run_no);
+        int fd = open(path, O_RDONLY);
+        if (fd < 0) return NULL;
+        struct stat st;
+        u8 hdr[12];
+        if (fstat(fd, &st) != 0 || (size_t)st.st_size != s->len ||
+            pread(fd, hdr, sizeof hdr, 0) != (ssize_t)sizeof hdr ||
+            rd64(hdr + 4) != s->gen){
+            close(fd);
+            return NULL;
+        }
+        s->fd = fd;
+    }
+    unsigned long ep = __atomic_load_n(&g_epoch, __ATOMIC_ACQUIRE);
+    if (t_pcache_epoch != ep){ pcache_clear(); t_pcache_epoch = ep; }
     /* Fast path: single-page hit in per-thread 1 MiB 4 KiB block cache */
     u64 pg = pos & ~((u64)LSM_PCACHE_PAGE - 1);
     u64 off_in_pg = pos - pg;
     if (off_in_pg + need <= LSM_PCACHE_PAGE){
-        unsigned slot = (unsigned)((s->run_no * 2654435761ULL ^ (pg >> 12)) & (LSM_PCACHE_SLOTS - 1));
-        lsm_pcache_ent_t *e = &g_pcache[slot];
-        if (e->valid && e->run_no == s->run_no && e->gen == s->gen &&
-            e->page_off == pg && off_in_pg + need <= e->page_len){
-            g_stat_pcache_hit++;
-            return e->data + off_in_pg;
-        }
-        u64 want_pg = LSM_PCACHE_PAGE;
-        if (pg + want_pg > rec_end) want_pg = rec_end - pg;
-        if (want_pg >= off_in_pg + need){
-            ssize_t got = pread(s->fd, e->data, (size_t)want_pg, (off_t)pg);
-            g_stat_pread++;
-            if (got >= (ssize_t)(off_in_pg + need)){
-                e->valid = 1; e->run_no = s->run_no; e->gen = s->gen;
-                e->page_off = pg; e->page_len = (u32)got;
+        lsm_pcache_ent_t *pc = pcache_get();
+        if (pc){
+            unsigned slot = (unsigned)((s->run_no * 2654435761ULL ^ (pg >> 12)) & (LSM_PCACHE_SLOTS - 1));
+            lsm_pcache_ent_t *e = &pc[slot];
+            if (e->valid && e->run_no == s->run_no && e->gen == s->gen &&
+                e->page_off == pg && off_in_pg + need <= e->page_len){
+                g_stat_pcache_hit++;
                 return e->data + off_in_pg;
             }
-            e->valid = 0;
+            u64 want_pg = LSM_PCACHE_PAGE;
+            if (pg + want_pg > rec_end) want_pg = rec_end - pg;
+            if (want_pg >= off_in_pg + need){
+                ssize_t got = pread(s->fd, e->data, (size_t)want_pg, (off_t)pg);
+                g_stat_pread++;
+                if (got >= (ssize_t)(off_in_pg + need)){
+                    e->valid = 1; e->run_no = s->run_no; e->gen = s->gen;
+                    e->page_off = pg; e->page_len = (u32)got;
+                    return e->data + off_in_pg;
+                }
+                e->valid = 0;
+            }
         }
     }
     if (g_win_fd == s->fd && g_win_len && pos >= g_win_pos && pos + need <= g_win_pos + g_win_len)
@@ -568,7 +632,7 @@ static long lookup_body(u64 run_no, u64 gen, const u8 *txid, u32 index,
                         const u8 **out_script, u32 *out_slen)
 {
     lsm_run_t *s = slot_get(run_no, gen);
-    if (!s) return LSM_MM_FALLBACK;
+    if (!s) return g_mm_last_corrupt ? LSM_MM_ERR : LSM_MM_FALLBACK;
 
     u8 key[KEY_SIZE];
     memcpy(key, txid, 32);

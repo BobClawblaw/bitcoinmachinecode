@@ -20,6 +20,7 @@
 #include "crypto_poly1305.h"
 #include "crypto_chacha20.h"
 #include "daemon/secure_zero.h"   /* CRY-4: key material is wiped with a barrier */
+#include "bmc_ctgrind.h"
 
 static unsigned rd32le(const unsigned char* p){
     return (unsigned)p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24);
@@ -213,7 +214,9 @@ int chacha20poly1305_decrypt(unsigned char* out,
     secure_zero(polykey, sizeof polykey);
     /* AUTHENTICATE BEFORE DECRYPTING. Writing plaintext for a bad tag hands
      * an attacker a decryption oracle even if the caller checks the return. */
-    if (!poly1305_verify(want, tag)){ secure_zero(&c, sizeof c); return 0; }
+    int tag_ok = poly1305_verify(want, tag);
+    BMC_CT_DECLASSIFY(&tag_ok, sizeof tag_ok);
+    if (!tag_ok){ secure_zero(&c, sizeof c); return 0; }
     chacha20_seek(&c, nonce, 1);
     if (clen) chacha20_crypt(&c, cipher, out, clen);
     secure_zero(&c, sizeof c);

@@ -1009,7 +1009,8 @@ node_serve_loop:
     mov  rax, [s_ivn]
     mov  [s_cnt], rax         ; item counter (validated entry count)
     mov  rax, [s_ivo]
-    add  rax, pl_buf
+    lea  rcx, [rel pl_buf]
+    add  rax, rcx
     mov  [s_ptr], rax         ; first entry (past the real CompactSize)
     jmp  .gd_loop
 .gd_toobig:
@@ -1549,12 +1550,14 @@ node_serve_loop:
     ; wiping libc's stdout/stderr globals and crashing main's printf once the
     ; loop had run a few headers. Must load the 80-header length into RDX.
     mov  rdx, [s_p]
-    lea  rdi, [hp_buf + rdx]
+    lea  rdi, [rel hp_buf]
+    add  rdi, rdx
     lea  rsi, [sb_buf]
     mov  rdx, 80             ; memcpy_len length argument (RDX)
     call memcpy_len
     mov  rdx, [s_p]
-    mov  byte [hp_buf + rdx + 80], 0
+    lea  rax, [rel hp_buf]
+    mov  byte [rax + rdx + 80], 0
     add  qword [s_p], 81
     mov  rax, [s_n]
     inc  rax
@@ -1585,11 +1588,12 @@ node_serve_loop:
     mov  r12, rax            ; c*81 = bytes to move
     imul r12, 81
     mov  r13, 0              ; i
+    lea  r14, [rel hp_buf]
 .gh_compact:
     cmp  r13, r12
     jae  .gh_compact_done
-    mov  al, [hp_buf+3+r13]
-    mov  [hp_buf+1+r13], al
+    mov  al, [r14+3+r13]
+    mov  [r14+1+r13], al
     inc  r13
     jmp  .gh_compact
 .gh_compact_done:
@@ -1760,15 +1764,17 @@ node_serve_loop:
     ; 500 blocks nobody has; the tip announce (node_announce_tip) had the same
     ; bug until 2026-09-19.
     mov  rdx, [s_p]
-    mov  dword [hp_buf + rdx], 2
+    lea  rcx, [rel hp_buf]
+    add  rcx, rdx
+    mov  dword [rcx], 2
     mov  rax, [sb_buf + 0x200000]
-    mov  [hp_buf + rdx + 4], rax
+    mov  [rcx + 4], rax
     mov  rax, [sb_buf + 0x200000 + 8]
-    mov  [hp_buf + rdx + 12], rax
+    mov  [rcx + 12], rax
     mov  rax, [sb_buf + 0x200000 + 16]
-    mov  [hp_buf + rdx + 20], rax
+    mov  [rcx + 20], rax
     mov  rax, [sb_buf + 0x200000 + 24]
-    mov  [hp_buf + rdx + 28], rax
+    mov  [rcx + 28], rax
     add  qword [s_p], 36
     mov  rax, [s_n]
     inc  rax
@@ -1811,11 +1817,12 @@ node_serve_loop:
     ; bytes = n*36
     imul rax, 36
     xor  rcx, rcx
+    lea  rsi, [rel hp_buf]
 .gb_comp:
     cmp  rcx, rax
     jae  .gb_comp_done
-    mov  dl, [hp_buf + 3 + rcx]
-    mov  [hp_buf + 1 + rcx], dl
+    mov  dl, [rsi + 3 + rcx]
+    mov  [rsi + 1 + rcx], dl
     inc  rcx
     jmp  .gb_comp
 .gb_comp_done:
@@ -1931,7 +1938,8 @@ node_serve_loop:
     ; payload cursor bound: pl_buf + s_plen in a named slot (rbx/rcx/rdx/rsi
     ; are clobbered by the block lookup below; the slot survives it and any
     ; future callee).
-    lea  rax, [pl_buf + rax]
+    lea  rcx, [rel pl_buf]
+    add  rax, rcx
     mov  [gbt_payload_end], rax
     ; count varint at pl_buf+32
     lea  rbx, [pl_buf+32]      ; cursor (rbx is free, outer counter in r15/rbp)
@@ -1994,7 +2002,8 @@ node_serve_loop:
     ; entered <= 512 and decrements per store (Core rejects an index >=
     ; block.vtx.size() at reply time; block_tx_at below fails the same way).
     mov  rdx, [s_idxn]
-    mov  word [s_idxbuf + rdx*2], ax
+    lea  rsi, [rel s_idxbuf]
+    mov  word [rsi + rdx*2], ax
     inc  qword [s_idxn]
     ; shift = index + 1
     inc  rax
@@ -2070,7 +2079,8 @@ node_serve_loop:
     jae  .gbkt_send
     ; block_tx_at(sb_buf, blen, idx, out_ptr=rcx, out_len=r8)
     ;   out_ptr -> s_fh (slot), out_len -> s_blen (slot); args in regs
-    movzx rdx, word [s_idxbuf + rax*2]   ; index
+    lea  rdx, [rel s_idxbuf]
+    movzx rdx, word [rdx + rax*2]        ; index
     lea  rdi, [sb_buf]                    ; blockbuf
     mov  rsi, [s_blen_spill]              ; blen  (preserved block length)
     lea  rcx, [s_txptr]                   ; out_ptr
@@ -2083,7 +2093,8 @@ node_serve_loop:
     jz   .gbkt_done
     ; dst = bt_buf + s_p ; src = s_txptr ; n = s_txlen
     mov  rax, [s_p]
-    lea  rdi, [bt_buf + rax]
+    lea  rdi, [rel bt_buf]
+    add  rdi, rax
     mov  rsi, [s_txptr]
     mov  rdx, [s_txlen]
     ; NET-1 / CRIT-01: compare the byte offset (s_p + s_txlen) against bt_buf

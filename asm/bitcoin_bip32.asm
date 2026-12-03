@@ -207,11 +207,10 @@ bip32_ckd_priv:
     mov  r8, 37
     call hmac_sha512
 
-    ; ---- validate IL (first 32 bytes of I) : 0 < IL < n ----
+    ; ---- validate IL (first 32 bytes of I) : 0 < IL < n (branchless capture) ----
     lea  rdi, [rbp-0x98]
     call scalar_small_nonzero
-    test eax, eax
-    jz   .invalid
+    mov  byte [rbp-0x117], al       ; save ok1 (0 or 1); checked branchlessly at end
 
     ; ---- copy parent k_par and c_par ----
     mov  rsi, r12
@@ -287,16 +286,21 @@ bip32_ckd_priv:
     inc  rcx
     cmp  rcx, 32
     jb   .ocp
-    ; validate child key: 0 < k_i < n
+    ; validate child key: 0 < k_i < n and combine with ok1 branchlessly
     mov  rdi, rbx
     call scalar_small_nonzero
-    test eax, eax
-    jz   .invalid
-
-    mov  eax, 1
-    jmp  .done
-.invalid:
-    xor  eax, eax
+    movzx edx, byte [rbp-0x117]
+    and  eax, edx                   ; eax = ok1 & ok2 (0 or 1), zero branches
+    ; Zero k_out and c_out branchlessly if invalid (mask = 0xFF if valid else 0x00)
+    mov  dl, al
+    neg  dl
+    xor  rcx, rcx
+.mask_out:
+    and  byte [rbx+rcx], dl
+    and  byte [r15+rcx], dl
+    inc  rcx
+    cmp  rcx, 32
+    jb   .mask_out
 .done:
     ; Wipe all secret stack locals [rbp-0x138..rbp-0x31] (sum, carry, diff, kpar, I, inp).
     xor  edx, edx

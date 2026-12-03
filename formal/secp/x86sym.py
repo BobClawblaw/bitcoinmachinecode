@@ -1011,6 +1011,15 @@ class Machine:
         elif mn.startswith('j') and mn[1:] in CC:
             tgt = int(rest.split()[0], 16)
             return self.branch(st, CC[mn[1:]](F), tgt, nxt)
+        elif mn == 'clc':
+            st.flags['CF'] = False
+        elif mn == 'stc':
+            st.flags['CF'] = True
+        elif mn == 'loop':
+            tgt = int(rest.split()[0], 16)
+            rcx = p_sub(self.reg_read(st, 'rcx'), 1, 64)
+            st.regs['rcx'] = rcx
+            return self.branch(st, b_not(p_eq(rcx, 0, 64)), tgt, nxt)
         elif mn in ('rcr', 'rcl'):
             d, s = ops
             w = width(d)

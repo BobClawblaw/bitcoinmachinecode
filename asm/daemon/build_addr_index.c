@@ -95,8 +95,9 @@ int main(int argc, char** argv) {
     u64 bloom_bytes = bloom_bits/8;
     u64 records_start = 44 + bloom_bytes;
     u64 records_end = sparse_off;
-    fprintf(stderr, "[addridx] run=%s size=%lu gen=%lu nrec=%lu records=[%lu,%lu)\n",
-            run_path, fsize, gen, nrec, records_start, records_end);
+    fprintf(stderr, "[addridx] run=%s size=%llu gen=%llu nrec=%llu records=[%llu,%llu)\n",
+            run_path, (unsigned long long)fsize, (unsigned long long)gen, (unsigned long long)nrec,
+            (unsigned long long)records_start, (unsigned long long)records_end);
 
     char tmpdir[256]; snprintf(tmpdir, sizeof tmpdir, "%s.buckets", out_path);
     if (mkdir(tmpdir, 0755) != 0 && errno != EEXIST) { perror("mkdir"); return 1; }
@@ -141,17 +142,19 @@ int main(int argc, char** argv) {
             n_del++;
             off += 37;
         } else {
-            fprintf(stderr, "[addridx] FATAL: unknown record type %u at off=%lu\n", type, off);
+            fprintf(stderr, "[addridx] FATAL: unknown record type %u at off=%llu\n", type, (unsigned long long)off);
             return 1;
         }
         if ((n_push + n_del) % 50000000 == 0 && (n_push + n_del) > 0) {
-            fprintf(stderr, "[addridx] pass1: %lu push %lu del %lu indexed %lu skipped (%.0fs)\n",
-                    n_push, n_del, n_indexed, n_skipped, now_s()-t0);
+            fprintf(stderr, "[addridx] pass1: %llu push %llu del %llu indexed %llu skipped (%.0fs)\n",
+                    (unsigned long long)n_push, (unsigned long long)n_del,
+                    (unsigned long long)n_indexed, (unsigned long long)n_skipped, now_s()-t0);
         }
     }
     for (int i = 0; i < NBUCKETS; i++) fclose(bucket_f[i]);
-    fprintf(stderr, "[addridx] pass1 done: %lu push %lu del %lu indexed %lu skipped (%.1fs)\n",
-            n_push, n_del, n_indexed, n_skipped, now_s()-t0);
+    fprintf(stderr, "[addridx] pass1 done: %llu push %llu del %llu indexed %llu skipped (%.1fs)\n",
+            (unsigned long long)n_push, (unsigned long long)n_del,
+            (unsigned long long)n_indexed, (unsigned long long)n_skipped, now_s()-t0);
     munmap(base, fsize);
 
     /* ---- pass 2: sort each bucket, append to final output, sample sparse index ---- */
@@ -164,7 +167,7 @@ int main(int argc, char** argv) {
 
     u64 max_bucket = 0; for (int i=0;i<NBUCKETS;i++) if (bucket_counts[i] > max_bucket) max_bucket = bucket_counts[i];
     addr_rec* buf = malloc((size_t)max_bucket * sizeof(addr_rec));
-    if (max_bucket && !buf) { fprintf(stderr, "malloc(%lu recs) failed\n", max_bucket); return 1; }
+    if (max_bucket && !buf) { fprintf(stderr, "malloc(%llu recs) failed\n", (unsigned long long)max_bucket); return 1; }
 
     sparse_ent* sparse = malloc((size_t)(n_indexed/SPARSE_STRIDE + NBUCKETS + 2) * sizeof(sparse_ent));
     if (!sparse) { fprintf(stderr, "sparse malloc failed\n"); return 1; }
@@ -194,7 +197,7 @@ int main(int argc, char** argv) {
             cur_off += sizeof(addr_rec);
             global_idx++;
         }
-        if ((i % 32) == 0) fprintf(stderr, "[addridx] pass2: bucket %d/%d done (%lu recs, %.0fs)\n", i, NBUCKETS, c, now_s()-t1);
+        if ((i % 32) == 0) fprintf(stderr, "[addridx] pass2: bucket %d/%d done (%llu recs, %.0fs)\n", i, NBUCKETS, (unsigned long long)c, now_s()-t1);
     }
     free(buf);
 
@@ -215,7 +218,7 @@ int main(int argc, char** argv) {
     close(outfd);
     rmdir(tmpdir);
 
-    fprintf(stderr, "[addridx] DONE: %lu records indexed, sparse_n=%lu, sparse_off=%lu, total=%.1fs\n",
-            global_idx, sparse_count, sparse_off_final, now_s()-t0);
+    fprintf(stderr, "[addridx] DONE: %llu records indexed, sparse_n=%llu, sparse_off=%llu, total=%.1fs\n",
+            (unsigned long long)global_idx, (unsigned long long)sparse_count, (unsigned long long)sparse_off_final, now_s()-t0);
     return 0;
 }

@@ -436,8 +436,11 @@ _point_scalar_mul_gen_ct:
     mov   x0, x19
     add   x1, sp, #32
     bl    _pointh_to_jac
-    stp   xzr, xzr, [sp, #0]              /* wipe secret scalar kb */
+    stp   xzr, xzr, [sp, #0]              /* wipe secret scalar kb and T */
     stp   xzr, xzr, [sp, #16]
+    .irp off, 128, 144, 160, 176, 192, 208
+    stp   xzr, xzr, [sp, #\off]
+    .endr
     add   sp, sp, #224
     ldr   x23, [sp], #16
     ldp   x21, x22, [sp, #32]
@@ -481,8 +484,11 @@ _point_scalar_mul_win_ct:
     mov   x0, x19
     add   x1, sp, #96
     bl    _pointh_to_jac
-    stp   xzr, xzr, [sp, #0]              /* wipe secret scalar kb */
+    stp   xzr, xzr, [sp, #0]              /* wipe secret scalar kb and T */
     stp   xzr, xzr, [sp, #16]
+    .irp off, 192, 208, 224, 240, 256, 272
+    stp   xzr, xzr, [sp, #\off]
+    .endr
     add   sp, sp, #1824
     ldp   x23, x24, [sp], #16
     ldp   x21, x22, [sp, #32]
@@ -606,10 +612,13 @@ _point_scalar_mul_glv_ct:
     mov   x1, x20
     mov   x2, x21
     bl    _point_scalar_mul_win_ct
-8:  stp   xzr, xzr, [sp, #0]              /* the split scalars held a secret */
+8:  stp   xzr, xzr, [sp, #0]              /* wipe r1, r2, T, and t (held k_red / n-r) */
     stp   xzr, xzr, [sp, #16]
     stp   xzr, xzr, [sp, #32]
     stp   xzr, xzr, [sp, #48]
+    .irp off, 160, 176, 192, 208, 224, 240, 384, 400
+    stp   xzr, xzr, [sp, #\off]
+    .endr
     add   sp, sp, #3488
     ldp   x25, x26, [sp], #16
     ldp   x23, x24, [sp, #48]
@@ -1019,11 +1028,12 @@ _point_scalar_mul_glvj_ct:
     mov   x1, x20
     mov   x2, x21
     bl    _point_scalar_mul_win_ct
-8:  /* the scalars and the selected digits' points held secrets */
+8:  /* the scalars, selected digits' points, and neg mask held secrets */
     add   x9, sp, #96
     .irp off, 0, 16, 32, 48, 64, 80, 96, 112, 128, 144
     stp   xzr, xzr, [x9, #\off]
     .endr
+    str   xzr, [sp, #544]
     add   sp, sp, #3136
     ldp   x25, x26, [sp], #16
     ldp   x23, x24, [sp, #48]

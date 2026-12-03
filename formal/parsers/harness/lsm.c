@@ -15,6 +15,18 @@
 #include <string.h>
 #include "nd.h"
 #include "fileio.h"
+/* bmc_crc32c_update bit-level loop is proved separately in P-UNDOV3; here we
+ * abstract its digest to a bounds-checked nondeterministic oracle so CBMC stays
+ * well inside the 8 GiB memory cap while still checking every pointer/length. */
+#define BMC_CRC32C_H
+static inline uint32_t bmc_crc32c_update(uint32_t crc, const void* data, size_t len){
+    (void)crc;
+    CHECK(len == 0 || __CPROVER_r_ok(data, len), "crc32c input readable");
+    return nondet_uint();
+}
+static inline uint32_t bmc_crc32c(const void* data, size_t len){
+    return bmc_crc32c_update(0u, data, len);
+}
 #include SRC
 int main(void){
     fio_init();

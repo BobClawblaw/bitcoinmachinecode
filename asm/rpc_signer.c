@@ -1,20 +1,19 @@
 /* rpc_signer.c -- the external signer interface (Core's -signer / HWI).
  *
  * Core's model: the operator names a signing program with -signer=<cmd>
- * (in practice HWI), and the node shells out to it -- `<cmd> enumerate` to
+ * (in practice HWI), and the node runs it directly -- `<cmd> enumerate` to
  * list hardware signers, `<cmd> --fingerprint <fp> displayaddress --desc
- * <descriptor>` to show an address on the device. The program's stdout is
- * JSON. This module does exactly that and nothing more: the OPERATOR chose
- * the command in bitcoin.conf, the node never invents one, and with no
- * signer configured the methods answer with Core's exact error text.
+ * <descriptor>` to show an address on the device, and `<cmd> signtx <psbt>`
+ * to sign a PSBT. The program's stdout is JSON.
  *
- * ARGUMENT QUOTING is the one sharp edge. The descriptor reaches a shell,
- * and descriptors legitimately contain (), ', # and *. Every argument is
- * therefore single-quoted with embedded single quotes rewritten as '\''
- * (the POSIX idiom), so no descriptor byte is ever interpreted by the
- * shell. The command string itself is the operator's own configuration and
- * is deliberately NOT quoted -- like Core, `signer=hwi --testnet` is a
- * command line, not a path. */
+ * ZERO-SHELL EXECUTION (v0.8.0):
+ * Previously this module formatted arguments with POSIX single-quotes and
+ * invoked `/bin/sh -c` (which mapped to `cmd.exe /d /s /c` on Windows where
+ * single quotes are not quote delimiters). We now split the operator's
+ * `-signer=<cmd>` into an explicit `argv[]` array, resolve the executable in
+ * the parent via PATH, and invoke `execve(exe, argv, environ)` directly with
+ * every runtime argument (fingerprint, descriptor, PSBT) passed as a raw argv
+ * element. No shell or cmd.exe ever parses untrusted or descriptor bytes. */
 
 #define _GNU_SOURCE 1   /* pipe2, __WCLONE */
 #include "rpc_signer.h"
@@ -63,7 +62,7 @@ extern char** environ;
  * the clone, and they make raw system calls only: the daemon is threaded,
  * and a lock another thread held at the clone (malloc's, glibc's fork
  * handlers) stays held in the copy. */
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(BMC_WIN)
 /* bmc_osx: Darwin has no clone(), no exit-signal-free child and no
  * __WCLONE, so the keeper is an ordinary fork() child and the daemon's
  * waitpid(-1) reaper may take it. Its result therefore does not travel
@@ -82,11 +81,10 @@ static int signer_pipe(int p[2]){
         close(p[0]); close(p[1]); return -1; }
     return 0;
 }
-static pid_t signer_spawn(const char* cmd, int* rfd){
+static pid_t signer_spawn(const char* exe, char* const argv[], int* rfd){
     int pfd[2], sfd[2];
     if (signer_pipe(pfd) != 0) return -1;
     if (signer_pipe(sfd) != 0){ close(pfd[0]); close(pfd[1]); return -1; }
-    char* argv[] = { (char*)"sh", (char*)"-c", (char*)cmd, NULL };
     sigset_t none; sigemptyset(&none);
     struct sigaction dfl; memset(&dfl, 0, sizeof dfl); dfl.sa_handler = SIG_DFL; sigemptyset(&dfl.sa_mask);
     long maxfd = sysconf(_SC_OPEN_MAX); if (maxfd < 0 || maxfd > 65536) maxfd = 65536;
@@ -101,7 +99,7 @@ static pid_t signer_spawn(const char* cmd, int* rfd){
         if (g == 0){
             if (dup2(pfd[1], 1) < 0) _exit(127);
             signer_close_from3(maxfd, -1);
-            execve("/bin/sh", argv, environ);
+            execve(exe, argv, environ);
             _exit(127);
         }
         signer_close_from3(maxfd, sfd[1]);   /* the output pipe too: EOF is the shell's to give */
@@ -143,10 +141,9 @@ static void signer_close_from3(long maxfd){
     if (syscall(SYS_close_range, 3U, ~0U, 0U) != 0)
         for (long fd = 3; fd < maxfd; fd++) close((int)fd);
 }
-static pid_t signer_spawn(const char* cmd, int* rfd){
+static pid_t signer_spawn(const char* exe, char* const argv[], int* rfd){
     int pfd[2];
     if (pipe2(pfd, O_CLOEXEC) != 0) return -1;
-    char* argv[] = { (char*)"sh", (char*)"-c", (char*)cmd, NULL };
     sigset_t none; sigemptyset(&none);
     struct sigaction dfl; memset(&dfl, 0, sizeof dfl); dfl.sa_handler = SIG_DFL; sigemptyset(&dfl.sa_mask);
     struct rlimit nocore = { 0, 0 };
@@ -163,7 +160,7 @@ static pid_t signer_spawn(const char* cmd, int* rfd){
         if (g == 0){
             if (dup2(pfd[1], 1) < 0) _exit(127);
             signer_close_from3(maxfd);
-            execve("/bin/sh", argv, environ);
+            execve(exe, argv, environ);
             _exit(127);
         }
         signer_close_from3(maxfd);           /* the pipe too: EOF is the shell's to give */
@@ -208,29 +205,81 @@ void rpc_signer_set_cmd(const char* cmd){
 }
 int rpc_signer_configured(void){ return g_signer_cmd[0] != 0; }
 
-/* single-quote `in` for a POSIX shell into out; 0 if it does not fit */
-static int sq(const char* in, char* out, unsigned long cap){
-    unsigned long o = 0;
-    if (o + 1 >= cap) return 0;
-    out[o++] = '\'';
-    for (const char* p = in; *p; p++){
-        if (*p == '\''){
-            if (o + 4 >= cap) return 0;
-            out[o++]='\''; out[o++]='\\'; out[o++]='\''; out[o++]='\'';
-        } else {
-            if (o + 1 >= cap) return 0;
-            out[o++] = *p;
+/* Split operator's `-signer=<cmd>` into argv tokens (supports spaces, single
+ * quotes, double quotes, and backslash escapes; NO shell execution).
+ * Returns token count (>0), or -1 on unterminated quote / overflow. */
+#define SIGNER_MAX_BASE_ARGV 32
+static int signer_split_cmd(const char* cmd, char* buf, size_t bufcap,
+                            char* argv[], int max_argv){
+    if (!cmd || !cmd[0] || bufcap < 2 || max_argv < 2) return -1;
+    size_t bi = 0;
+    int argc = 0;
+    const char* p = cmd;
+    while (*p){
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (!*p) break;
+        if (argc >= max_argv) return -1;
+        argv[argc++] = buf + bi;
+        int in_sq = 0, in_dq = 0;
+        while (*p){
+            char c = *p;
+            if (!in_sq && !in_dq && (c == ' ' || c == '\t' || c == '\r' || c == '\n')) break;
+            if (!in_dq && c == '\''){ in_sq = !in_sq; p++; continue; }
+            if (!in_sq && c == '"'){ in_dq = !in_dq; p++; continue; }
+            if (!in_sq && c == '\\' && p[1]){
+                p++;
+                c = *p;
+            }
+            if (bi + 2 >= bufcap) return -1;
+            buf[bi++] = c;
+            p++;
         }
+        if (in_sq || in_dq) return -1;
+        if (bi + 1 >= bufcap) return -1;
+        buf[bi++] = 0;
     }
-    if (o + 2 >= cap) return 0;
-    out[o++] = '\''; out[o] = 0;
+    return argc > 0 ? argc : -1;
+}
+
+/* Resolve `prog` to an executable path in the parent BEFORE fork/clone so the
+ * child only needs async-signal-safe execve(). If `prog` contains '/' or '\',
+ * use it directly; otherwise search PATH. */
+static int signer_resolve_exe(const char* prog, char* out, size_t cap){
+    if (!prog || !prog[0] || cap < 2) return 0;
+    if (strchr(prog, '/') || strchr(prog, '\\')){
+        size_t n = strlen(prog);
+        if (n >= cap) return 0;
+        memcpy(out, prog, n + 1);
+        return 1;
+    }
+    const char* path = getenv("PATH");
+    if (!path || !path[0]) path = "/usr/local/bin:/usr/bin:/bin";
+    const char* p = path;
+    while (*p){
+        const char* sep = strchr(p, ':');
+        size_t dlen = sep ? (size_t)(sep - p) : strlen(p);
+        if (dlen == 0){
+            int n = snprintf(out, cap, "./%s", prog);
+            if (n > 0 && (size_t)n < cap && access(out, X_OK) == 0) return 1;
+        } else if (dlen + 1 + strlen(prog) + 1 <= cap){
+            memcpy(out, p, dlen);
+            out[dlen] = '/';
+            strcpy(out + dlen + 1, prog);
+            if (access(out, X_OK) == 0) return 1;
+        }
+        if (!sep) break;
+        p = sep + 1;
+    }
+    /* Fall back to raw prog name (on Windows ws_exec handles .exe / BMC_WIN_BINDIR) */
+    size_t n = strlen(prog);
+    if (n >= cap) return 0;
+    memcpy(out, prog, n + 1);
     return 1;
 }
 
-/* Run the signer with `args` appended, capture stdout (bounded), parse as
- * JSON. Returns the parsed value (caller rj_free), or NULL with *em set.
- * stderr is left attached to the daemon's own stderr so a signer's
- * diagnostics land in the log rather than vanishing. */
+/* Run the signer with explicit `extra_argv[0..extra_argc-1]` appended, capture
+ * stdout (bounded), parse as JSON. Returns the parsed value (caller rj_free),
+ * or NULL with *em set. No shell is ever invoked. */
 static long long signer_now_ms(void){
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
@@ -238,31 +287,37 @@ static long long signer_now_ms(void){
 
 #define SIGNER_MAX_OUT (512u * 1024u)
 
-static rj_val* signer_run(const char* args, long* ec, const char** em){
+static rj_val* signer_run_argv(const char* const extra_argv[], int extra_argc,
+                               long* ec, const char** em){
     static __thread char errbuf[256];
     if (!g_signer_cmd[0]){
         *ec = -1; *em = "Error: restart bitcoind with -signer=<cmd>";
         return NULL;
     }
-    size_t clen = strlen(g_signer_cmd), alen = strlen(args);
-    if (clen > 512u * 1024u || alen > 512u * 1024u || clen + alen + 4 > 512u * 1024u){
-        *ec = -1; *em = "signer command too long"; return NULL;
+    char cmdbuf[1024];
+    char* argv[SIGNER_MAX_BASE_ARGV + 16];
+    int base_argc = signer_split_cmd(g_signer_cmd, cmdbuf, sizeof cmdbuf, argv, SIGNER_MAX_BASE_ARGV);
+    if (base_argc <= 0 || extra_argc < 0 || extra_argc > 14){
+        *ec = -1; *em = "invalid -signer command configuration"; return NULL;
     }
-    char* cmd = (char*)malloc(clen + alen + 2);
-    if (!cmd){ *ec = -1; *em = "out of memory"; return NULL; }
-    memcpy(cmd, g_signer_cmd, clen);
-    cmd[clen] = ' ';
-    memcpy(cmd + clen + 1, args, alen + 1);
+    for (int i = 0; i < extra_argc; i++)
+        argv[base_argc + i] = (char*)extra_argv[i];
+    argv[base_argc + extra_argc] = NULL;
+
+    char exe_path[1024];
+    if (!signer_resolve_exe(argv[0], exe_path, sizeof exe_path)){
+        *ec = -1; *em = "signer executable path too long"; return NULL;
+    }
+
     char* out = (char*)malloc(SIGNER_MAX_OUT);
-    if (!out){ free(cmd); *ec = -1; *em = "out of memory"; return NULL; }
+    if (!out){ *ec = -1; *em = "out of memory"; return NULL; }
     /* H-17: release g_exec_lock while waiting for the external signer process
      * so a slow/hung hardware signer never freezes the entire RPC server, and
      * enforce a bounded deadline via poll() + SIGTERM/SIGKILL cleanup. */
     if (rpc_exec_yield_begin) rpc_exec_yield_begin();
     pthread_mutex_lock(&g_signer_mu);
     int rfd = -1;
-    pid_t pid = signer_spawn(cmd, &rfd);
-    free(cmd);
+    pid_t pid = signer_spawn(exe_path, argv, &rfd);
     if (pid < 0){
         pthread_mutex_unlock(&g_signer_mu);
         if (rpc_exec_yield_end) rpc_exec_yield_end();
@@ -350,7 +405,8 @@ static rj_val* signer_run(const char* args, long* ec, const char** em){
 /* enumeratesigners -> {"signers":[{"fingerprint","name"}]}
  * HWI's enumerate emits [{"fingerprint": "...", "model": "...", ...}]. */
 int rpc_signer_enumerate(rj_val** res, long* ec, const char** em){
-    rj_val* v = signer_run("enumerate", ec, em);
+    const char* extra[] = { "enumerate" };
+    rj_val* v = signer_run_argv(extra, 1, ec, em);
     if (!v) return 0;
     if (v->typ != RJ_ARR){
         rj_free(v);
@@ -381,15 +437,18 @@ int rpc_signer_enumerate(rj_val** res, long* ec, const char** em){
  * different address than expected the caller must see that. */
 int rpc_signer_display(const char* fingerprint, const char* desc,
                        rj_val** res, long* ec, const char** em){
-    char qd[1024], qf[136], args[1400];
-    if (!sq(desc, qd, sizeof qd)){ *ec = -8; *em = "descriptor too long"; return 0; }
+    if (!desc || strlen(desc) > 1024){ *ec = -8; *em = "descriptor too long"; return 0; }
+    if (fingerprint && strlen(fingerprint) > 128){ *ec = -8; *em = "fingerprint too long"; return 0; }
+    const char* extra[6];
+    int n = 0;
     if (fingerprint && fingerprint[0]){
-        if (!sq(fingerprint, qf, sizeof qf)){ *ec = -8; *em = "fingerprint too long"; return 0; }
-        snprintf(args, sizeof args, "--fingerprint %s displayaddress --desc %s", qf, qd);
-    } else {
-        snprintf(args, sizeof args, "displayaddress --desc %s", qd);
+        extra[n++] = "--fingerprint";
+        extra[n++] = fingerprint;
     }
-    rj_val* v = signer_run(args, ec, em);
+    extra[n++] = "displayaddress";
+    extra[n++] = "--desc";
+    extra[n++] = desc;
+    rj_val* v = signer_run_argv(extra, n, ec, em);
     if (!v) return 0;
     rj_val* addr = (v->typ == RJ_OBJ) ? rj_obj_get(v, "address") : NULL;
     if (!addr || addr->typ != RJ_STR){
@@ -417,34 +476,19 @@ int rpc_signer_signtx(const char* fingerprint, const char* psbt_b64,
     if (plen > 384u * 1024u){
         *ec = -8; *em = "PSBT too large for external signer"; return 0;
     }
-    size_t qpcap = plen * 4 + 8;
-    char* qp = (char*)malloc(qpcap);
-    if (!qp){ *ec = -7; *em = "out of memory"; return 0; }
-    if (!sq(psbt_b64, qp, (unsigned long)qpcap)){
-        free(qp); *ec = -8; *em = "PSBT quoting failed"; return 0;
+    if (fingerprint && strlen(fingerprint) > 128){
+        *ec = -8; *em = "fingerprint too long"; return 0;
     }
-    char qf[136]; qf[0] = 0;
+    const char* extra[5];
+    int n = 0;
     if (fingerprint && fingerprint[0]){
-        if (!sq(fingerprint, qf, sizeof qf)){
-            free(qp); *ec = -8; *em = "fingerprint too long"; return 0;
-        }
+        extra[n++] = "--fingerprint";
+        extra[n++] = fingerprint;
     }
-    size_t qplen = strlen(qp), qflen = strlen(qf);
-    char* args = (char*)malloc(qplen + qflen + 32);
-    if (!args){ free(qp); *ec = -7; *em = "out of memory"; return 0; }
-    if (qflen){
-        memcpy(args, "--fingerprint ", 14);
-        memcpy(args + 14, qf, qflen);
-        memcpy(args + 14 + qflen, " signtx ", 8);
-        memcpy(args + 22 + qflen, qp, qplen + 1);
-    } else {
-        memcpy(args, "signtx ", 7);
-        memcpy(args + 7, qp, qplen + 1);
-    }
-    free(qp);
+    extra[n++] = "signtx";
+    extra[n++] = psbt_b64;
 
-    rj_val* v = signer_run(args, ec, em);
-    free(args);
+    rj_val* v = signer_run_argv(extra, n, ec, em);
     if (!v) return 0;
 
     rj_val* psbt = (v->typ == RJ_OBJ) ? rj_obj_get(v, "psbt") : NULL;

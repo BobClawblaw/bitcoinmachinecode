@@ -12,7 +12,7 @@ static inline uint32_t bmc_crc32c_update(uint32_t crc, const void* data, size_t 
     for (size_t i = 0; i < len; i++){
         crc ^= (uint32_t)p[i];
         for (int b = 0; b < 8; b++){
-            uint32_t mask = (uint32_t)(-(int32_t)(crc & 1u));
+            uint32_t mask = (crc & 1u) ? 0xFFFFFFFFu : 0u;
             crc = (crc >> 1) ^ (0x82F63B78u & mask);
         }
     }

@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include "daemon/secure_zero.h"
 #include "bmc_csprng.h"
+#include "bmc_ctgrind.h"
 typedef unsigned char u8;
 extern void sha256_full(u8 out[32], const void* msg, unsigned long len);
 extern void point_scalar_mul_gen_ct(uint64_t r[12], const uint64_t k[4]);   /* k*G, constant time: the cmov-scanned comb (2026-09-28), 9 us for the ladder's 52 */
@@ -32,25 +33,8 @@ static void be32_to_limbs(uint64_t out[4], const u8 be[32]){
 static void limbs_to_be32(u8 be[32], const uint64_t in[4]){
     for (int i = 0; i < 32; i++) be[31 - i] = (u8)((in[i/8] >> ((i % 8) * 8)) & 0xff);
 }
-static int limb_cmp(const uint64_t a[4], const uint64_t b[4]){
-    for (int i = 3; i >= 0; i--){ if (a[i] < b[i]) return -1; if (a[i] > b[i]) return 1; }
-    return 0;
-}
 static int is_zero(const uint64_t a[4]){ return (a[0] | a[1] | a[2] | a[3]) == 0; }
-/* ---------------------------------------------------------------- CRY-2
- * (audit 2026-10-23) neg_n computed each limb's borrow as
- * `N_LIMBS[i] < a[i] + c`. When a[i] is all ones and c is 1, a[i] + c wraps
- * to 0 and the borrow is lost, so n - a came out wrong by 2^(64(i+1)). For a
- * private key or nonce with an all-ones limb (one in ~2^64 per limb, but any
- * caller can choose one) bip340_sign returned 1 with a signature that does
- * not verify. reduce_n has the same expression; there the only wrapping limb
- * is the top one, whose borrow-out is discarded, so its value was right, but
- * it and the parity negations branched on secret data.
- *
- * Both now subtract through a 128-bit difference, whose high half is the
- * borrow and cannot wrap, and select results with masks instead of
- * branches. libsecp256k1's secp256k1_scalar_negate / _cond_negate have the
- * same shape. */
+/* Constant-time 0 <= a < n check (1 iff a < n) and 1 <= a < n check. */
 typedef unsigned __int128 u128;
 /* r = a - b over four limbs; returns the borrow out (0 or 1) */
 static uint64_t sub4(uint64_t r[4], const uint64_t a[4], const uint64_t b[4]){
@@ -61,6 +45,17 @@ static uint64_t sub4(uint64_t r[4], const uint64_t a[4], const uint64_t b[4]){
         c = (uint64_t)(t >> 64) & 1;
     }
     return c;
+}
+static int scalar_lt_n_ct(const uint64_t a[4]){
+    uint64_t tmp[4];
+    uint64_t b = sub4(tmp, a, N_LIMBS); /* 1 iff a < n */
+    secure_zero(tmp, sizeof tmp);
+    return (int)b;
+}
+static int scalar_valid_ct(const uint64_t a[4]){
+    uint64_t nz = a[0] | a[1] | a[2] | a[3];
+    uint64_t is_nz = (nz | (0ULL - nz)) >> 63; /* 1 iff nz != 0, branchless */
+    return (int)(is_nz & (uint64_t)scalar_lt_n_ct(a));
 }
 /* r = mask ? a : b, mask all ones or zero */
 static void sel4(uint64_t r[4], uint64_t mask, const uint64_t a[4], const uint64_t b[4]){
@@ -156,7 +151,9 @@ static int self_verify(const uint64_t Pjac[12], const u8 rx[32], const uint64_t 
  * caller negates the key for signing then, as BIP340 does) */
 int bip340_pubkey(u8 xonly[32], const u8 priv_be[32]){
     uint64_t d[4], J[12]; be32_to_limbs(d, priv_be);
-    if (is_zero(d) || limb_cmp(d, N_LIMBS) >= 0){ secure_zero(d, sizeof d); return 0; }
+    int d_ok = scalar_valid_ct(d);
+    BMC_CT_DECLASSIFY(&d_ok, sizeof d_ok);
+    if (!d_ok){ secure_zero(d, sizeof d); return 0; }
     point_scalar_mul_gen_ct(J, d);
     int odd; jac_to_x_parity(xonly, &odd, J);
     secure_zero(d, sizeof d); secure_zero(J, sizeof J);
@@ -173,7 +170,9 @@ int bip340_sign(u8 sig[64], const u8* msg, unsigned long msglen, const u8 priv_b
     const u8* use_aux = aux;
     memset(aux_rnd, 0, sizeof aux_rnd);
     be32_to_limbs(d0, priv_be);
-    if (is_zero(d0) || limb_cmp(d0, N_LIMBS) >= 0) goto out;
+    int d_ok = scalar_valid_ct(d0);
+    BMC_CT_DECLASSIFY(&d_ok, sizeof d_ok);
+    if (!d_ok) goto out;
     if (!use_aux){
         if (!bmc_csprng_fill(aux_rnd, sizeof aux_rnd)) goto out;
         use_aux = aux_rnd;
@@ -188,7 +187,9 @@ int bip340_sign(u8 sig[64], const u8* msg, unsigned long msglen, const u8 priv_b
     /* k0 = int(TaggedHash("BIP0340/nonce", t || P || m)) mod n */
     if (!tagged(kh, "BIP0340/nonce", t, 32, px, 32, msg, msglen)) goto out;
     be32_to_limbs(k0r, kh); reduce_n(k0, k0r);
-    if (is_zero(k0)) goto out;
+    int k0_z = is_zero(k0);
+    BMC_CT_DECLASSIFY(&k0_z, sizeof k0_z);
+    if (k0_z) goto out;
     point_scalar_mul_gen_ct(R, k0);
     jac_to_x_parity(rx, &rodd, R);
     cneg_n(k, k0, rodd);
@@ -197,6 +198,11 @@ int bip340_sign(u8 sig[64], const u8* msg, unsigned long msglen, const u8 priv_b
     be32_to_limbs(er, eh); reduce_n(e, er);
     /* s = (k + e*d) mod n */
     sc_mul(ed, e, d); sc_add(s, k, ed);
+    /* Only public signature/pubkey values enter self_verify (verify-after-sign) */
+    BMC_CT_DECLASSIFY(J, sizeof J);
+    BMC_CT_DECLASSIFY(rx, sizeof rx);
+    BMC_CT_DECLASSIFY(e, sizeof e);
+    BMC_CT_DECLASSIFY(s, sizeof s);
     ok = self_verify(J, rx, e, s);                     /* CRY-2: fail closed */
     if (ok){ memcpy(sig, rx, 32); limbs_to_be32(sig + 32, s); }
 out:
@@ -214,12 +220,20 @@ out:
 int bip340_tweak_privkey(u8 out_priv[32], const u8 priv_be[32], const u8 tweak[32]){
     uint64_t d0[4], d[4], J[12], t[4], r[4]; int ok = 0;
     be32_to_limbs(d0, priv_be);
-    if (is_zero(d0) || limb_cmp(d0, N_LIMBS) >= 0) goto out;
+    int d_ok = scalar_valid_ct(d0);
+    BMC_CT_DECLASSIFY(&d_ok, sizeof d_ok);
+    if (!d_ok) goto out;
     point_scalar_mul_gen_ct(J, d0);
     u8 px[32]; int podd; jac_to_x_parity(px, &podd, J);
     cneg_n(d, d0, podd);
-    be32_to_limbs(t, tweak); if (limb_cmp(t, N_LIMBS) >= 0) goto out;
-    sc_add(r, d, t); if (is_zero(r)) goto out;
+    be32_to_limbs(t, tweak);
+    int t_ok = scalar_lt_n_ct(t);
+    BMC_CT_DECLASSIFY(&t_ok, sizeof t_ok);
+    if (!t_ok) goto out;
+    sc_add(r, d, t);
+    int r_z = is_zero(r);
+    BMC_CT_DECLASSIFY(&r_z, sizeof r_z);
+    if (r_z) goto out;
     limbs_to_be32(out_priv, r);
     ok = 1;
 out:

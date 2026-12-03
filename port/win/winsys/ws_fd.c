@@ -429,22 +429,47 @@ static const char *owner_only_bind(void)
 	return NULL;
 }
 
+static volatile LONG oo_init_state; /* 0=uninit, 1=initing, 2=done */
+
 static void owner_only_init(void)
 {
-	const char *why = owner_only_bind();
-	if (why) {
-		ws_write_stderr("[win] owner-only access unavailable (");
-		ws_write_stderr(why);
-		ws_write_stderr("): files created 0600 keep their directory's permissions\n");
+	if (InterlockedCompareExchange(&oo_init_state, 0, 0) == 2)
+		return;
+	if (InterlockedCompareExchange(&oo_init_state, 1, 0) == 0) {
+		const char *why = owner_only_bind();
+		if (why) {
+			ws_write_stderr("[win] owner-only access unavailable (");
+			ws_write_stderr(why);
+			ws_write_stderr("): refusing insecure 0600/0700 secret file creation\n");
+		}
+		InterlockedExchange(&oo_init_state, 2);
+	} else {
+		while (InterlockedCompareExchange(&oo_init_state, 0, 0) != 2)
+			Sleep(0);
 	}
 }
 
-/* security attributes for creating a file or directory with mode bits
- * `mode` (umask applied): owner-only, or NULL for the inherited DACL */
-static SECURITY_ATTRIBUTES *owner_only_sa(SECURITY_ATTRIBUTES *sa, unsigned mode, int dir)
+void *ws_owner_only_sd(void)
 {
-	if (!oo_ready || !owner_only_mode(mode))
+	owner_only_init();
+	return oo_ready ? (void *)&oo_sd_file : NULL;
+}
+
+/* security attributes for creating a file or directory with mode bits
+ * `mode` (umask applied): owner-only, or NULL for the inherited DACL.
+ * Sets *failed = 1 if owner-only was requested but DACL init failed (fail closed). */
+static SECURITY_ATTRIBUTES *owner_only_sa(SECURITY_ATTRIBUTES *sa, unsigned mode, int dir, int *failed)
+{
+	if (failed)
+		*failed = 0;
+	if (!owner_only_mode(mode))
 		return NULL;
+	owner_only_init();
+	if (!oo_ready) {
+		if (failed)
+			*failed = 1;
+		return NULL;
+	}
 	sa->nLength = sizeof *sa;
 	sa->lpSecurityDescriptor = dir ? &oo_sd_dir : &oo_sd_file;
 	sa->bInheritHandle = FALSE;
@@ -457,8 +482,9 @@ static SECURITY_ATTRIBUTES *owner_only_sa(SECURITY_ATTRIBUTES *sa, unsigned mode
  * ACEs from the parent). 0 or -errno. */
 static i64 owner_only_chmod(HANDLE h, const wchar_t *path, int dir, int oldmode, unsigned mode)
 {
+	owner_only_init();
 	if (!oo_ready)
-		return 0;
+		return owner_only_mode(mode) ? -L_EACCES : 0;
 	DWORD r;
 	if (owner_only_mode(mode)) {
 		SECURITY_INFORMATION si = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
@@ -911,8 +937,13 @@ static i64 sys_open(int dirfd, const char *path, int flags, int mode)
 	/* a file this call creates with owner-only bits is created owner-only
 	 * (Windows applies the attributes only when it creates the file) */
 	SECURITY_ATTRIBUTES sa;
+	int oo_fail = 0;
 	SECURITY_ATTRIBUTES *psa = (flags & L_O_CREAT) && !isdir
-		? owner_only_sa(&sa, (unsigned)mode & ~(unsigned)umask_bits & 07777, 0) : NULL;
+		? owner_only_sa(&sa, (unsigned)mode & ~(unsigned)umask_bits & 07777, 0, &oo_fail) : NULL;
+	if (oo_fail) {
+		ws_free(w);
+		return -L_EACCES;
+	}
 	HANDLE h = CreateFileW(w, acc, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, psa, disp,
 			       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS | lnk, NULL);
 	if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_USER_MAPPED_FILE && (flags & L_O_TRUNC) && !isdir) {
@@ -931,7 +962,11 @@ static i64 sys_open(int dirfd, const char *path, int flags, int mode)
 				mode = oldmode;
 			else if (!(flags & L_O_CREAT))
 				mode = 0644;
-			psa = owner_only_sa(&sa, (unsigned)mode & ~(unsigned)umask_bits & 07777, 0);
+			psa = owner_only_sa(&sa, (unsigned)mode & ~(unsigned)umask_bits & 07777, 0, &oo_fail);
+			if (oo_fail) {
+				ws_free(w);
+				return -L_EACCES;
+			}
 			h = CreateFileW(w, acc, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, psa, CREATE_NEW,
 					FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS, NULL);
 			if (h != INVALID_HANDLE_VALUE) {
@@ -1619,10 +1654,28 @@ static i64 sys_fsync(int fd)
 	if (!d)
 		return -L_EBADF;
 	i64 r = 0;
-	if (d->type == FT_FILE && !FlushFileBuffers(d->h)) {
-		DWORD e = GetLastError();
-		if (e != ERROR_ACCESS_DENIED)   /* read-only handle: nothing to flush */
-			r = ws_err(e);
+	if (d->type == FT_FILE) {
+		if (!FlushFileBuffers(d->h)) {
+			DWORD e = GetLastError();
+			if (e != ERROR_ACCESS_DENIED)   /* read-only handle: nothing to flush */
+				r = ws_err(e);
+		}
+	} else if (d->type == FT_DIR && d->wpath) {
+		/* NTFS directory durability flush for atomic rename barriers.
+		 * Open directory with write access + FILE_FLAG_BACKUP_SEMANTICS and
+		 * call FlushFileBuffers(); tolerate ERROR_ACCESS_DENIED / NOT_SUPPORTED
+		 * on volumes or non-elevated tokens where Windows restricts dir flush. */
+		HANDLE dh = CreateFileW(d->wpath, GENERIC_WRITE,
+					FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+					NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+		if (dh != INVALID_HANDLE_VALUE) {
+			if (!FlushFileBuffers(dh)) {
+				DWORD e = GetLastError();
+				if (e != ERROR_ACCESS_DENIED && e != ERROR_INVALID_FUNCTION && e != ERROR_NOT_SUPPORTED)
+					r = ws_err(e);
+			}
+			CloseHandle(dh);
+		}
 	}
 	ws_desc_put(d);
 	return r;
@@ -1988,7 +2041,13 @@ static i64 sys_mkdir(int dirfd, const char *path, int mode)
 		return err;
 	unsigned eff = (unsigned)mode & ~(unsigned)umask_bits & 07777;
 	SECURITY_ATTRIBUTES sa;
-	BOOL ok = CreateDirectoryW(w, owner_only_sa(&sa, eff, 1));
+	int oo_fail = 0;
+	SECURITY_ATTRIBUTES *psa = owner_only_sa(&sa, eff, 1, &oo_fail);
+	if (oo_fail) {
+		ws_free(w);
+		return -L_EACCES;
+	}
+	BOOL ok = CreateDirectoryW(w, psa);
 	DWORD e = GetLastError();
 	if (ok) {
 		mode_set_path(w, eff);

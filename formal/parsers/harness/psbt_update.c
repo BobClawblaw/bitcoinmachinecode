@@ -26,8 +26,8 @@ void hash160(unsigned char out[20], const void* in, long long len){
     for (int i = 0; i < 20; i++) out[i] = 0;
 }
 void sha256_full(unsigned char out[32], const void* msg, unsigned long len){
-    (void)msg; (void)len;
-    for (int i = 0; i < 32; i++) out[i] = 0;
+    CHECK(len == 0 || __CPROVER_r_ok(msg, (size_t)len), "sha256_full msg readable");
+    for (int i = 0; i < 32; i++) out[i] = nondet_uchar();
 }
 #include SRC
 int descr_tr_leaves(const descr_t* d, long idx, descr_leaf_t* out, int cap,
@@ -58,14 +58,17 @@ int main(void){
         size_t len = nondet_size();
         ASSUME(len <= 12);
         unsigned char* p = nd_tail(len, 12);
-        unsigned long out = 0, cc = 0;
-        int r = rd_varint_b(p, (unsigned long)len, &out, &cc);
-        CHECK(r == 0 || r == 1, "rd_varint_b returns 0 or 1");
+        bmc_cur_t cur;
+        bmc_cur_init(&cur, p, len);
+        uint64_t out = 0;
+        int r = bmc_cur_cs_relaxed(&cur, &out);
+        size_t cc = (size_t)(cur.p - p);
+        CHECK(r == 0 || r == 1, "bmc_cur_cs_relaxed returns 0 or 1");
         if (r == 1){
-            CHECK(cc == 1 || cc == 3 || cc == 5 || cc == 9, "rd_varint_b cc in {1,3,5,9}");
-            CHECK(cc <= len, "rd_varint_b cc within buffer");
-            if (cc == 1) CHECK(p[0] < 0xfd && out == (unsigned long)p[0], "1-byte value exact");
-            if (cc == 3) CHECK(p[0] == 0xfd && out == ((unsigned long)p[1] | ((unsigned long)p[2] << 8)), "3-byte value exact");
+            CHECK(cc == 1 || cc == 3 || cc == 5 || cc == 9, "bmc_cur_cs_relaxed cc in {1,3,5,9}");
+            CHECK(cc <= len, "bmc_cur_cs_relaxed cc within buffer");
+            if (cc == 1) CHECK(p[0] < 0xfd && out == (uint64_t)p[0], "1-byte value exact");
+            if (cc == 3) CHECK(p[0] == 0xfd && out == ((uint64_t)p[1] | ((uint64_t)p[2] << 8)), "3-byte value exact");
             if (cc == 5) CHECK(p[0] == 0xfe, "5-byte tag exact");
             if (cc == 9) CHECK(p[0] == 0xff, "9-byte tag exact");
         }
@@ -133,7 +136,7 @@ int main(void){
             int r = input_spk(kv, 1, op, &spk, &spklen, &value);
             CHECK(r == 0 || r == 1, "input_spk(wu) returns 0 or 1");
             if (r == 1){
-                CHECK(value == NULL, "witness_utxo leaves value NULL");
+                CHECK(value == NULL || value == wbuf, "witness_utxo value is NULL or wbuf");
                 CHECK(wlen >= 9, "witness_utxo requires >= 9 bytes");
                 CHECK(spk >= wbuf + 8 && spk <= wbuf + wlen, "witness_utxo spk ptr in bounds");
                 CHECK(spklen <= (unsigned long)((wbuf + wlen) - spk), "witness_utxo spk slice in bounds");

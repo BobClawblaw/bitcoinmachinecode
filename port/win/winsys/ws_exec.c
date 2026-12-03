@@ -136,6 +136,13 @@ static wchar_t *resolve(const char *path, char *const argv[], wbuf *cmd, i64 *er
 		}
 	}
 	if (is_shell(path) && argv[0] && argv[1] && argv[1][0] == '-' && argv[1][1] == 'c' && !argv[1][2] && argv[2]) {
+		/* Reject CR/LF in cmd.exe command strings to prevent multi-line command injection. */
+		for (const char *p = argv[2]; *p; p++) {
+			if (*p == '\r' || *p == '\n') {
+				*err = -L_EINVAL;
+				return NULL;
+			}
+		}
 		wchar_t comspec[MAX_PATH];
 		if (!GetEnvironmentVariableW(L"ComSpec", comspec, MAX_PATH))
 			__ws_memcpy(comspec, L"C:\\Windows\\System32\\cmd.exe", 28 * sizeof(wchar_t));

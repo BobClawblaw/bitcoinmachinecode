@@ -143,15 +143,11 @@ scalar_to_pubkey:
     lea  rdx, [rbp-0x148]
     call fe_mul
 
-    ; ---- prefix: 0x02 if ay even else 0x03 ----
+    ; ---- prefix: 0x02 if ay even else 0x03 (branchless, constant-time) ----
     mov  rax, [rbp-0x188]
-    and  rax, 1
-    jnz  .odd
-    mov  byte [rbp-0x30], 0x02
-    jmp  .prefix_done
-.odd:
-    mov  byte [rbp-0x30], 0x03
-.prefix_done:
+    and  eax, 1
+    add  eax, 2
+    mov  byte [rbp-0x30], al
 
     ; ---- serialize x (ax at [rbp-0x168], 4 LE limbs) to 32 LE bytes at [rbp-0x1a8] ----
     lea  r13, [rbp-0x1a8]
