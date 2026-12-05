@@ -8,14 +8,14 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Bitcoin Machine Code (bmc)">
   <meta property="og:title" content="Bitcoin Machine Code (bmc) - Full Validating Bitcoin Node in Assembly &amp; C">
-  <meta property="og:description" content="v0.9.0-rc1 (Core v32.1 parity): RFC 6979/BIP340/MuSig2/PSBT/HWI custody hardening, BMCWENC3 Argon2id AEAD + BMCWBAK1 backups, cross-platform libbitcoinkernel, CRC32C storage, Landlock/seccomp + macOS PT_DENY_ATTACH + Windows 64-bit ASLR/CET, Valgrind ctgrind_custody, 505 gated tests, 2.65T+ fuzz execs (0 crashes), native Rust bmc-gui.">
+  <meta property="og:description" content="v0.9.0-rc1 (Core v32.1 parity): RFC 6979/BIP340/MuSig2/PSBT/HWI custody hardening, BMCWENC3 Argon2id AEAD + BMCWBAK1 backups, cross-platform libbitcoinkernel, CRC32C storage, Landlock/seccomp + macOS PT_DENY_ATTACH + Windows 64-bit ASLR/CET, Valgrind ctgrind_custody, 505 gated tests, 2.91T+ fuzz execs (0 crashes), native Rust bmc-gui.">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Bitcoin Machine Code (bmc) v0.9.0-rc1 - Full Validating Bitcoin Node &amp; Native GUI">
-  <meta name="twitter:description" content="v0.9.0-rc1 (Core v32.1 parity): custody hardening, cross-platform libbitcoinkernel, CRC32C storage, Landlock/seccomp + macOS/Windows parity, ctgrind_custody, SBOM + SLSA, 505 tests, 2.65T+ fuzz execs, native Rust bmc-gui.">
+  <meta name="twitter:description" content="v0.9.0-rc1 (Core v32.1 parity): custody hardening, cross-platform libbitcoinkernel, CRC32C storage, Landlock/seccomp + macOS/Windows parity, ctgrind_custody, SBOM + SLSA, 505 tests, 2.91T+ fuzz execs, native Rust bmc-gui.">
   <meta name="twitter:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="stylesheet" href="assets/style.css">
@@ -107,8 +107,8 @@
           <div class="metric-label">496 gated test sources + 12 static auditors, ASan/UBSan, <code>ctgrind_custody</code> &amp; repro CI</div>
         </div>
         <div class="metric">
-          <div class="metric-val green">2.65T+ Fuzz</div>
-          <div class="metric-label">267.03B+ Core v32.1 <code>EvalScript</code> diff checks &middot; 0 crashes / 0 mismatches</div>
+          <div class="metric-val green">2.91T+ Fuzz</div>
+          <div class="metric-label">283.86B+ Core v32.1 <code>EvalScript</code> diff checks &middot; 0 crashes / 0 mismatches</div>
         </div>
       </section>
 
@@ -390,7 +390,7 @@ WantedBy=multi-user.target</code></pre>
             <tr><td><code>GOVERNANCE.md</code> / <code>CONTRIBUTING.md</code></td><td>Offline multi-party release signing quorum policy, binary compatibility matrix, <code>v1.0.0</code> promotion criteria, and contributor CI gates</td></tr>
             <tr><td><code>docs/releases/v0.5.0.md</code></td><td><code>v0.5.0</code> release notes: <code>seccomp-bpf</code> + CFI, txid-free <code>UNDO_TAG_V3</code> (-59.5%), <code>BMCWENC3</code> Argon2id + <code>mlock</code> + BIP329, 200k mainnet blocks via <code>libbitcoinkernel.so</code>, SBOM + SLSA, and 189/189 arch-parity gate</td></tr>
             <tr><td><code>gui/README.md</code></td><td>Pure native cross-platform Rust desktop GUI (<code>egui</code>/<code>eframe</code>) for watch-only + hardware signer (PSBT/HWI) and hot wallets (<a href="gui.html">screenshots &amp; guide</a>)</td></tr>
-            <tr><td><code>docs/audits/FUZZING_ATTESTATION.md</code></td><td>Dated cumulative fuzzing ledger (2.65T+ executions, 267.03B+ in-process Core v32.1 differential script checks, 0 mismatches; <a href="fuzzing.html">web edition</a>)</td></tr>
+            <tr><td><code>docs/audits/FUZZING_ATTESTATION.md</code></td><td>Dated cumulative fuzzing ledger (2.91T+ executions, 283.86B+ in-process Core v32.1 differential script checks, 0 mismatches; <a href="fuzzing.html">web edition</a>)</td></tr>
             <tr><td><code>fuzz/README.md</code></td><td>Guard-paged assembly fuzzers, ASan/UBSan C fuzzers, in-process Core v32.1 differential fuzzer (2.13M exec/s), OSS-Fuzz scaffold, atomic <code>fuzz_stats.json</code> ledger, and 24/7 systemd service</td></tr>
             <tr><td><code>docs/reports/PROJECT_ASSESSMENT_2026-11-27.md</code></td><td>Full honest technical assessment vs Bitcoin Core v32.1, codebase health, barriers to legitimacy &amp; viability roadmap (<a href="assessment.html">web edition</a>)</td></tr>
             <tr><td><code>docs/audits/REMEDIATION_REPORT_2026-11-27.md</code></td><td>Complete release-ready remediation report for the 2026-11-27 full code audit (Wave 1 + Wave 2)</td></tr>
