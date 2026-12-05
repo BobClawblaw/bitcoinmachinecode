@@ -43,3 +43,7 @@ make -C fuzz libfuzzer
 # 5. Run 24/7 continuous low-priority fuzzing (see bmc-fuzz.service for systemd)
 ./fuzz/run_continuous_fuzz.sh
 ```
+
+## Continuous Campaign Status
+
+The 24/7 Linux x86-64 and macOS ARM64 continuous fuzzing runners are **temporarily paused as of `2026-12-05`** (at **2.98T** combined executions, **289.39B** Core v32.1 differential checks, **0 crashes**) while host compute resources are allocated to other projects. All evolved corpora are preserved on disk for clean resumption, and GitHub Actions CI fuzz replay, smoke, and Valgrind `ctgrind` checks remain active. See [`docs/audits/FUZZING_ATTESTATION.md`](../docs/audits/FUZZING_ATTESTATION.md).

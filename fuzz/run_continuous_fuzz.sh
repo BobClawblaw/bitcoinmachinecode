@@ -186,7 +186,7 @@ while true; do
           alive+=("$p")
         fi
       done
-      pids=("${alive[@]}")
+      pids=(${alive[@]+"${alive[@]}"})
     done
     run_one_target "$spec" &
     pids+=("$!")

@@ -8,14 +8,14 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Bitcoin Machine Code (bmc)">
   <meta property="og:title" content="Continuous Fuzzing &amp; Assembly Validation - Bitcoin Machine Code (bmc)">
-  <meta property="og:description" content="2.91T+ mutated executions across 21 Linux x86-64 BMC-GAUNTLET targets + 1.24T macOS ARM64, 283.86B+ in-process Bitcoin Core v32.1 differential checks (0 mismatches), Valgrind ctgrind constant-time proof, PROT_NONE guard pages, and real assembly bugs caught &amp; pinned.">
+  <meta property="og:description" content="2.98T+ mutated executions across 21 Linux x86-64 BMC-GAUNTLET targets + 1.28T macOS ARM64, 289.39B+ in-process Bitcoin Core v32.1 differential checks (0 mismatches), Valgrind ctgrind constant-time proof, PROT_NONE guard pages, and real assembly bugs caught &amp; pinned.">
   <meta property="og:url" content="https://bobclawblaw.github.io/bitcoinmachinecode/fuzzing.html">
   <meta property="og:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Continuous Fuzzing &amp; Assembly Validation - Bitcoin Machine Code (bmc)">
-  <meta name="twitter:description" content="18-target Linux x86-64 + 6-target macOS ARM64 BMC-GAUNTLET fuzzing, 7 Core v32.1 differential oracles, Valgrind ctgrind constant-time verification, and 2.91T+ cumulative executions.">
+  <meta name="twitter:description" content="18-target Linux x86-64 + 6-target macOS ARM64 BMC-GAUNTLET fuzzing, 7 Core v32.1 differential oracles, Valgrind ctgrind constant-time verification, and 2.98T+ cumulative executions.">
   <meta name="twitter:image" content="https://bobclawblaw.github.io/bitcoinmachinecode/assets/social-card.png">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="stylesheet" href="assets/style.css">
@@ -66,16 +66,25 @@
         Standard sanitizers cannot instrument hand-written assembly.
         <strong><code>BMC-GAUNTLET</code></strong> pairs hardware <code>PROT_NONE</code> guard pages, ABI register-poison trampolines,
         7 in-process Bitcoin Core v32.1 / <code>libsecp256k1</code> differential oracles, real DER/ECDSA/Schnorr script fuzzing, and Valgrind <code>ctgrind_secp256k1</code> + <code>ctgrind_custody</code> proofs across
-        21 Linux x86-64 <code>libFuzzer</code> targets and 9 native macOS Apple Silicon AArch64 targets running 24/7.
+        21 Linux x86-64 <code>libFuzzer</code> targets and 9 native macOS Apple Silicon AArch64 targets.
       </p>
+
+      <div class="callout warn" id="campaign-status">
+        <div class="callout-title">Campaign Status (2026-12-05): Temporarily Paused</div>
+        <p style="margin-bottom:0;">
+          Continuous 24/7 fuzzing on both the Linux x86-64 and macOS Apple Silicon hosts (plus the nightly ledger publisher) was intentionally paused on <code>2026-12-05T13:55Z</code> while host compute resources are allocated to other projects.
+          The ledger below reflects the final pre-halt cumulative totals (<strong>2.98T</strong> executions, <strong>289.39B</strong> Core v32.1 differential checks, <strong>0 crashes</strong>, <code>ctgrind</code> <strong>PASS</strong>).
+          All evolved corpora and stats are preserved on disk for resumption, and GitHub Actions CI fuzz replay, smoke, and <code>ctgrind</code> gates remain active on every commit.
+        </p>
+      </div>
 
       <section id="snapshot" class="metrics">
         <div class="metric">
-          <div class="metric-val green">2.91T</div>
-          <div class="metric-label">Mutated executions logged (<code>2,906,658,689,115</code> across 23724 slices)</div>
+          <div class="metric-val green">2.98T</div>
+          <div class="metric-label">Mutated executions logged (<code>2,983,800,248,454</code> across 24327 slices)</div>
         </div>
         <div class="metric">
-          <div class="metric-val accent">283.86B</div>
+          <div class="metric-val accent">289.39B</div>
           <div class="metric-label">In-process Core v32.1 <code>EvalScript</code> differential comparisons</div>
         </div>
         <div class="metric">
@@ -91,17 +100,17 @@
           <div class="metric-label">Real assembly, constant-time &amp; PSBT bugs caught, patched &amp; regression-pinned</div>
         </div>
         <div class="metric" id="cov-metric">
-          <div class="metric-val">184,900 Seeds</div>
+          <div class="metric-val">185,956 Seeds</div>
           <div class="metric-label">18-target x86-64 <code>libFuzzer</code> + 6-target macOS ARM64 &middot; <code>llvm-cov</code> 60.1% lines / 59.2% branches &middot; <code>ctgrind</code> PASS</div>
         </div>
       </section>
 
       <div class="callout ok" id="verified-snapshot">
-        <div class="callout-title">Verified Attestation Snapshot - <code>2026-12-05T06:00:56Z</code> (<code>v0.9.0</code> @ <code>d9fbf8eb</code>)</div>
+        <div class="callout-title">Verified Attestation Snapshot - <code>2026-12-05T13:55:00Z</code> (<code>v0.9.0</code> @ <code>d9fbf8eb</code>)</div>
         <ul>
-          <li><strong>Combined total:</strong> <strong>2,906,658,689,115</strong> mutated executions across <strong>1164.83 fuzz-hours</strong> (23724 slices), <strong>0 crashes</strong>, and <strong>0 mismatches</strong>. Valgrind <code>ctgrind</code>: <strong>PASS</strong> (0 secret-dependent branches/loads).</li>
-          <li><strong>Linux x86-64:</strong> <strong>1,670,173,689,179</strong> executions across <strong>21 BMC-GAUNTLET targets</strong> (<strong>283,857,921,404</strong> Core v32.1 / <code>libsecp256k1</code> differential checks, <strong>184,900</strong> seeds, <strong>12,452</strong> edges).</li>
-          <li><strong>macOS Apple Silicon (<code>Darwin arm64</code>):</strong> <strong>1,236,484,999,936</strong> native executions across 6 workers (9732 slices, 0 crashes, updated <code>2026-12-05T05:49:59Z</code>).</li>
+          <li><strong>Combined total:</strong> <strong>2,983,800,248,454</strong> mutated executions across <strong>1195.07 fuzz-hours</strong> (24327 slices), <strong>0 crashes</strong>, and <strong>0 mismatches</strong>. Valgrind <code>ctgrind</code>: <strong>PASS</strong> (0 secret-dependent branches/loads).</li>
+          <li><strong>Linux x86-64:</strong> <strong>1,700,579,644,550</strong> executions across <strong>21 BMC-GAUNTLET targets</strong> (<strong>289,389,754,596</strong> Core v32.1 / <code>libsecp256k1</code> differential checks, <strong>185,956</strong> seeds, <strong>12,455</strong> edges).</li>
+          <li><strong>macOS Apple Silicon (<code>Darwin arm64</code>):</strong> <strong>1,283,220,603,904</strong> native executions across 6 workers (10036 slices, 0 crashes, updated <code>2026-12-05T13:52:36Z</code>).</li>
         </ul>
         <p style="margin-bottom:0;">Full Markdown ledger: <a href="https://github.com/BobClawblaw/bitcoinmachinecode/blob/main/docs/audits/FUZZING_ATTESTATION.md" target="_blank" rel="noopener"><code>docs/audits/FUZZING_ATTESTATION.md</code></a>.</p>
       </div>
@@ -285,8 +294,8 @@
             <tr>
               <td><code>fuzz_tx_asm</code></td>
               <td>x86-64 NASM (<code>bitcoin_tx.asm</code>) - <code>PROT_NONE</code> + ABI poison</td>
-              <td class="num">830</td>
-              <td class="num">433,358,011,064</td>
+              <td class="num">845</td>
+              <td class="num">441,582,347,399</td>
               <td class="num">3.17M/s</td>
               <td class="num">1,217</td>
               <td class="num">15</td>
@@ -295,8 +304,8 @@
             <tr>
               <td><code>fuzz_cons_asm</code></td>
               <td>x86-64 NASM (<code>bitcoin_cons.asm</code>) - <code>PROT_NONE</code> + ABI poison</td>
-              <td class="num">830</td>
-              <td class="num">494,374,967,297</td>
+              <td class="num">844</td>
+              <td class="num">503,472,392,277</td>
               <td class="num">3.62M/s</td>
               <td class="num">814</td>
               <td class="num">9</td>
@@ -305,9 +314,9 @@
             <tr>
               <td><code>fuzz_script_diff_inproc</code></td>
               <td>x86-64 NASM vs <strong>Core v32.1</strong> (<code>EvalScript</code> diff + ABI poison)</td>
-              <td class="num">777</td>
-              <td class="num"><strong>96,770,700,351</strong></td>
-              <td class="num">709.6k/s</td>
+              <td class="num">792</td>
+              <td class="num"><strong>98,518,572,701</strong></td>
+              <td class="num">708.4k/s</td>
               <td class="num">9,133</td>
               <td class="num">120</td>
               <td class="num cell-win">0</td>
@@ -315,19 +324,19 @@
             <tr>
               <td><code>fuzz_script_asm</code></td>
               <td>x86-64 NASM (<code>bitcoin_interp.asm</code>) - <code>BASE</code> / <code>V0</code> / <code>TAPSCRIPT</code></td>
-              <td class="num">830</td>
-              <td class="num">109,450,527,579</td>
-              <td class="num">800.5k/s</td>
-              <td class="num">10,406</td>
+              <td class="num">844</td>
+              <td class="num">109,536,036,094</td>
+              <td class="num">786.6k/s</td>
+              <td class="num">10,417</td>
               <td class="num">63</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><code>fuzz_tx_diff_core</code></td>
               <td>x86-64 NASM vs <strong>Core v32.1</strong> (<code>CTransaction</code> txid/wtxid diff)</td>
-              <td class="num">713</td>
-              <td class="num"><strong>24,542,665,024</strong></td>
-              <td class="num">190.9k/s</td>
+              <td class="num">727</td>
+              <td class="num"><strong>25,054,741,242</strong></td>
+              <td class="num">191.1k/s</td>
               <td class="num">4,101</td>
               <td class="num">165</td>
               <td class="num cell-win">0</td>
@@ -335,8 +344,8 @@
             <tr>
               <td><code>fuzz_muhash_diff</code></td>
               <td>x86-64 NASM vs <strong>Core v32.1</strong> (<code>MuHash3072</code> ADX/IFMA/shard diff)</td>
-              <td class="num">713</td>
-              <td class="num"><strong>2,782,080,284</strong></td>
+              <td class="num">727</td>
+              <td class="num"><strong>2,837,385,866</strong></td>
               <td class="num">21.6k/s</td>
               <td class="num">732</td>
               <td class="num">32</td>
@@ -345,8 +354,8 @@
             <tr>
               <td><code>fuzz_secp256k1_diff</code></td>
               <td>x86-64 NASM vs <strong>libsecp256k1</strong> (<code>ecdsa_verify</code> + <code>ellswift_ecdh</code>)</td>
-              <td class="num">713</td>
-              <td class="num"><strong>1,269,940,133</strong></td>
+              <td class="num">727</td>
+              <td class="num"><strong>1,295,364,826</strong></td>
               <td class="num">9.9k/s</td>
               <td class="num">3,101</td>
               <td class="num">56</td>
@@ -355,8 +364,8 @@
             <tr>
               <td><code>fuzz_bip324_diff</code></td>
               <td>C + asm vs <strong>Core v32.1</strong> (<code>BIP324Cipher</code> v2 handshake &amp; AEAD)</td>
-              <td class="num">713</td>
-              <td class="num"><strong>1,121,015,438</strong></td>
+              <td class="num">727</td>
+              <td class="num"><strong>1,143,384,373</strong></td>
               <td class="num">8.7k/s</td>
               <td class="num">1,909</td>
               <td class="num">208</td>
@@ -365,8 +374,8 @@
             <tr>
               <td><code>fuzz_bech32_diff</code></td>
               <td>x86-64 NASM vs <strong>Core v32.1</strong> (<code>bech32</code>/<code>bech32m</code> + <code>CSHA256</code>)</td>
-              <td class="num">713</td>
-              <td class="num"><strong>135,498,472,596</strong></td>
+              <td class="num">727</td>
+              <td class="num"><strong>138,229,810,371</strong></td>
               <td class="num">1.05M/s</td>
               <td class="num">54</td>
               <td class="num">41</td>
@@ -375,18 +384,18 @@
             <tr>
               <td><code>fuzz_blockfilter_diff</code></td>
               <td>C (<code>block_filter.c</code>) vs <strong>Core v32.1</strong> (BIP158 <code>GCSFilter</code>)</td>
-              <td class="num">712</td>
-              <td class="num"><strong>21,873,047,578</strong></td>
+              <td class="num">726</td>
+              <td class="num"><strong>22,310,495,217</strong></td>
               <td class="num">170.4k/s</td>
-              <td class="num">28,893</td>
+              <td class="num">29,143</td>
               <td class="num">120</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><code>fuzz_p2p_cmpct_asm</code></td>
               <td>x86-64 NASM (<code>bitcoin_p2p</code>/<code>cmpct.asm</code>) - <code>PROT_NONE</code> + ABI poison</td>
-              <td class="num">712</td>
-              <td class="num">277,925,843,341</td>
+              <td class="num">726</td>
+              <td class="num">283,484,470,268</td>
               <td class="num">2.17M/s</td>
               <td class="num">1,217</td>
               <td class="num">26</td>
@@ -395,28 +404,28 @@
             <tr>
               <td><code>fuzz_cluster_mempool</code></td>
               <td>C (<code>mempool_cluster.c</code>) + ASan/UBSan - DAG &amp; chunk monotonicity</td>
-              <td class="num">712</td>
-              <td class="num">1,426,850,988</td>
+              <td class="num">726</td>
+              <td class="num">1,453,913,482</td>
               <td class="num">11.1k/s</td>
-              <td class="num">2,233</td>
+              <td class="num">2,236</td>
               <td class="num">573</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><code>fuzz_psbt_descriptor</code></td>
               <td>C (<code>descriptor.c</code>, <code>psbt_update.c</code>) + ASan/UBSan - PSBT v0/v2</td>
-              <td class="num">712</td>
-              <td class="num">2,914,712,515</td>
+              <td class="num">726</td>
+              <td class="num">2,972,901,496</td>
               <td class="num">22.8k/s</td>
-              <td class="num">31,003</td>
+              <td class="num">31,143</td>
               <td class="num">4,905</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><code>fuzz_wallet_coinsel</code></td>
               <td>C (<code>wallet_bnb.c</code>, <code>wallet_coinsel.c</code>) + ASan/UBSan - BnB/SRD/Knapsack</td>
-              <td class="num">712</td>
-              <td class="num">152,020,368</td>
+              <td class="num">726</td>
+              <td class="num">155,149,908</td>
               <td class="num">1.2k/s</td>
               <td class="num">854</td>
               <td class="num">248</td>
@@ -425,8 +434,8 @@
             <tr>
               <td><code>fuzz_utxo_lsm_chaos</code></td>
               <td>C + asm (<code>bitcoin_utxo_lsm.asm</code>) - stateful LSM flush/compact chaos</td>
-              <td class="num">712</td>
-              <td class="num">458,110,375</td>
+              <td class="num">726</td>
+              <td class="num">466,916,168</td>
               <td class="num">3.6k/s</td>
               <td class="num">621</td>
               <td class="num">6</td>
@@ -435,9 +444,9 @@
             <tr>
               <td><code>fuzz_wallet_addr</code></td>
               <td>C + asm (<code>wallet_core.c</code>, <code>bech32</code>) + ASan/UBSan + <code>CRIT-08</code></td>
-              <td class="num">829</td>
-              <td class="num">48,809,815,827</td>
-              <td class="num">357.3k/s</td>
+              <td class="num">843</td>
+              <td class="num">49,660,674,147</td>
+              <td class="num">356.9k/s</td>
               <td class="num">214</td>
               <td class="num">105</td>
               <td class="num cell-win">0</td>
@@ -445,28 +454,28 @@
             <tr>
               <td><code>fuzz_miniscript</code></td>
               <td>C (<code>miniscript.c</code>) + ASan/UBSan - P2WSH &amp; Tapscript</td>
-              <td class="num">828</td>
-              <td class="num">5,633,347,228</td>
-              <td class="num">41.2k/s</td>
-              <td class="num">42,528</td>
-              <td class="num">3,194</td>
+              <td class="num">842</td>
+              <td class="num">5,663,821,378</td>
+              <td class="num">40.7k/s</td>
+              <td class="num">42,751</td>
+              <td class="num">3,197</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><code>fuzz_rpc_json</code></td>
               <td>C (<code>rpc_json.c</code>) + ASan/UBSan - UniValue heap + arena</td>
-              <td class="num">826</td>
-              <td class="num">4,409,066,635</td>
-              <td class="num">32.4k/s</td>
-              <td class="num">27,344</td>
+              <td class="num">840</td>
+              <td class="num">4,473,023,141</td>
+              <td class="num">32.3k/s</td>
+              <td class="num">27,412</td>
               <td class="num">865</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><code>fuzz_wallet_crypter</code></td>
               <td>C (<code>wallet_crypter.c</code>) + ASan/UBSan - <code>BMCWENC3</code> AEAD</td>
-              <td class="num">135</td>
-              <td class="num">346,640,669</td>
+              <td class="num">150</td>
+              <td class="num">385,839,449</td>
               <td class="num">14.2k/s</td>
               <td class="num">215</td>
               <td class="num">495</td>
@@ -475,31 +484,31 @@
             <tr>
               <td><code>fuzz_undo_v3</code></td>
               <td>C (<code>undo_store.h</code>) + ASan/UBSan - <code>UNDO_TAG_V3</code> CRC32C</td>
-              <td class="num">135</td>
-              <td class="num">5,883,875,433</td>
-              <td class="num">240.7k/s</td>
-              <td class="num">6,237</td>
+              <td class="num">150</td>
+              <td class="num">6,566,786,970</td>
+              <td class="num">241.8k/s</td>
+              <td class="num">6,304</td>
               <td class="num">371</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><code>fuzz_rpc_http</code></td>
               <td>C (<code>rpc_net.c</code>, <code>rpc_acl.c</code>) + ASan/UBSan - HTTP/ACL parser</td>
-              <td class="num">135</td>
-              <td class="num">1,171,978,456</td>
-              <td class="num">47.9k/s</td>
-              <td class="num">12,074</td>
+              <td class="num">150</td>
+              <td class="num">1,315,617,777</td>
+              <td class="num">48.4k/s</td>
+              <td class="num">12,368</td>
               <td class="num">835</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><strong>Total (Linux x86-64 - 21 Targets)</strong></td>
-              <td>Snapshot <code>2026-12-05T06:00:56Z</code> (commit <code>d9fbf8eb</code> &middot; 40693.7 min)</td>
-              <td class="num"><strong>13992</strong></td>
-              <td class="num"><strong>1,670,173,689,179</strong></td>
-              <td class="num"><strong>684.0k/s</strong></td>
-              <td class="num"><strong>184,900</strong></td>
-              <td class="num"><strong>12,452</strong></td>
+              <td>Snapshot <code>2026-12-05T13:55:00Z</code> (commit <code>d9fbf8eb</code> &middot; 41595.9 min)</td>
+              <td class="num"><strong>14291</strong></td>
+              <td class="num"><strong>1,700,579,644,550</strong></td>
+              <td class="num"><strong>681.4k/s</strong></td>
+              <td class="num"><strong>185,956</strong></td>
+              <td class="num"><strong>12,455</strong></td>
               <td class="num cell-win"><strong>0</strong></td>
             </tr>
           </tbody>
@@ -528,81 +537,81 @@
             <tr>
               <td><code>fuzz_tx_asm</code></td>
               <td>AArch64 Mach-O (<code>port/osx/bitcoin_tx.S</code>) - <code>PROT_NONE</code> + ARM64 ABI poison</td>
-              <td class="num">1786</td>
-              <td class="num">528,142,373,632</td>
-              <td class="num">1.64M/s</td>
+              <td class="num">1882</td>
+              <td class="num">557,308,084,736</td>
+              <td class="num">1.65M/s</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><code>fuzz_cons_asm</code></td>
               <td>AArch64 Mach-O (<code>port/osx/bitcoin_cons.S</code>) - <code>PROT_NONE</code> + ARM64 ABI poison</td>
-              <td class="num">1402</td>
-              <td class="num">385,538,055,168</td>
+              <td class="num">1418</td>
+              <td class="num">390,029,190,656</td>
               <td class="num">1.53M/s</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><code>fuzz_script_asm</code></td>
               <td>AArch64 Mach-O (<code>port/osx/bitcoin_interp.S</code>) - <code>BASE</code> / <code>V0</code> / <code>TAPSCRIPT</code></td>
-              <td class="num">1786</td>
-              <td class="num">107,371,279,104</td>
-              <td class="num">334.0k/s</td>
+              <td class="num">1882</td>
+              <td class="num">113,313,993,472</td>
+              <td class="num">334.5k/s</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><code>fuzz_wallet_addr</code></td>
               <td>C + AArch64 (<code>wallet_core.c</code>, <code>bech32.S</code>) + ASan/UBSan + <code>CRIT-08</code></td>
-              <td class="num">1400</td>
-              <td class="num">86,068,119,808</td>
-              <td class="num">341.5k/s</td>
+              <td class="num">1416</td>
+              <td class="num">87,338,672,896</td>
+              <td class="num">342.7k/s</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><code>fuzz_miniscript</code></td>
               <td>C (<code>miniscript.c</code>) + ASan/UBSan (Apple Silicon arm64)</td>
-              <td class="num">1402</td>
-              <td class="num">56,259,645,696</td>
-              <td class="num">222.9k/s</td>
+              <td class="num">1418</td>
+              <td class="num">56,975,044,608</td>
+              <td class="num">223.2k/s</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><code>fuzz_rpc_json</code></td>
               <td>C (<code>rpc_json.c</code>) + ASan/UBSan (Apple Silicon arm64)</td>
-              <td class="num">1400</td>
-              <td class="num">10,375,666,944</td>
-              <td class="num">41.2k/s</td>
+              <td class="num">1416</td>
+              <td class="num">10,561,082,368</td>
+              <td class="num">41.4k/s</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><code>fuzz_wallet_crypter</code></td>
               <td>C (<code>wallet_crypter.c</code>) + ASan/UBSan (Apple Silicon arm64)</td>
-              <td class="num">186</td>
-              <td class="num">696,684,032</td>
-              <td class="num">20.8k/s</td>
+              <td class="num">202</td>
+              <td class="num">751,792,640</td>
+              <td class="num">20.7k/s</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><code>fuzz_undo_v3</code></td>
               <td>C (<code>undo_store.h</code>) + ASan/UBSan (Apple Silicon arm64)</td>
-              <td class="num">186</td>
-              <td class="num">47,425,825,280</td>
-              <td class="num">1.42M/s</td>
+              <td class="num">202</td>
+              <td class="num">51,182,391,296</td>
+              <td class="num">1.41M/s</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><code>fuzz_rpc_http</code></td>
               <td>C (<code>rpc_net.c</code>, <code>rpc_acl.c</code>) + ASan/UBSan (Apple Silicon arm64)</td>
-              <td class="num">184</td>
-              <td class="num">14,607,350,272</td>
-              <td class="num">441.0k/s</td>
+              <td class="num">200</td>
+              <td class="num">15,760,351,232</td>
+              <td class="num">437.8k/s</td>
               <td class="num cell-win">0</td>
             </tr>
             <tr>
               <td><strong>Total (macOS ARM64 - 6 Targets)</strong></td>
-              <td>Snapshot <code>2026-12-05T05:49:59Z</code> (commit <code>d9fbf8eb</code> &middot; 29196.2 min)</td>
-              <td class="num"><strong>9732</strong></td>
-              <td class="num"><strong>1,236,484,999,936</strong></td>
-              <td class="num"><strong>705.8k/s</strong></td>
+              <td>Snapshot <code>2026-12-05T13:52:36Z</code> (commit <code>d9fbf8eb</code> &middot; 30108.2 min)</td>
+              <td class="num"><strong>10036</strong></td>
+              <td class="num"><strong>1,283,220,603,904</strong></td>
+              <td class="num"><strong>710.3k/s</strong></td>
               <td class="num cell-win"><strong>0</strong></td>
             </tr>
           </tbody>
